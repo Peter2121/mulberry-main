@@ -39,6 +39,9 @@ config.status
 configure
 configure~
 Linux/mulberry
+# Keyring tests and tool (gmake -C Linux check-keyring)
+Linux/keyring-test
+Linux/keyring-tool
 build-stamp
 configure-stamp
 debian/files

@@ -42,6 +42,7 @@
 	<string id="Alerts::General::FileError">accessing: </string>
 	<string id="Alerts::General::GetPassphrase">Enter your Encrypted Keyring Passphrase:</string>
 	<string id="Alerts::General::GetPassphrase_Title">Passphrase Dialog</string>
+	<string id="Alerts::General::KeyringUnreadable">The keyring could not be opened: the passphrase is wrong, or the keyring file is damaged. Saved passwords are not used until Mulberry is restarted, and the keyring file is left unchanged.</string>
 
 <!-- Admin -->
 	<string id="Alerts::Admin::PreventAddress">There are too many addresses listed in the 'To', 'CC' and 'Bcc' fields of this draft. It cannot be sent.</string>

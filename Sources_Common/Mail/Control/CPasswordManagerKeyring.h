@@ -25,6 +25,10 @@
 
 #include "CPasswordManager.h"
 
+#include "CKeyringFile.h"
+
+#include <memory>
+
 class CINETAccount;
 
 class CPasswordManagerKeyring : public CPasswordManager
@@ -37,27 +41,23 @@ public:
 
 	static void MakePasswordManagerKeyring();
 
-	void SetPassphrase(const cdstring& passphrase)
-	{
-		mPassphrase = passphrase;
-		mActive = true;
-	}
+	// Decrypts the keyring once for the session.  False when it cannot be
+	// decrypted (wrong passphrase, damaged file): the keyring is then locked
+	// for the session, and its file is left unchanged.
+	bool SetPassphrase(const cdstring& passphrase);
 	bool KeyringExists() const;
+	bool IsLocked() const;
 
 	virtual bool GetPassword(const CINETAccount* acct, cdstring& pswd);
 	virtual void AddPassword(const CINETAccount* acct, const cdstring& pswd);
 
 private:
-	cdstring	mKeyringPath;
-	cdstring	mPassphrase;
-	bool		mActive;
+	std::unique_ptr<CKeyringStore>	mStore;
 
 	CPasswordManagerKeyring();
 	virtual ~CPasswordManagerKeyring();
 
 	cdstring GetAccountURL(const CINETAccount* acct) const;
-	cdstrmap ReadEncryptedMap() const;
-	void WriteEncryptedMap(const cdstrmap& pswds) const;
 
 };
 

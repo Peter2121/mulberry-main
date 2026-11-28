@@ -693,7 +693,10 @@ void CMulberryApp::OpenUp(bool first_time)
 		cdstring passphrase;
 		if (CGetPassphraseDialog::PoseDialog(passphrase, "Alerts::General::GetPassphrase_Title"))
 		{
-			CPasswordManagerKeyring::GetKeyRingManager()->SetPassphrase(passphrase);
+			// Wrong passphrase or damaged file: the keyring stays locked for
+			// this session and its file unchanged
+			if (!CPasswordManagerKeyring::GetKeyRingManager()->SetPassphrase(passphrase))
+				CErrorHandler::PutStopAlertRsrc("Alerts::General::KeyringUnreadable");
 		}
 	}
 }

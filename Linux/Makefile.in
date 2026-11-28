@@ -563,6 +563,7 @@ OBJS = \
 	../Sources_Common/Mail/Control/CSMTPSendThread$O \
 	../Sources_Common/Mail/Control/CPasswordManager$O \
 	../Sources_Common/Mail/Control/CPasswordManagerKeyring$O \
+	../Sources_Common/Mail/Control/CKeyringFile$O \
 	../Sources_Common/Mail/AddressBook/CAddressBookManager$O \
 	../Sources_Common/Mail/Control/CAttachmentManager$O \
 	../Sources_Common/Mail/Protocols/CINETProtocol$O \
@@ -907,7 +908,7 @@ OBJS = \
 	Sources/Plugins/SSL/CViewCertDialog$O \
 	Sources/Plugins/SSL/CAcceptCertDialog$O
 
-.PHONY : all clean distclean debug install uninstall
+.PHONY : all clean distclean debug install uninstall check check-keyring
 
 #
 # Main target and file dependencies:
@@ -965,7 +966,35 @@ uninstall:
 	rm -f $(BINDIR)/$(PROGRAM)
 
 clean:
-	-rm -rf $(OBJS) $(PROGRAM) *~
+	-rm -rf $(OBJS) $(PROGRAM) $(KEYRING_TEST) $(KEYRING_TOOL) *~
+
+#
+# Tests of the keyring file (CKeyringFile, OAUTH2-PLAN.md task 2.3): built
+# without Mulberry, run in a temporary folder
+#
+KEYRING_TEST = keyring-test$E
+KEYRING_TEST_SOURCES = ../Sources_Common/Mail/Control/Tests/CKeyringFileTest.cpp \
+	../Sources_Common/Mail/Control/CKeyringFile.cpp ../Sources_Common/Utilities/base64.cpp
+
+$(KEYRING_TEST): $(KEYRING_TEST_SOURCES) ../Sources_Common/Mail/Control/CKeyringFile.h
+	$(CXX) @CXXFLAGS@ -Wall -I../Sources_Common/Mail/Control -I../Sources_Common/Utilities @SSLINC@ \
+		@SODIUM_CFLAGS@ -o $@ $(KEYRING_TEST_SOURCES) @SODIUM_LIBS@ @SSLLIB@ @OAUTH2_TOOL_LIBS@
+
+# keyring-tool: creates and inspects keyrings for tests and audits (never
+# installed); "gmake keyring-tool" builds it alone
+KEYRING_TOOL = keyring-tool$E
+KEYRING_TOOL_SOURCES = ../Sources_Common/Mail/Control/Tests/KeyringTool.cpp \
+	../Sources_Common/Mail/Control/CKeyringFile.cpp
+
+$(KEYRING_TOOL): $(KEYRING_TOOL_SOURCES) ../Sources_Common/Mail/Control/CKeyringFile.h
+	$(CXX) @CXXFLAGS@ -Wall -I../Sources_Common/Mail/Control @SSLINC@ @SODIUM_CFLAGS@ -o $@ \
+		$(KEYRING_TOOL_SOURCES) @SODIUM_LIBS@ @SSLLIB@ @OAUTH2_TOOL_LIBS@
+
+check-keyring: $(KEYRING_TEST) $(KEYRING_TOOL)
+	./$(KEYRING_TEST)
+	sh ../Sources_Common/Mail/Control/Tests/keyring-tool-tests.sh ./$(KEYRING_TOOL) ./$(KEYRING_TEST)
+
+check: check-keyring
 
 distclean:
 	-$(MAKE) clean
