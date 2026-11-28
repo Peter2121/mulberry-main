@@ -30,6 +30,7 @@
 #include <openssl/rc4.h>
 
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -76,6 +77,26 @@ bool FileExists(const std::string& path)
 {
 	struct stat st;
 	return ::stat(path.c_str(), &st) == 0;
+}
+
+// Temporary files of atomic writes left in the folder
+int TemporaryFiles(const std::string& dir)
+{
+	int count = 0;
+	DIR* d = ::opendir(dir.c_str());
+	if (!d)
+		return -1;
+	while (struct dirent* e = ::readdir(d))
+		if (std::strstr(e->d_name, ".tmp-"))
+			++count;
+	::closedir(d);
+	return count;
+}
+
+bool IsSymlink(const std::string& path)
+{
+	struct stat st;
+	return ::lstat(path.c_str(), &st) == 0 && S_ISLNK(st.st_mode);
 }
 
 int FileMode(const std::string& path)
@@ -292,6 +313,45 @@ void TestFile(const std::string& dir)
 	::unlink((path + ".v1.bak").c_str());
 	::unlink(path.c_str());
 
+	// Atomic write: an open keyring becomes 0600, no temporary file is left
+	CHECK(file.Write(cPass, SampleEntries()));
+	::chmod(path.c_str(), 0644);
+	CHECK(file.Write(cPass, SampleEntries()) && FileMode(path) == 0600);
+	CHECK(TemporaryFiles(dir) == 0);
+
+	// A folder that cannot be written: false, the old file untouched, no
+	// temporary file (not as root, who can write anyway)
+	const std::string before = ReadAll(path);
+	::chmod(dir.c_str(), 0500);
+	if (::access(dir.c_str(), W_OK) != 0)
+	{
+		CKeyringFile::Entries changed = SampleEntries();
+		changed["imaps:user@imap.example.org"] = "changed";
+		CHECK(!file.Write(cPass, changed));
+		CHECK(ReadAll(path) == before && TemporaryFiles(dir) == 0);
+	}
+	::chmod(dir.c_str(), 0700);
+
+	// A symbolic link stays a link; its target is replaced
+	const std::string real_dir = dir + "/elsewhere";
+	const std::string real = real_dir + "/real.keyring";
+	::mkdir(real_dir.c_str(), 0700);
+	CKeyringFile(real).Write(cPass, SampleEntries());
+	const std::string link = dir + "/link.keyring";
+	CHECK(::symlink(real.c_str(), link.c_str()) == 0);
+	CKeyringFile linked(link);
+	CKeyringFile::Entries one;
+	one["k"] = "v";
+	CHECK(linked.Write(cPass, one));
+	CHECK(IsSymlink(link) && CKeyringFile(real).Read(cPass, entries) == CKeyringFile::eRead && entries == one);
+	CHECK(TemporaryFiles(real_dir) == 0 && TemporaryFiles(dir) == 0);
+	// A link to nowhere: refused, not replaced by a file
+	::unlink(real.c_str());
+	CHECK(!linked.Write(cPass, one) && IsSymlink(link) && !FileExists(real));
+	::unlink(link.c_str());
+	::rmdir(real_dir.c_str());
+	::unlink(path.c_str());
+
 	// Wipe
 	std::string secret = "S3CR3T";
 	CKeyringFile::Wipe(secret);
@@ -372,18 +432,21 @@ void TestStore(const std::string& dir)
 		WriteAll(path, good);
 	}
 
-	// The file cannot be written: false, memory unchanged
+	// The file cannot be written (a read-only folder: a read-only file is
+	// replaced by the rename): false, memory and file unchanged
 	{
 		CKeyringStore store(path);
 		std::string value;
 		CHECK(store.Open(cPass));
-		::chmod(path.c_str(), 0400);
-		if (::access(path.c_str(), W_OK) != 0)		// not as root
+		const std::string before = ReadAll(path);
+		::chmod(dir.c_str(), 0500);
+		if (::access(dir.c_str(), W_OK) != 0)		// not as root
 		{
 			CHECK(!store.Set("imaps:u@h", "unsaved") && store.GetWriteCount() == 0);
 			CHECK(store.Get("imaps:u@h", value) && value == "third");
+			CHECK(ReadAll(path) == before);
 		}
-		::chmod(path.c_str(), 0600);
+		::chmod(dir.c_str(), 0700);
 	}
 	::unlink(path.c_str());
 }

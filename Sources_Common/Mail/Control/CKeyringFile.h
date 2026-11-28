@@ -64,9 +64,12 @@ public:
 	// Whether the file is in version 1 (MD5 + RC4)
 	bool IsVersion1() const;
 
-	// Encrypts and writes all entries as version 2.  False, without writing,
-	// when an entry is not valid (IsValidEntry); false when the file cannot
-	// be written.
+	// Encrypts and writes all entries as version 2, atomically: a temporary
+	// file beside the keyring, flushed to disk, renamed over it, so a crash
+	// leaves the old or the new keyring; the file is then mode 0600.  A
+	// symbolic link stays a link (its target is replaced).  False, without
+	// writing, when an entry is not valid (IsValidEntry); false, with the old
+	// file untouched, when it cannot be written.
 	bool Write(const std::string& passphrase, const Entries& entries) const;
 
 	// The file holds one key or value per line: neither may be empty or

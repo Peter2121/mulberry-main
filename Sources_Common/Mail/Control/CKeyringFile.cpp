@@ -30,10 +30,15 @@
 #include <winsock.h>
 #else
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
+#include <cerrno>
+#include <climits>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -97,6 +102,75 @@ std::string EncodeBase64(const unsigned char* data, size_t length)
 	std::vector<char> text(sodium_base64_ENCODED_LEN(length, sodium_base64_VARIANT_ORIGINAL));
 	sodium_bin2base64(text.data(), text.size(), data, length, sodium_base64_VARIANT_ORIGINAL);
 	return std::string(text.data());
+}
+
+// Replaces the file with text, atomically: a temporary file beside it
+// (created private by mkstemp), flushed to disk, then renamed over it.  A
+// crash or a full disk leaves the old keyring or the new one, never a part.
+// The new file is mode 0600 whatever the old one's mode was.  A symbolic link
+// stays a link: its target is replaced.  On failure the temporary file is
+// removed and the old keyring is untouched.
+bool WriteAtomically(const std::string& path, const std::string& text)
+{
+#ifdef _WIN32
+	// Not built: the former in-place rewrite
+	std::ofstream out(path.c_str(), std::ios::binary | std::ios::trunc);
+	out << text;
+	out.close();
+	return !out.fail();
+#else
+	std::string target = path;
+	struct stat link;
+	if (::lstat(path.c_str(), &link) == 0 && S_ISLNK(link.st_mode))
+	{
+		// A link to nowhere: refused rather than replaced by a file
+		char resolved[PATH_MAX];
+		if (::realpath(path.c_str(), resolved) == nullptr)
+			return false;
+		target = resolved;
+	}
+	const size_t slash = target.rfind('/');
+	const std::string folder = slash == std::string::npos ? "." : slash == 0 ? "/" : target.substr(0, slash);
+
+	std::string temporary = target + ".tmp-XXXXXX";
+	const int fd = ::mkstemp(&temporary[0]);
+	if (fd < 0)
+		return false;
+	bool written = true;
+	size_t done = 0;
+	while (done < text.size())
+	{
+		const ssize_t n = ::write(fd, text.data() + done, text.size() - done);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0)
+		{
+			written = false;
+			break;
+		}
+		done += (size_t) n;
+	}
+	if (written && ::fsync(fd) != 0)
+		written = false;
+	if (::close(fd) != 0)
+		written = false;
+	if (written && ::rename(temporary.c_str(), target.c_str()) != 0)
+		written = false;
+	if (!written)
+	{
+		::unlink(temporary.c_str());
+		return false;
+	}
+
+	// The rename itself, on disk (best effort)
+	const int folder_fd = ::open(folder.c_str(), O_RDONLY | O_DIRECTORY);
+	if (folder_fd >= 0)
+	{
+		::fsync(folder_fd);
+		::close(folder_fd);
+	}
+	return true;
+#endif
 }
 
 CKeyringFile::EReadResult ReadV2(const std::string& body, const std::string& passphrase,
@@ -314,19 +388,7 @@ bool CKeyringFile::Write(const std::string& passphrase, const Entries& entries) 
 
 	const std::string text = cHeaderV2 + EncodeBase64(blob.data(), blob.size());
 
-	// A new file is created private (umask); an existing one is rewritten in
-	// place
-#ifndef _WIN32
-	const mode_t old_umask = ::umask(077);
-#endif
-	std::ofstream out(mPath.c_str(), std::ios::binary | std::ios::trunc);
-	out << text;
-	out.close();
-	const bool written = !out.fail();
-#ifndef _WIN32
-	::umask(old_umask);
-#endif
-	return written;
+	return WriteAtomically(mPath, text);
 }
 
 CKeyringStore::CKeyringStore(const std::string& path)
