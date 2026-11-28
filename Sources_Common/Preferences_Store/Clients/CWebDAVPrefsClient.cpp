@@ -37,6 +37,7 @@
 #include "CHTTPAuthorizationDigest.h"
 #include "CHTTPDataString.h"
 #include "CHTTPDefinitions.h"
+#include "CHTTPLogRedact.h"
 #include "CHTTPRequestResponse.h"
 #include "CWebDAVDefinitions.h"
 #include "CWebDAVGet.h"
@@ -751,8 +752,10 @@ void CWebDAVPrefsClient::DoRequest(CHTTPRequestResponse* request)
 		if (mAllowLog)
 		{
 			mLog.LogEntry("        <-------- BEGIN HTTP REQUEST -------->");
-			hdrs.ConvertEndl();
-			mLog.AddEntry(hdrs);
+			// Credentials (Authorization) never go to the log
+			cdstring logged = http::RedactHeadersForLog(hdrs.c_str());
+			logged.ConvertEndl();
+			mLog.AddEntry(logged);
 		}
 	}
 

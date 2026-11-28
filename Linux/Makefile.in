@@ -814,6 +814,7 @@ OBJS = \
 	../Sources_Common/HTTP/HTTPClient/CHTTPDecompress$O \
 	../Sources_Common/HTTP/HTTPClient/CHTTPDefinitions$O \
 	../Sources_Common/HTTP/HTTPClient/CHTTPUtils$O \
+	../Sources_Common/HTTP/HTTPClient/CHTTPLogRedact$O \
 	../Sources_Common/HTTP/HTTPClient/CHTTPRequestResponse$O \
 	../Sources_Common/HTTP/HTTPClient/CHTTPAuthorizationBasic$O \
 	../Sources_Common/HTTP/HTTPClient/CHTTPAuthorizationDigest$O \
