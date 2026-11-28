@@ -1,0 +1,135 @@
+/*
+    Copyright (c) 2026 Mulberry contributors. All rights reserved.
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+*/
+
+// The system keyring through the freedesktop Secret Service D-Bus API
+// (gnome-keyring, KeePassXC, KWallet), over libdbus-1 (OAUTH2-PLAN.md, task
+// 2.4a), without Mulberry dependencies.
+//
+// Secrets are items of the default collection.  Each key becomes a set of
+// attributes (see KeyAttributes()), which is how the item is found again;
+// "application" keeps this application's items apart from the others.  A
+// locked collection or item is unlocked with the provider's own prompt.
+//
+// Every call blocks until the answer, its time limit, or the cancel flag
+// (prompts wait for the user): call it off the UI thread (task 2.4b).
+
+#ifndef __CSECRETSERVICESTORE__MULBERRY__
+#define __CSECRETSERVICESTORE__MULBERRY__
+
+#include "CSecretStore.h"
+
+#include <atomic>
+#include <map>
+#include <string>
+#include <vector>
+
+struct DBusConnection;
+
+class CSecretServiceStore : public CSecretStore
+{
+public:
+	enum EError
+	{
+		eNone,
+		eNoBus,				// no session bus
+		eNoProvider,		// nobody serves org.freedesktop.secrets on it
+		eNoCollection,		// no default collection (KeePassXC: no database exposed as default)
+		eCancelled,			// the user dismissed the provider's prompt, or the cancel flag was set
+		eTimeout,			// no answer in time
+		eRefused,			// an invalid key or value (IsValidSecret)
+		eFailed				// any other D-Bus or provider error
+	};
+
+	typedef std::map<std::string, std::string> Attributes;
+
+	// application: the "application" attribute and the labels' prefix (the
+	// identity's name, "Mulberry")
+	explicit CSecretServiceStore(const std::string& application);
+	virtual ~CSecretServiceStore();
+
+	// Time limits: each D-Bus call (default 10 s); the wait for the user at a
+	// provider's prompt (default 120 s)
+	void SetTimeouts(int call_ms, int prompt_ms)
+	{
+		mCallTimeout = call_ms;
+		mPromptTimeout = prompt_ms;
+	}
+	// Set to true by another thread to stop a wait (reported as eCancelled)
+	void SetCancelFlag(const std::atomic<bool>* cancel)
+	{
+		mCancel = cancel;
+	}
+
+	// A session bus, a provider answering on it, and a default collection.
+	// Does not unlock anything.
+	bool IsAvailable();
+
+	virtual bool Get(const std::string& key, std::string& value) const;
+	virtual bool Set(const std::string& key, const std::string& value);
+	virtual bool Remove(const std::string& key);
+
+	// This application's keys (from the items' attributes); false on error
+	bool ListKeys(std::vector<std::string>& keys);
+
+	// Why the last call failed (eNone after a success, and after a Get that
+	// found nothing), and a readable message without secrets
+	EError GetLastError() const
+	{
+		return mError;
+	}
+	const std::string& GetLastErrorMessage() const
+	{
+		return mErrorMessage;
+	}
+	static const char* ErrorName(EError error);
+
+	// The attributes and the label of a key: "type" password (with
+	// "account"), oauth2-refresh-token ("provider", "user") or
+	// oauth2-client-secret ("provider", "client_id"); and back.  Public for
+	// tests and tools.
+	Attributes KeyAttributes(const std::string& key) const;
+	std::string KeyLabel(const std::string& key) const;
+	static std::string AttributesKey(const Attributes& attributes);
+
+private:
+	std::string					mApplication;
+	int							mCallTimeout;
+	int							mPromptTimeout;
+	const std::atomic<bool>*	mCancel;
+	mutable DBusConnection*		mConnection;
+	mutable std::string			mSession;		// the open session's object path
+	mutable EError				mError;
+	mutable std::string			mErrorMessage;
+
+	// Opens the connection and the session, and finds the default collection
+	bool Connect(std::string& collection) const;
+	void Disconnect() const;
+	bool Fail(EError error, const std::string& message) const;
+
+	// Items matching the attributes, unlocked first (with the provider's
+	// prompt when needed)
+	bool FindItems(const Attributes& attributes, std::vector<std::string>& items) const;
+	bool Unlock(const std::vector<std::string>& objects) const;
+	bool UnlockCollection(const std::string& collection) const;
+	bool WaitForPrompt(const std::string& prompt) const;
+	bool ReadSecret(const std::string& item, std::string& value) const;
+	bool ReadAttributes(const std::string& item, Attributes& attributes) const;
+
+	CSecretServiceStore(const CSecretServiceStore&);
+	CSecretServiceStore& operator=(const CSecretServiceStore&);
+};
+
+#endif

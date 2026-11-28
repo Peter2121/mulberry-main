@@ -910,7 +910,7 @@ OBJS = \
 	Sources/Plugins/SSL/CViewCertDialog$O \
 	Sources/Plugins/SSL/CAcceptCertDialog$O
 
-.PHONY : all clean distclean debug install uninstall check check-keyring
+.PHONY : all clean distclean debug install uninstall check check-keyring check-secret-service
 
 #
 # Main target and file dependencies:
@@ -968,7 +968,7 @@ uninstall:
 	rm -f $(BINDIR)/$(PROGRAM)
 
 clean:
-	-rm -rf $(OBJS) $(PROGRAM) $(KEYRING_TEST) $(KEYRING_TOOL) *~
+	-rm -rf $(OBJS) $(PROGRAM) $(KEYRING_TEST) $(KEYRING_TOOL) $(SECRET_SERVICE_TEST) $(SECRET_SERVICE_TOOL) *~
 
 #
 # Tests of the keyring file (CKeyringFile, OAUTH2-PLAN.md task 2.3): built
@@ -999,7 +999,40 @@ check-keyring: $(KEYRING_TEST) $(KEYRING_TOOL)
 	./$(KEYRING_TEST)
 	sh ../Sources_Common/Mail/Control/Tests/keyring-tool-tests.sh ./$(KEYRING_TOOL) ./$(KEYRING_TEST)
 
-check: check-keyring
+#
+# Tests of the system keyring client (CSecretServiceStore, task 2.4a) on a
+# private session bus with gnome-keyring; secret-service-tool for live checks
+# (never installed).  Not built with --disable-secret-service.
+#
+SECRET_SERVICE = @SECRET_SERVICE@
+SECRET_SERVICE_TEST = secret-service-test$E
+SECRET_SERVICE_TOOL = secret-service-tool$E
+SECRET_SERVICE_SOURCES = ../Sources_Common/Mail/Control/CSecretServiceStore.cpp \
+	../Sources_Common/Mail/Control/CSecretStore.cpp
+SECRET_SERVICE_HEADERS = ../Sources_Common/Mail/Control/CSecretServiceStore.h \
+	../Sources_Common/Mail/Control/CSecretStore.h
+SECRET_SERVICE_FLAGS = @CXXFLAGS@ -Wall -I../Sources_Common/Mail/Control @DBUS_CFLAGS@ @SODIUM_CFLAGS@
+SECRET_SERVICE_LIBS = @DBUS_LIBS@ @SODIUM_LIBS@ -lpthread @OAUTH2_TOOL_LIBS@
+
+$(SECRET_SERVICE_TEST): ../Sources_Common/Mail/Control/Tests/CSecretServiceTest.cpp $(SECRET_SERVICE_SOURCES) \
+		$(SECRET_SERVICE_HEADERS)
+	$(CXX) $(SECRET_SERVICE_FLAGS) -o $@ ../Sources_Common/Mail/Control/Tests/CSecretServiceTest.cpp \
+		$(SECRET_SERVICE_SOURCES) $(SECRET_SERVICE_LIBS)
+
+$(SECRET_SERVICE_TOOL): ../Sources_Common/Mail/Control/Tests/SecretServiceTool.cpp $(SECRET_SERVICE_SOURCES) \
+		$(SECRET_SERVICE_HEADERS)
+	$(CXX) $(SECRET_SERVICE_FLAGS) -o $@ ../Sources_Common/Mail/Control/Tests/SecretServiceTool.cpp \
+		$(SECRET_SERVICE_SOURCES) $(SECRET_SERVICE_LIBS)
+
+ifeq ($(SECRET_SERVICE),yes)
+check-secret-service: $(SECRET_SERVICE_TEST) $(SECRET_SERVICE_TOOL)
+	sh ../Sources_Common/Mail/Control/Tests/secret-service-tests.sh ./$(SECRET_SERVICE_TEST) ./$(SECRET_SERVICE_TOOL)
+else
+check-secret-service:
+	@echo "secret-service-tests: skipped (configured with --disable-secret-service)"
+endif
+
+check: check-keyring check-secret-service
 
 distclean:
 	-$(MAKE) clean

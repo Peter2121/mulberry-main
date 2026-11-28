@@ -42,6 +42,8 @@ Linux/mulberry
 # Keyring tests and tool (gmake -C Linux check-keyring)
 Linux/keyring-test
 Linux/keyring-tool
+Linux/secret-service-test
+Linux/secret-service-tool
 build-stamp
 configure-stamp
 debian/files

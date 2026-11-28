@@ -543,6 +543,39 @@ AC_SUBST(OAUTH2_SYS_LIBS)
 AC_SUBST(OAUTH2_TOOL_LIBS)
 
 # ---------------------------------------------------------------------------
+# System keyring through the freedesktop Secret Service (OAUTH2-PLAN.md, task
+# 2.4): libdbus-1, required on Linux and BSD.  --disable-secret-service
+# builds without it: the system keyring is then never offered.
+# ---------------------------------------------------------------------------
+
+AC_ARG_ENABLE(secret-service,
+    [  --disable-secret-service build without the system keyring (Secret Service over libdbus-1)],
+    [enable_secret_service=$enableval],
+    [enable_secret_service=yes])
+SECRET_SERVICE=""
+DBUS_CFLAGS=""
+DBUS_LIBS=""
+if test "$enable_secret_service" != "no"; then
+    AC_MSG_CHECKING([for libdbus-1])
+    if $PKG_CONFIG --exists dbus-1; then
+        DBUS_CFLAGS=`$PKG_CONFIG --cflags dbus-1`
+        DBUS_LIBS=`$PKG_CONFIG --libs dbus-1`
+        DBUS_VERSION=`$PKG_CONFIG --modversion dbus-1`
+        AC_MSG_RESULT([yes ($DBUS_VERSION)])
+    else
+        AC_MSG_RESULT([no])
+        AC_MSG_ERROR([libdbus-1 not found: it is needed for the system keyring (install dbus, or libdbus-1-dev on Debian; or configure with --disable-secret-service)])
+    fi
+    SECRET_SERVICE="yes"
+    echo "System keyring (Secret Service) enabled"
+else
+    echo "System keyring (Secret Service) disabled"
+fi
+AC_SUBST(SECRET_SERVICE)
+AC_SUBST(DBUS_CFLAGS)
+AC_SUBST(DBUS_LIBS)
+
+# ---------------------------------------------------------------------------
 # HTML message viewer: litehtml with Cairo and HarfBuzz (stack S1 in
 # LITEHTML-VIEWER-PLAN.md).  pixman, Cairo, HarfBuzz and litehtml come from
 # git submodules and are built as static libraries in Libraries/htmldeps
