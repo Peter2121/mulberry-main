@@ -14,7 +14,8 @@
     limitations under the License.
 */
 
-// Tests of CKeyringFile and CKeyringStore (OAUTH2-PLAN.md, task 2.3), in a
+// Tests of CKeyringFile, CKeyringStore and CSecretStore (OAUTH2-PLAN.md,
+// task 2.3), in a
 // temporary folder: "gmake -C Linux check-keyring".  With "--write-sample
 // FILE PASSPHRASE" (or "--write-sample-v1"), it only writes the sample
 // entries, for keyring-tool-tests.sh.  The old code's writer
@@ -23,6 +24,7 @@
 // old and the new code.
 
 #include "CKeyringFile.h"
+#include "CSecretStore.h"
 #include "base64.h"
 
 #include <sodium.h>
@@ -451,6 +453,97 @@ void TestStore(const std::string& dir)
 	::unlink(path.c_str());
 }
 
+// The same behaviour from every store, through the interface
+void CheckStoreBehaviour(CSecretStore& store, const char* name)
+{
+	std::string value;
+	const std::string token_key = secretkeys::RefreshToken("google", "jane@gmail.com");
+	const std::string secret_key = secretkeys::ClientSecret("google", "123-abc.apps.googleusercontent.com");
+	CHECK(!store.Get(token_key, value));
+	CHECK(store.Set(token_key, "1//token-one") && store.Get(token_key, value) && value == "1//token-one");
+	CHECK(store.Set(token_key, "1//token-two") && store.Get(token_key, value) && value == "1//token-two");
+	CHECK(store.Set(secret_key, "GOCSPX-secret") && store.Set("imaps:jane@imap.example.org", "pw"));
+	// Refused: empty parts, line breaks, the empty key of a builder
+	CHECK(!store.Set("", "v") && !store.Set("k", "") && !store.Set("k", "a\nb") && !store.Set("a\rb", "v"));
+	CHECK(!store.Set(secretkeys::RefreshToken("google", ""), "v"));
+	// Remove: present, then absent
+	CHECK(store.Remove(token_key) && !store.Get(token_key, value));
+	CHECK(store.Remove(token_key) && store.Remove("never:there"));
+	CHECK(store.Get(secret_key, value) && value == "GOCSPX-secret");
+	CHECK(store.Get("imaps:jane@imap.example.org", value) && value == "pw");
+	(void) name;
+}
+
+void TestSecretStores(const std::string& dir)
+{
+	// Keys
+	CHECK(secretkeys::RefreshToken("google", "Jane.Doe@Gmail.COM") == "oauth2:google:jane.doe@gmail.com");
+	CHECK(secretkeys::RefreshToken("microsoft", "u@outlook.com") == "oauth2:microsoft:u@outlook.com");
+	CHECK(secretkeys::ClientSecret("google", "910-AbC.apps.googleusercontent.com") ==
+		"oauth2-client-secret:google:910-AbC.apps.googleusercontent.com");	// client ID case kept
+	CHECK(secretkeys::RefreshToken("", "u").empty() && secretkeys::RefreshToken("p", "").empty());
+	CHECK(secretkeys::ClientSecret("p", "").empty() && secretkeys::ClientSecret("p", "a\nb").empty());
+	CHECK(secretkeys::RefreshToken("p\r", "u").empty());
+	// Never the beginning of an account URL (CPasswordManager::PasswordKey)
+	const char* const schemes[] = { "imap:", "imaps:", "pop3:", "pop3s:", "smtp:", "smtps:", "imsp:", "imsps:",
+		"acap:", "acaps:", "ldap:", "ldaps:", "managesieve:", "managesieves:", "http://", "https://", "unknown:" };
+	for (const char* scheme : schemes)
+	{
+		CHECK(secretkeys::RefreshToken("google", "u@x").compare(0, std::strlen(scheme), scheme) != 0);
+		CHECK(secretkeys::ClientSecret("google", "c").compare(0, std::strlen(scheme), scheme) != 0);
+	}
+
+	// The memory store
+	{
+		CMemorySecretStore memory;
+		CheckStoreBehaviour(memory, "memory");
+		CHECK(memory.Size() == 2);
+	}
+
+	// The keyring store: the same behaviour, written to the file
+	const std::string path = dir + "/secrets.keyring";
+	{
+		CKeyringStore store(path);
+		CHECK(store.Open(cPass));
+		CheckStoreBehaviour(store, "keyring");
+		// Writes: token one, token two, secret, password, token removed (the
+		// second Remove and the absent key write nothing)
+		CHECK(store.GetWriteCount() == 5);
+	}
+	{
+		// After a restart: the removed token is gone, the others are there
+		CKeyringStore store(path);
+		std::string value;
+		CHECK(store.Open(cPass));
+		CHECK(!store.Get(secretkeys::RefreshToken("google", "jane@gmail.com"), value));
+		CHECK(store.Get(secretkeys::ClientSecret("google", "123-abc.apps.googleusercontent.com"), value) &&
+			value == "GOCSPX-secret");
+		CHECK(store.Get("imaps:jane@imap.example.org", value) && value == "pw");
+	}
+	{
+		// Locked or not opened: Remove refused, the file untouched
+		const std::string before = ReadAll(path);
+		CKeyringStore locked(path);
+		CHECK(!locked.Open(cWrong) && !locked.Remove("imaps:jane@imap.example.org"));
+		CKeyringStore closed(path);
+		CHECK(!closed.Remove("imaps:jane@imap.example.org"));
+		CHECK(ReadAll(path) == before);
+
+		// A Remove that cannot be written: false, the entry kept in memory
+		CKeyringStore store(path);
+		std::string value;
+		CHECK(store.Open(cPass));
+		::chmod(dir.c_str(), 0500);
+		if (::access(dir.c_str(), W_OK) != 0)
+		{
+			CHECK(!store.Remove("imaps:jane@imap.example.org"));
+			CHECK(store.Get("imaps:jane@imap.example.org", value) && ReadAll(path) == before);
+		}
+		::chmod(dir.c_str(), 0700);
+	}
+	::unlink(path.c_str());
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -478,6 +571,7 @@ int main(int argc, char* argv[])
 
 	TestFile(templ);
 	TestStore(templ);
+	TestSecretStores(templ);
 	::rmdir(templ.c_str());
 
 	if (sFailures)

@@ -18,6 +18,13 @@
 
 /*
 	Class to handle a password keychain.
+
+	Secrets (OAUTH2-PLAN.md, task 2.3): passwords, OAuth2 refresh tokens and
+	client secrets, each under a text key built by PasswordKey(),
+	RefreshTokenKey() or ClientSecretKey().  One manager is active: the
+	application keyring (CPasswordManagerKeyring), the session-only memory
+	store (CPasswordManagerMemory), later the system keyring (task 2.4); the
+	macOS Keychain manager keeps passwords only.
 */
 
 #ifndef __CPASSWORDMANAGER__MULBERRY__
@@ -26,6 +33,7 @@
 #include "cdstring.h"
 
 class CINETAccount;
+class CSecretStore;
 
 class CPasswordManager
 {
@@ -35,14 +43,37 @@ public:
 		return sPasswordManager;
 	}
 
-	virtual bool GetPassword(const CINETAccount* acct, cdstring& pswd) = 0;
-	virtual void AddPassword(const CINETAccount* acct, const cdstring& pswd) = 0;
+	// An account's password, under PasswordKey(acct)
+	virtual bool GetPassword(const CINETAccount* acct, cdstring& pswd);
+	virtual void AddPassword(const CINETAccount* acct, const cdstring& pswd);
+
+	// Any secret.  Get: false when not found or the store is not usable.
+	// Set: false when not stored (store not usable, empty key or value, a
+	// line break, or a disk error).  Remove: true when removed or not there.
+	virtual bool GetSecret(const cdstring& key, cdstring& secret);
+	virtual bool SetSecret(const cdstring& key, const cdstring& secret);
+	virtual bool RemoveSecret(const cdstring& key);
+
+	// The keys.  A password: the account's URL, "imaps:user@server" (the key
+	// of the keyrings made before 2026, unchanged).  A refresh token:
+	// "oauth2:<provider>:<user>", shared by the user's accounts.  A client
+	// secret: "oauth2-client-secret:<provider>:<client ID>", shared by the
+	// accounts using the client.  The OAuth2 keys are empty for an empty part.
+	static cdstring PasswordKey(const CINETAccount* acct);
+	static cdstring RefreshTokenKey(const cdstring& provider, const cdstring& user);
+	static cdstring ClientSecretKey(const cdstring& provider, const cdstring& client_id);
 
 protected:
 	static CPasswordManager* sPasswordManager;
 
 	CPasswordManager() {}
 	virtual ~CPasswordManager() {}
+
+	// The store behind the secret calls; none (the default): no secrets
+	virtual CSecretStore* GetStore() const
+	{
+		return NULL;
+	}
 };
 
 

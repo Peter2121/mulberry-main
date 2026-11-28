@@ -48,16 +48,17 @@ public:
 	bool KeyringExists() const;
 	bool IsLocked() const;
 
-	virtual bool GetPassword(const CINETAccount* acct, cdstring& pswd);
-	virtual void AddPassword(const CINETAccount* acct, const cdstring& pswd);
+protected:
+	virtual CSecretStore* GetStore() const
+	{
+		return mStore.get();
+	}
 
 private:
 	std::unique_ptr<CKeyringStore>	mStore;
 
 	CPasswordManagerKeyring();
 	virtual ~CPasswordManagerKeyring();
-
-	cdstring GetAccountURL(const CINETAccount* acct) const;
 
 };
 

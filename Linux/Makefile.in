@@ -564,6 +564,8 @@ OBJS = \
 	../Sources_Common/Mail/Control/CPasswordManager$O \
 	../Sources_Common/Mail/Control/CPasswordManagerKeyring$O \
 	../Sources_Common/Mail/Control/CKeyringFile$O \
+	../Sources_Common/Mail/Control/CSecretStore$O \
+	../Sources_Common/Mail/Control/CPasswordManagerMemory$O \
 	../Sources_Common/Mail/AddressBook/CAddressBookManager$O \
 	../Sources_Common/Mail/Control/CAttachmentManager$O \
 	../Sources_Common/Mail/Protocols/CINETProtocol$O \
@@ -974,9 +976,11 @@ clean:
 #
 KEYRING_TEST = keyring-test$E
 KEYRING_TEST_SOURCES = ../Sources_Common/Mail/Control/Tests/CKeyringFileTest.cpp \
-	../Sources_Common/Mail/Control/CKeyringFile.cpp ../Sources_Common/Utilities/base64.cpp
+	../Sources_Common/Mail/Control/CKeyringFile.cpp ../Sources_Common/Mail/Control/CSecretStore.cpp \
+	../Sources_Common/Utilities/base64.cpp
 
-$(KEYRING_TEST): $(KEYRING_TEST_SOURCES) ../Sources_Common/Mail/Control/CKeyringFile.h
+$(KEYRING_TEST): $(KEYRING_TEST_SOURCES) ../Sources_Common/Mail/Control/CKeyringFile.h \
+		../Sources_Common/Mail/Control/CSecretStore.h
 	$(CXX) @CXXFLAGS@ -Wall -I../Sources_Common/Mail/Control -I../Sources_Common/Utilities @SSLINC@ \
 		@SODIUM_CFLAGS@ -o $@ $(KEYRING_TEST_SOURCES) @SODIUM_LIBS@ @SSLLIB@ @OAUTH2_TOOL_LIBS@
 
@@ -984,9 +988,10 @@ $(KEYRING_TEST): $(KEYRING_TEST_SOURCES) ../Sources_Common/Mail/Control/CKeyring
 # installed); "gmake keyring-tool" builds it alone
 KEYRING_TOOL = keyring-tool$E
 KEYRING_TOOL_SOURCES = ../Sources_Common/Mail/Control/Tests/KeyringTool.cpp \
-	../Sources_Common/Mail/Control/CKeyringFile.cpp
+	../Sources_Common/Mail/Control/CKeyringFile.cpp ../Sources_Common/Mail/Control/CSecretStore.cpp
 
-$(KEYRING_TOOL): $(KEYRING_TOOL_SOURCES) ../Sources_Common/Mail/Control/CKeyringFile.h
+$(KEYRING_TOOL): $(KEYRING_TOOL_SOURCES) ../Sources_Common/Mail/Control/CKeyringFile.h \
+		../Sources_Common/Mail/Control/CSecretStore.h
 	$(CXX) @CXXFLAGS@ -Wall -I../Sources_Common/Mail/Control @SSLINC@ @SODIUM_CFLAGS@ -o $@ \
 		$(KEYRING_TOOL_SOURCES) @SODIUM_LIBS@ @SSLLIB@ @OAUTH2_TOOL_LIBS@
 

@@ -23,6 +23,8 @@
 #ifndef __CKEYRINGFILE__MULBERRY__
 #define __CKEYRINGFILE__MULBERRY__
 
+#include "CSecretStore.h"
+
 #include <map>
 #include <string>
 
@@ -73,11 +75,18 @@ public:
 	bool Write(const std::string& passphrase, const Entries& entries) const;
 
 	// The file holds one key or value per line: neither may be empty or
-	// contain a line break (CR or LF)
-	static bool IsValidEntry(const std::string& key, const std::string& value);
+	// contain a line break (CR or LF); the rule of every store
+	// (CSecretStore::IsValidSecret)
+	static bool IsValidEntry(const std::string& key, const std::string& value)
+	{
+		return CSecretStore::IsValidSecret(key, value);
+	}
 
 	// Overwrites the text with zeros, then empties it
-	static void Wipe(std::string& text);
+	static void Wipe(std::string& text)
+	{
+		CSecretStore::Wipe(text);
+	}
 	static void Wipe(Entries& entries);
 
 private:
@@ -89,7 +98,7 @@ private:
 // value changes.  A file that cannot be decrypted locks the store for the
 // session: nothing is found and nothing is written, so the file stays as it
 // is.
-class CKeyringStore
+class CKeyringStore : public CSecretStore
 {
 public:
 	enum EState
@@ -100,7 +109,7 @@ public:
 	};
 
 	explicit CKeyringStore(const std::string& path);
-	~CKeyringStore();
+	virtual ~CKeyringStore();
 
 	bool FileExists() const
 	{
@@ -117,12 +126,17 @@ public:
 	bool Open(const std::string& passphrase);
 
 	// False when not open or not found
-	bool Get(const std::string& key, std::string& value) const;
+	virtual bool Get(const std::string& key, std::string& value) const;
 
 	// Stores the value: the file is rewritten only when it differs from the
 	// stored one.  False when not open, the entry is not valid, or the file
 	// cannot be written (the entries in memory are then unchanged).
-	bool Set(const std::string& key, const std::string& value);
+	virtual bool Set(const std::string& key, const std::string& value);
+
+	// Removes the entry: the file is rewritten only when it was there.  True
+	// when removed or not there; false when not open, or the file cannot be
+	// written (the entries in memory are then unchanged).
+	virtual bool Remove(const std::string& key);
 
 	// Number of times the file was written by this store (tests)
 	unsigned long GetWriteCount() const

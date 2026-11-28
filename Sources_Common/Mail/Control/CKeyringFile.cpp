@@ -275,24 +275,11 @@ bool CKeyringFile::Exists() const
 	return in.is_open();
 }
 
-void CKeyringFile::Wipe(std::string& text)
-{
-	if (!text.empty())
-		sodium_memzero(&text[0], text.size());
-	text.clear();
-}
-
 void CKeyringFile::Wipe(Entries& entries)
 {
 	for (Entries::iterator it = entries.begin(); it != entries.end(); ++it)
 		Wipe(it->second);
 	entries.clear();
-}
-
-bool CKeyringFile::IsValidEntry(const std::string& key, const std::string& value)
-{
-	return !key.empty() && !value.empty() && key.find_first_of("\r\n") == std::string::npos &&
-		value.find_first_of("\r\n") == std::string::npos;
 }
 
 bool CKeyringFile::IsVersion1() const
@@ -448,6 +435,29 @@ bool CKeyringStore::Set(const std::string& key, const std::string& value)
 	// Written first: the entries in memory follow the file
 	CKeyringFile::Entries updated = mEntries;
 	updated[key] = value;
+	if (!mFile.Write(mPassphrase, updated))
+	{
+		CKeyringFile::Wipe(updated);
+		return false;
+	}
+	++mWrites;
+	CKeyringFile::Wipe(mEntries);
+	mEntries.swap(updated);
+	return true;
+}
+
+bool CKeyringStore::Remove(const std::string& key)
+{
+	if (mState != eOpen)
+		return false;
+	if (mEntries.find(key) == mEntries.end())
+		return true;
+
+	// Written first: the entries in memory follow the file
+	CKeyringFile::Entries updated = mEntries;
+	CKeyringFile::Entries::iterator found = updated.find(key);
+	CKeyringFile::Wipe(found->second);
+	updated.erase(found);
 	if (!mFile.Write(mPassphrase, updated))
 	{
 		CKeyringFile::Wipe(updated);
