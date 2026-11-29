@@ -21,8 +21,13 @@
 //   secret-service-test store      with an unlocked gnome-keyring
 //   secret-service-test locked     with its collection locked (no prompter)
 //   secret-service-test error NAME the error expected from IsAvailable()
+//   secret-service-test threaded   CThreadedSecretServiceStore (no bus needed)
 
 #include "CSecretServiceStore.h"
+#include "CThreadedSecretServiceStore.h"
+
+#include <atomic>
+#include <memory>
 
 #include <chrono>
 #include <cstdio>
@@ -172,6 +177,113 @@ void TestLocked()
 	std::printf("    with the cancel flag: %s\n", CSecretServiceStore::ErrorName(waiting.GetLastError()));
 }
 
+// A store whose calls take a while, honour the cancel flag, and count how
+// many run at once
+class SlowStore : public CSecretServiceStore
+{
+public:
+	SlowStore(int delay_ms, std::atomic<int>& running, std::atomic<int>& most)
+		: CSecretServiceStore(cApplication), mDelay(delay_ms), mRunning(running), mMost(most) {}
+
+	virtual bool Get(const std::string& key, std::string& value) const
+	{
+		const int now = ++mRunning;
+		if (now > mMost)
+			mMost = now;
+		bool cancelled = false;
+		for (int waited = 0; waited < mDelay && !cancelled; waited += 10)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			cancelled = Cancelled();
+		}
+		--mRunning;
+		if (cancelled)
+			return Fail(eCancelled, "cancelled");
+		value = "value-of-" + key;
+		Fail(eNone, "");
+		return true;
+	}
+
+private:
+	int mDelay;
+	std::atomic<int>& mRunning;
+	std::atomic<int>& mMost;
+};
+
+void TestThreaded()
+{
+	std::atomic<int> running(0);
+	std::atomic<int> most(0);
+	std::string value;
+
+	// The pump runs while the call waits; the result comes back
+	{
+		CThreadedSecretServiceStore store(std::unique_ptr<CSecretServiceStore>(new SlowStore(400, running, most)),
+			[]() { return false; });
+		CHECK(store.Get("k", value) && value == "value-of-k");
+		CHECK(store.GetPumpCount() >= 4);
+		CHECK(store.GetLastError() == CSecretServiceStore::eNone);
+	}
+
+	// The pump cancels: the call ends at once as cancelled
+	{
+		unsigned long calls = 0;
+		CThreadedSecretServiceStore store(std::unique_ptr<CSecretServiceStore>(new SlowStore(20000, running, most)),
+			[&calls]() { return ++calls >= 6; });
+		const auto start = std::chrono::steady_clock::now();
+		CHECK(!store.Get("k", value));
+		CHECK(store.GetLastError() == CSecretServiceStore::eCancelled);
+		CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(3));
+		CHECK(calls >= 6);
+		// The next call is not cancelled by the old flag
+		calls = 0;
+		std::unique_ptr<CThreadedSecretServiceStore> quick(new CThreadedSecretServiceStore(
+			std::unique_ptr<CSecretServiceStore>(new SlowStore(100, running, most)), []() { return false; }));
+		CHECK(quick->Get("again", value) && value == "value-of-again");
+	}
+
+	// A call made by the pump itself (an event handled while waiting):
+	// refused at once, no deadlock
+	{
+		CThreadedSecretServiceStore* self = nullptr;
+		bool nested_result = true;
+		CSecretServiceStore::EError nested_error = CSecretServiceStore::eNone;
+		bool tried = false;
+		CThreadedSecretServiceStore store(std::unique_ptr<CSecretServiceStore>(new SlowStore(300, running, most)),
+			[&]()
+			{
+				if (!tried && self)
+				{
+					tried = true;
+					std::string inner;
+					nested_result = self->Get("nested", inner);
+					nested_error = self->GetLastError();
+				}
+				return false;
+			});
+		self = &store;
+		CHECK(store.Get("outer", value) && value == "value-of-outer");
+		CHECK(tried && !nested_result && nested_error == CSecretServiceStore::eFailed);
+	}
+
+	// Two threads: one call at a time, both answered
+	{
+		most = 0;
+		CThreadedSecretServiceStore store(std::unique_ptr<CSecretServiceStore>(new SlowStore(300, running, most)),
+			[]() { return false; });
+		std::string first;
+		std::string second;
+		bool ok_first = false;
+		bool ok_second = false;
+		std::thread a([&]() { ok_first = store.Get("a", first); });
+		std::thread b([&]() { ok_second = store.Get("b", second); });
+		a.join();
+		b.join();
+		CHECK(ok_first && ok_second && first == "value-of-a" && second == "value-of-b");
+		CHECK(most == 1);
+	}
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -183,6 +295,8 @@ int main(int argc, char* argv[])
 		TestStore();
 	else if (mode == "locked")
 		TestLocked();
+	else if (mode == "threaded")
+		TestThreaded();
 	else if (mode == "error" && argc > 2)
 	{
 		CSecretServiceStore store(cApplication);
@@ -194,7 +308,7 @@ int main(int argc, char* argv[])
 	}
 	else
 	{
-		std::printf("usage: secret-service-test keys|store|locked|error NAME\n");
+		std::printf("usage: secret-service-test keys|store|locked|threaded|error NAME\n");
 		return 2;
 	}
 	if (sFailures)

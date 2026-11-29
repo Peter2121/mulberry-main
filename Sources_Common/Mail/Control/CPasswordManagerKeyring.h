@@ -34,9 +34,11 @@ class CINETAccount;
 class CPasswordManagerKeyring : public CPasswordManager
 {
 public:
+	// The active manager when it is the keyring file's; NULL otherwise (the
+	// system keyring or the memory store is active)
 	static CPasswordManagerKeyring* GetKeyRingManager()
 	{
-		return static_cast<CPasswordManagerKeyring*>(sPasswordManager);
+		return dynamic_cast<CPasswordManagerKeyring*>(sPasswordManager);
 	}
 
 	static void MakePasswordManagerKeyring();

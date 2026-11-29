@@ -53,6 +53,11 @@
 #include "CMulberryMDIServer.h"
 #include "COptionsProtocol.h"
 #include "CPasswordManagerKeyring.h"
+#include "CAppIdentity.h"
+#include "CPasswordManagerMemory.h"
+#ifdef HAVE_SECRET_SERVICE
+#include "CPasswordManagerSecretService.h"
+#endif
 #include "CPeriodicCheck.h"
 
 #include <sodium.h>
@@ -685,9 +690,34 @@ void CMulberryApp::OpenUp(bool first_time)
 	if (sodium_init() < 0)
 		CLOG_LOGTHROW(CGeneralException, -1L);
 
-	// Do keyring load
+	// Test switch until task 2.5 chooses the store at start (OAUTH2-PLAN.md):
+	// MULBERRY_SECRET_STORE=system (the system keyring) or memory (secrets
+	// for this session only); otherwise the keyring file, as before
+	const char* store = ::getenv(CAppIdentity::EnvironmentVariable("SECRET_STORE").c_str());
+	if (store != NULL && ::strcmp(store, "system") == 0)
+	{
+#ifdef HAVE_SECRET_SERVICE
+		cdstring reason;
+		if (CPasswordManagerSecretService::MakePasswordManagerSecretService(reason))
+			std::fprintf(stderr, "%s: secrets in the system keyring\n", CAppIdentity::Get().name.c_str());
+		else
+			std::fprintf(stderr, "%s: system keyring not available (%s): the keyring file is used\n",
+				CAppIdentity::Get().name.c_str(), reason.c_str());
+#else
+		std::fprintf(stderr, "%s: built without the system keyring: the keyring file is used\n",
+			CAppIdentity::Get().name.c_str());
+#endif
+	}
+	else if (store != NULL && ::strcmp(store, "memory") == 0)
+	{
+		CPasswordManagerMemory::MakePasswordManagerMemory();
+		std::fprintf(stderr, "%s: secrets in memory for this session only\n", CAppIdentity::Get().name.c_str());
+	}
+
+	// Do keyring load (when the keyring file is the store)
 	CPasswordManagerKeyring::MakePasswordManagerKeyring();
-	if (CPasswordManagerKeyring::GetKeyRingManager()->KeyringExists())
+	if (CPasswordManagerKeyring::GetKeyRingManager() != NULL &&
+		CPasswordManagerKeyring::GetKeyRingManager()->KeyringExists())
 	{
 		// Ask for real name
 		cdstring passphrase;

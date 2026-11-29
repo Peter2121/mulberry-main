@@ -104,6 +104,14 @@ public:
 	std::string KeyLabel(const std::string& key) const;
 	static std::string AttributesKey(const Attributes& attributes);
 
+protected:
+	// For subclasses (tests): whether the cancel flag is set; a failure
+	bool Cancelled() const
+	{
+		return mCancel && *mCancel;
+	}
+	bool Fail(EError error, const std::string& message) const;
+
 private:
 	std::string					mApplication;
 	int							mCallTimeout;
@@ -117,7 +125,6 @@ private:
 	// Opens the connection and the session, and finds the default collection
 	bool Connect(std::string& collection) const;
 	void Disconnect() const;
-	bool Fail(EError error, const std::string& message) const;
 
 	// Items matching the attributes, unlocked first (with the provider's
 	// prompt when needed)

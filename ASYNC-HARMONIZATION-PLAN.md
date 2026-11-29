@@ -1,0 +1,469 @@
+# Mulberry asynchronous code: harmonization plan
+
+*Written 2026-11-29 on the `oauth2` branch. It collects the inventory of the
+existing asynchronous code, the analysis of Async++ (libasync++), and the
+decisions taken for a separate sub-project: one model for all asynchronous
+work, following C++26 `std::execution`, done before the migration to a new
+GUI toolkit (GUI-TOOLKIT-ANALYSIS.md).*
+
+## 1. Decisions
+
+1. **GUI toolkit primitives are kept to a minimum.** Asynchronous work outside
+   the GUI layer never calls GUI toolkit functions: no event pumping, no
+   dialogs, no toolkit timers, no toolkit "post to main thread". The GUI
+   layer has **one** adapter that connects the main-thread scheduler (section
+   4.1) to the toolkit's event loop. Everything else is toolkit-independent.
+2. **All new asynchronous code follows the C++26 `std::execution` model**
+   (senders, receivers, schedulers, stop tokens, async scopes), so that the
+   switch to the standard library is a change of namespace, not a rewrite.
+3. **All existing asynchronous code is reviewed and refactored the same way.**
+   This is a separate project, done before the GUI toolkit migration (section 8).
+4. **Async++ is not used**, in favour of C++26 facilities (section 10).
+
+## 2. Rules for asynchronous code
+
+These rules apply to every new piece of code now, and to old code as it is
+refactored.
+
+- **R1. Work is described as senders and started on a named scheduler.** The
+  schedulers are Mulberry's execution contexts (section 4): the main thread,
+  the parallel scheduler, I/O threads. No `new SomeTask(...)->Go()`, no raw
+  `std::thread`, `ACE_Thread::spawn`, `cdthread`.
+- **R2. Only names that exist in C++26 `std::execution` are used**, through
+  the `mx::` namespace (section 3.2). Extensions of the implementation
+  (stdexec's `exec::` namespace) are not used directly. If Mulberry needs
+  something C++26 does not have, it is written in Mulberry's own namespace
+  (`mulberry::async`) on top of standard concepts, and listed in section 3.3.
+- **R3. Cancellation uses stop tokens.** Senders get it from their receiver's
+  environment (`get_stop_token`). Blocking functions (libraries, protocol
+  code) take a `std::stop_token` (C++20) instead of `const std::atomic<bool>*`
+  flags. The bridge between the two is the `Blocking` adapter (section 4.4).
+- **R4. Work started without waiting is owned by an async scope**
+  (`counting_scope`): the application's scope, a window's or a dialog's.
+  Closing the owner requests stop and joins the scope, so no work outlives
+  the objects it uses. Detached work without a scope is not allowed.
+- **R5. The main thread never blocks waiting for async work.** It starts the
+  work and continues when the result arrives (`continues_on(main)`). In
+  particular `sync_wait` is never called on the main thread: it would wait
+  for itself. A thread other than the main thread may `sync_wait`, e.g. a
+  protocol thread asking the user for a password.
+- **R6. Core code reports, the GUI decides.** Progress, "busy" state and
+  cancel requests go through callbacks and stop tokens set by the GUI layer.
+  Core code never opens a cancel dialog or reads key presses itself.
+- **R7. Locks and threads are standard C++**: `std::mutex`,
+  `std::condition_variable(_any)`, `std::jthread`, `std::atomic`. No ACE, no
+  `cdmutex`/`cdcond` in new code.
+- **R8. Every async helper has a test without a GUI**, run by `gmake check`.
+
+## 3. Implementation of `std::execution`
+
+### 3.1 Where C++26 stands
+
+- `std::execution` (P2300) is part of C++26: senders, receivers, schedulers,
+  `run_loop`, `when_all`, `then`, `let_value`, `starts_on`, `continues_on`,
+  `this_thread::sync_wait`, stop tokens (`inplace_stop_token`), and later
+  additions also adopted for C++26: `task` (a coroutine type that is a
+  sender), `counting_scope` and `spawn`/`spawn_future` (async scopes), and
+  `parallel_scheduler` (a shared system thread pool).
+- **No compiler ships it yet.** GCC 16's release notes (September 2026) list
+  other C++26 library features but not `<execution>`; Mulberry builds with
+  GCC 14 (FreeBSD `g++14`, Debian 13). The standard version will come with a
+  later GCC; until then an implementation is bundled.
+
+### 3.2 Choice: NVIDIA stdexec, bundled, behind `mx::`
+
+| | **stdexec** (NVIDIA) | **beman.execution** |
+|---|---|---|
+| Role | the reference implementation of `std::execution` | an implementation of P2300R10 by the Beman project |
+| Language | C++20 | C++23 |
+| Compilers | GCC 12+, Clang 16+ | GCC 14–15, Clang 19–22 |
+| Form | header-only, no dependencies (the parallel scheduler can be header-only with a macro) | a CMake package (CMake 3.30+) |
+| Licence | Apache 2.0 with LLVM exception | Apache 2.0 with LLVM exception |
+| Status | "experimental and tracks an evolving standard" | "not yet ready for production use" |
+| Standard names | `stdexec::` = in, or proposed for, the standard; `exec::` = extensions | follows P2300R10 |
+
+**stdexec** is chosen: it needs only C++20, is header-only, and is the
+reference used by the standard's authors. Neither is packaged for FreeBSD or
+Debian, so a pinned commit is bundled under `Libraries/vendor/stdexec`, like
+the other vendored code.
+
+All Mulberry code includes one header, `Sources_Common/Async/MxExecution.h`,
+and uses the `mx::` namespace:
+
+```cpp
+// MxExecution.h: the only place that names the implementation
+#include <stdexec/execution.hpp>
+
+namespace mx
+{
+	using namespace ::stdexec;					// later: using namespace std::execution;
+	namespace this_thread
+	{
+		using ::stdexec::sync_wait;				// std::this_thread::sync_wait in C++26
+	}
+}
+```
+
+When GCC provides `<execution>`, only this header changes. Names that sit in a
+different place in stdexec than in C++26 (like `sync_wait` above) are mapped
+here, with the C++26 name.
+
+### 3.3 Facilities used, and where they are
+
+To be checked against the bundled commit (task H1); "C++26 name" is what
+Mulberry code writes after `mx::`.
+
+| C++26 name | Use in Mulberry | Note |
+|---|---|---|
+| `schedule`, `just`, `then`, `let_value`, `upon_error`, `upon_stopped` | composing work | core P2300 |
+| `starts_on`, `continues_on` | moving work between threads | |
+| `when_all` | waiting for several operations (e.g. several accounts' token refresh) | |
+| `split` | one operation, several waiters (task 3.3's shared refresh) | |
+| `this_thread::sync_wait` | a non-main thread waiting for a result | never on the main thread (R5) |
+| `run_loop` | the loop of an I/O thread (section 4.3) | |
+| `counting_scope`, `spawn`, `spawn_future` | owning started work (R4) | check whether stdexec has it in `stdexec::` or only as `exec::async_scope`; in the latter case `MxExecution.h` maps it under the C++26 name |
+| `parallel_scheduler`, `get_parallel_scheduler` | short CPU work (parsing, decoding, HTML layout) | needs stdexec's header-only macro or its library |
+| `inplace_stop_source`, `inplace_stop_token`, `get_stop_token` | cancellation | `<stop_token>` part of C++26 |
+| `task` | coroutines, once available in `stdexec::` | until then, sender chains |
+
+Mulberry's own additions (R2), all GUI-free and in `mulberry::async`:
+
+- `MainLoop` and its scheduler (4.1);
+- `IoContext`, a thread running a `run_loop` (4.3);
+- `Blocking`, the adapter for blocking functions taking a `std::stop_token` (4.4);
+- `WaitPumping`, a transitional bridge for old synchronous callers on the main thread (4.5).
+
+## 4. Execution contexts
+
+### 4.1 The main thread: `MainLoop`
+
+C++26's `run_loop` has `run()`, which blocks until `finish()`; a GUI event
+loop needs instead to run what is queued and return. So Mulberry has its own
+scheduler, written against the standard scheduler concept (the way
+`run_loop` itself is built): an intrusive queue of operations protected by a
+mutex, and two entry points.
+
+```cpp
+namespace mulberry::async
+{
+class MainLoop
+{
+public:
+	class Scheduler;							// models the scheduler concept
+	Scheduler	GetScheduler();
+	std::size_t	Poll();							// runs what is queued; main thread only
+	void		SetWakeup(std::function<void()> wakeup);	// set by the GUI adapter
+	bool		InMainThread() const;
+	void		Finish();						// queued and later work completes as "stopped"
+};
+MainLoop& Main();
+}
+```
+
+- Scheduling onto it queues the operation and calls the wake-up function.
+- **The GUI adapter is the only toolkit-specific code** (decision 1). It does
+  two things: it sets the wake-up function, and it calls `Poll()` from the
+  toolkit's loop.
+  - **JX (today):** `CPeriodicCheck` calls `Poll()` where it now calls
+    `CTaskQueue::DoNextWork()`, and the wake-up is empty (JX polls at idle).
+  - **Qt:** the wake-up is `QMetaObject::invokeMethod(app, poll, Qt::QueuedConnection)`.
+  - **FLTK:** the wake-up is `Fl::awake(poll_callback)`.
+- Phase 1 can build `MainLoop` on top of `CTaskQueue` (each operation becomes
+  a queued item), so both run in the same order during the migration;
+  `CTaskQueue` is removed at the end (H10).
+
+### 4.2 Short CPU work: `parallel_scheduler`
+
+Parsing, decoding, HTML layout of large mails. It must not block on I/O: a
+blocked pool thread is lost for everyone.
+
+### 4.3 Blocking I/O: `IoContext`
+
+Mulberry's protocol code (IMAP, SMTP, POP3, CalDAV, the OAuth2 library,
+D-Bus) is synchronous and blocks on sockets. Rewriting it as non-blocking I/O
+is out of scope. Blocking work runs on dedicated threads:
+
+```cpp
+class IoContext									// a std::jthread running a run_loop
+{
+public:
+	explicit IoContext(std::string name);
+	mx::run_loop::scheduler GetScheduler();
+	~IoContext();								// finish(), request_stop(), join
+};
+```
+
+An account connection, the mail check and the calendar check each get one;
+short one-off blocking calls (a keyring read, a token refresh, a sign-in) use
+a small shared set of them.
+
+### 4.4 Blocking functions as senders: `Blocking`
+
+Libraries stay synchronous and Mulberry-independent; they take a
+`std::stop_token` (R3). `Blocking` turns such a function into a sender: it
+reads the receiver's stop token, links it to a `std::stop_source` with a stop
+callback, calls the function, and completes with its value, its exception,
+or "stopped" when stop was requested.
+
+```cpp
+template <class Fn>		// Fn: R(std::stop_token)
+auto Blocking(Fn fn);	// a sender of R, to be started on an IoContext
+```
+
+### 4.5 Transitional: `WaitPumping`
+
+Old code on the main thread calls synchronous functions that may now wait
+(e.g. `CPasswordManager::GetPassword` going to the system keyring). Until
+those callers become asynchronous, `WaitPumping(sender, pump)` starts the
+sender on an I/O context and runs `pump` every 50 ms until it completes; the
+pump returning true requests stop. It replaces
+`CThreadedSecretServiceStore::Run()` and `CMailControl::ProcessBusy` loops.
+The pump is supplied by the GUI layer (R6). It is not a C++26 facility and is
+removed when its last caller is refactored.
+
+## 5. Inventory of the existing asynchronous code
+
+As of 2026-11-29.
+
+### 5.1 Work posted to the main thread: `CTaskQueue`
+
+- `Sources_Common/Tasks/CTaskQueue.h/.cpp`: one queue, drained at idle time
+  by `CPeriodicCheck::SpendTime` (`while (DoNextWork())`), and in two places in
+  `CMailAccountManager.cpp` (lines 298 and 335).
+- Three behaviours:
+  - `CTaskAsync`: run at once on the main thread, queued otherwise;
+  - `CTaskAlwaysQueued`: always queued;
+  - `CTaskSync`: the calling thread blocks on a `cdcond` until the main thread
+    has run it.
+- **52 task classes**: 48 in `CTaskClasses.h`, 1 in `CNewMailTask.h`, plus the
+  3 base classes. Of the 49 subclasses, 29 are `CTaskAsync`, 16
+  `CTaskAlwaysQueued` and 4 `CTaskSync` (`CUserPswdTask`, `CAcceptCertTask`,
+  `CErrorDialogTask`, `CCautionAlertTxtTask`).
+- Each class is a constructor, members and a `Work()` method, and `Work()`
+  must check that its window still exists (`CMailboxView::ViewExists`).
+- `CTaskQueue::InMainThread()` uses each platform's GUI framework
+  (`LThread`, `AfxGetApp`) or ACE: called 33 times.
+
+### 5.2 Threads
+
+| Thread | File | Mechanism |
+|---|---|---|
+| Mail check | `Mail/Control/CMailCheckThread.cpp` | `ACE_Thread::spawn`, pause/resume (`CMailAccountManager` calls `Pause` 12 times) |
+| Calendar check | `Mail/Control/CCalendarCheckThread.cpp` | `ACE_Thread::spawn` |
+| SMTP send queue | `Mail/Control/CSMTPSendThread.cpp` | `ACE_Thread::spawn` |
+| Search | `Mail/Search/CSearchEngine.h`, `CSearchThread.h` | `cdthread` subclasses |
+| Logging | `Mail/CLog.cpp` | uses `cdthread` |
+| Keyring wait (2.4b) | `Mail/Control/CThreadedSecretServiceStore.cpp` | `std::thread` per call, the caller pumping |
+| Pausing helper | `Linux/Sources/Support/CThreadPauser.h` | ACE mutex and condition |
+
+`cdthread` (`Sources_Common/Utilities/cdthread.h`) is a base class with
+`Execute()`, repeat/sleep/exit flags and an exit lock, on ACE threads.
+
+### 5.3 Blocking with pumping, and GUI calls from core code
+
+- `CMailControl::ProcessBusy` (`Sources_Common/Mail/Control/CMailControl.cpp`
+  line 1922): on the main thread it pumps GUI events and checks the cancel
+  key; elsewhere it yields. Its helpers in the same file contain per-platform
+  GUI code (Mac `WaitNextEvent`, JX `HandleOneBusyEvent`, `CCancelDialog`).
+  This is GUI code inside `Sources_Common` (decision 1).
+- Callers: `CTCPSocket.cpp` (3, through `TCPYield`, i.e. every network wait),
+  `CLDAPClient.cpp`, `CRFC822Parser.cpp`, `cdmutex.cpp` (2, while waiting for a
+  lock), `CMailboxListPanel.cpp`, `CPasswordManagerSecretService.cpp` (2.4b).
+- Global flags `sBlockBusy`, `sCancelOthers` coordinate the cancellation of
+  other threads ("cancel others after 5 seconds").
+
+### 5.4 Locks
+
+`cdmutex` (recursive, with owner tracking), `cdrwmutex` and `cdcond`, on ACE,
+used in 64 files.
+
+### 5.5 Newer code (2026)
+
+- **OAuth2 library** (`Libraries/OAuth2`): blocking calls with a time limit and
+  `const std::atomic<bool>* cancel` (`Http.h`, `Listener.h`), polling loops
+  (`WaitForDeviceToken`). Mulberry-independent, no threads of its own.
+- **Secret Service** (`CSecretServiceStore`): blocking D-Bus calls with a time
+  limit and a cancel flag; `CThreadedSecretServiceStore` moves each call to a
+  thread and pumps (5.2).
+- **HTML viewer** (`Libraries/HTMLView`, `Fetcher`): libcurl's multi interface
+  without threads; the host calls `Pump()`. Non-blocking already: the target
+  is a sender that completes when a fetch ends, driven from `MainLoop`.
+
+## 6. Patterns: before and after
+
+All "after" examples use only `mx::` (C++26 names) and `mulberry::async`.
+
+### 6.1 Post to the main thread (`CTaskAsync`, `CTaskAlwaysQueued`)
+
+Before: a class in `CTaskClasses.h`, its `Work()` in `CTaskClasses.cpp`, and
+the call site:
+
+```cpp
+class CMailboxRefreshTask : public CTaskAsync
+{
+public:
+	CMailboxRefreshTask(CMailboxView* view) : mView(view) {}
+protected:
+	CMailboxView* mView;
+	virtual void Work();
+};
+void CMailboxRefreshTask::Work()
+{
+	if (CMailboxView::ViewExists(mView))
+		FRAMEWORK_REFRESH_WINDOW(mView)
+}
+// CMailControl.cpp
+CMailboxRefreshTask* task = new CMailboxRefreshTask(*iter);
+task->Go();
+```
+
+After: at the call site only.
+
+```cpp
+mx::spawn(mx::schedule(async::Main().GetScheduler())
+		| mx::then([view = *iter] { if (CMailboxView::ViewExists(view)) FRAMEWORK_REFRESH_WINDOW(view) }),
+	async::AppScope().get_token());
+```
+
+This is the `CTaskAlwaysQueued` behaviour; `CTaskAsync`'s "at once when
+already on the main thread" is a plain call guarded by `InMainThread()`. A
+helper `async::PostToMain(fn)` may wrap the line above; it stays a sender
+underneath.
+
+Later step: views own a `counting_scope`, so the `ViewExists` check goes away —
+closing the view requests stop and waits for its queued work.
+
+### 6.2 A non-main thread asks the user (`CTaskSync`)
+
+Before: `CUserPswdTask` blocks the protocol thread on a `cdcond` until the
+main thread has shown the dialog.
+
+After, on the protocol thread:
+
+```cpp
+auto answer = mx::this_thread::sync_wait(
+	mx::schedule(async::Main().GetScheduler())
+	| mx::then([&] { return AskUserPassword(account, reason); }));	// GUI callback (R6)
+```
+
+Allowed because the protocol thread is not the main thread (R5). The dialog
+itself is reached through a callback the GUI layer registered: the protocol
+code does not include dialog headers.
+
+### 6.3 Background work, result on the main thread (OAuth2 sign-in, task 3.4)
+
+```cpp
+auto signin = mx::starts_on(async::Io().GetScheduler(),
+		async::Blocking([config](std::stop_token stop) { return oauth2::SignIn(config, stop); }))
+	| mx::continues_on(async::Main().GetScheduler())
+	| mx::then([dialog](oauth2::Result result) { dialog->ShowResult(result); });
+mx::spawn(std::move(signin), dialog->Scope().get_token());
+// The dialog's Cancel button: dialog->Scope().request_stop();
+```
+
+The device-code flow (task 6.1) has the same shape, with progress (the code to
+show, the remaining time) posted to the main scheduler.
+
+### 6.4 One refresh, several waiters (task 3.3)
+
+The token manager keeps, per account, the `split()` sender of the refresh in
+progress. Each connection thread waiting for a token does
+`sync_wait(shared_refresh)`; only one HTTP request is made, and all waiters get
+the same result or error. When it completes, the entry is removed.
+
+### 6.5 Cancellation
+
+Before: `std::atomic<bool> cancel` passed by pointer, polled in loops;
+`ProcessBusy` returning true.
+
+After: `std::stop_token` in blocking functions, `stop.stop_requested()` in
+loops, `std::stop_callback` to interrupt a blocking wait (close a socket, send
+a D-Bus `Dismiss`). The source of the stop is the scope or the receiver, never
+a GUI call made by core code.
+
+### 6.6 The keyring wait (2.4b) rewritten
+
+`CThreadedSecretServiceStore::Run()` becomes
+`async::WaitPumping(async::Blocking(call), pump)` (4.5), and later, when
+`CPasswordManager`'s callers are asynchronous, a plain sender started on an
+`IoContext`.
+
+## 7. GUI dependence to remove from core code (decision 1)
+
+| Where | What | Target |
+|---|---|---|
+| `CMailControl::ProcessBusy` and its busy helpers (`Sources_Common`) | GUI event pumping, cancel dialog, key checks | the GUI layer provides a "busy" pump and a stop source; core code receives a callback and a stop token |
+| `CTCPSocket::TCPYield` | calls `ProcessBusy` on every wait | waits with the stop token (`std::stop_callback` closes the socket); progress through a callback |
+| `CTaskQueue::InMainThread` | `LThread`, `AfxGetApp` | `MainLoop::InMainThread()`, a recorded `std::thread::id` |
+| task classes calling `FRAMEWORK_*` macros and dialogs from `Sources_Common` | GUI calls inside queued work | the lambdas run on the main scheduler, but the GUI calls move behind GUI-layer interfaces as the files are refactored |
+| `cdmutex.cpp` | calls `ProcessBusy` while waiting for a lock | plain `std::mutex` waits |
+
+## 8. Project tasks
+
+H0–H3 are needed before new asynchronous code is written (OAuth2 stage 3).
+H4–H10 are the refactoring of the existing code, before the GUI toolkit
+migration.
+
+| Task | Content | Done when |
+|---|---|---|
+| **H0** | Build Mulberry, JX, ACE and the libraries with `-std=gnu++20` (today GCC 14's default, `gnu++17`); fix what breaks | the full build and `gmake check` pass in C++20 |
+| **H1** | Bundle stdexec (a pinned commit, licence file) in `Libraries/vendor/stdexec`; `MxExecution.h`; check the table of 3.3 against the commit; a test program with `run_loop`, `when_all`, `split`, `sync_wait`, the scope, stop tokens | the test passes with `g++14` on FreeBSD, and in a Debian 13 build |
+| **H2** | `mulberry::async`: `MainLoop` (on `CTaskQueue` at first) and the JX adapter, `IoContext`, `Blocking`, `WaitPumping`, `AppScope`; tests without a GUI | tests pass; one task class (6.1) migrated as a pilot |
+| **H3** | Write the rules (section 2) into the coding notes; OAuth2 stage 3 (3.3, 3.4) and 6.1 written this way | first new feature uses it |
+| **H4** | Cancellation: `std::stop_token` instead of `std::atomic<bool>*` in the OAuth2 library and `CSecretServiceStore`; 2.4b's `CThreadedSecretServiceStore` replaced by `Blocking` + `WaitPumping` | library tests pass |
+| **H5** | The 29 `CTaskAsync` and 16 `CTaskAlwaysQueued` classes moved to lambdas on the main scheduler, in batches by file area | `CTaskClasses.h` holds only the `CTaskSync` classes |
+| **H6** | The 4 `CTaskSync` classes moved to `sync_wait` on protocol threads (6.2), dialogs behind GUI-layer callbacks | no `CTaskSync` left |
+| **H7** | Threads: mail check, calendar check, SMTP send, search, log moved to `IoContext`/`std::jthread` with stop tokens; `cdthread`, `CThreadPauser` removed | no `ACE_Thread::spawn` left in Mulberry code |
+| **H8** | Locks: `cdmutex`/`cdrwmutex`/`cdcond` replaced by `std::recursive_mutex`, `std::shared_mutex`, `std::condition_variable_any` after reviewing each use (recursion, owner checks) | no ACE in `Sources_Common/Utilities` |
+| **H9** | GUI out of core code (section 7): the busy/cancel UI moves to the GUI layer; `TCPYield` uses stop tokens | `Sources_Common` has no GUI calls in async paths |
+| **H10** | `CTaskQueue` removed; `MainLoop` stands alone | the JX adapter is the only toolkit-specific async code |
+
+After H10, porting to Qt or FLTK touches only the adapter of 4.1, and ACE is
+no longer used by Mulberry's own code (it stays as long as JX needs it).
+
+## 9. Risks and open points
+
+- **C++20 switch (H0):** JX 2.5 and ACE are 2005-era code; C++20 changes
+  (comparison operators, `char8_t`, removed volatile uses) may need fixes in
+  bundled code. To be measured before anything else.
+- **stdexec maturity:** it tracks a moving standard and its API changes; a
+  report exists of build errors with GCC 14 on Ubuntu 24.04 (stdexec issue
+  1389). Mitigation: a pinned commit, the `mx::` header, the H1 test.
+- **Compile time:** stdexec is a large header-only library. It is included
+  only by the `.cpp` files that use it, never in `Mulberry_Prefix.h`.
+- **Differences between stdexec and the final standard:** names and
+  locations may differ (`sync_wait`, the scopes, `task`). `MxExecution.h`
+  holds all the mapping; code uses C++26 names only.
+- **Deadlocks:** `sync_wait` on the main thread (R5), and `WaitPumping`
+  re-entering code that waits again (2.4b already refuses a nested call; the
+  same rule stays). `MainLoop` asserts it is not waited on from the main thread.
+- **Debugging:** sender chains have deep template stacks. Small named
+  functions in the chains, and the helpers of section 4, keep them readable.
+- **Lifetime:** lambdas capturing raw pointers to windows (`CMailboxView*`) stay
+  valid only with the existence checks until views own scopes (6.1).
+
+## 10. Why not Async++ or toolkit facilities
+
+- **Async++** (Amanieu/asyncplusplus, `libasync++`, MIT): tasks with `then`
+  continuations, `when_all`/`when_any`, `shared_task`, custom schedulers,
+  cooperative cancellation only. Its last release is v1.2 (August 2022); fixes
+  for data races and memory corruption in `when_any` were merged in
+  August–September 2026 but are not released. FreeBSD packages v1.2; Debian
+  has no package. Most of the readability gain over today's task classes
+  comes from lambdas, which C++26 senders give as well, and its model
+  (eager futures) is different from C++26's (lazy senders), so code written
+  for it would be rewritten again for the standard.
+- **Toolkit facilities** (Qt's `QFuture`/`QtConcurrent`, FLTK's `Fl::awake`):
+  they would tie core code to the toolkit (decision 1) and be replaced at each
+  toolkit change. Only the adapter of 4.1 uses them.
+
+## 11. Sources
+
+- C++26 execution library: https://en.cppreference.com/w/cpp/execution.html
+- P2300 `std::execution`: https://wg21.link/P2300
+- NVIDIA stdexec: https://github.com/NVIDIA/stdexec ; stdexec issue on GCC 14:
+  https://github.com/NVIDIA/stdexec/issues/1389
+- beman.execution: https://github.com/bemanproject/execution ; beman.task:
+  https://github.com/bemanproject/task
+- GCC 16 changes: https://gcc.gnu.org/gcc-16/changes.html
+- Async++: https://github.com/Amanieu/asyncplusplus

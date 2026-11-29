@@ -74,6 +74,7 @@ check() {
 CLEAN="env -i PATH=$PATH HOME=$DIR/home XDG_RUNTIME_DIR=$DIR/run"
 
 check "keys and attributes (no bus)" "$TEST" keys
+check "worker thread: pump while waiting, cancel, nested call refused, one call at a time" "$TEST" threaded
 check "no session bus: reported" $CLEAN DBUS_SESSION_BUS_ADDRESS=unix:path=$DIR/no-such-socket "$TEST" error "no session bus"
 check "no provider on the bus: reported" $CLEAN dbus-run-session --config-file="$DIR/session.conf" -- \
 	"$TEST" error "no Secret Service provider"
