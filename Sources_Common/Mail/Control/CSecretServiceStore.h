@@ -18,6 +18,12 @@
 // (gnome-keyring, KeePassXC, KWallet), over libdbus-1 (OAUTH2-PLAN.md, task
 // 2.4a), without Mulberry dependencies.
 //
+// Secrets travel only in an encrypted session (CSecretServiceCrypto, task
+// 2.4c): a provider without encryption is not used (decided 2026-11-29; no
+// known provider needs a "plain" session, and secrets would be readable on
+// the bus).  The plain modes exist for tests and for the future preference
+// below; nothing in Mulberry or its tools sets them.
+//
 // Secrets are items of the default collection.  Each key becomes a set of
 // attributes (see KeyAttributes()), which is how the item is found again;
 // "application" keeps this application's items apart from the others.  A
@@ -33,10 +39,12 @@
 
 #include <atomic>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
 struct DBusConnection;
+class CSecretServiceCrypto;
 
 class CSecretServiceStore : public CSecretStore
 {
@@ -55,6 +63,19 @@ public:
 
 	typedef std::map<std::string, std::string> Attributes;
 
+	// How secrets travel on the bus
+	//
+	// TODO (after the GUI toolkit change, when the preferences dialog is
+	// refactored): a preference to allow eSessionAuto, the plain session as a
+	// fallback for a provider without encryption, off by default and with a
+	// warning.  Until then Mulberry always uses eSessionEncrypted.
+	enum ESessionMode
+	{
+		eSessionEncrypted,	// encrypted only: a provider without encryption is not used (eFailed; default)
+		eSessionAuto,		// encrypted, or plain when the provider has no encryption (not used yet)
+		eSessionPlain		// plain only (tests)
+	};
+
 	// application: the "application" attribute and the labels' prefix (the
 	// identity's name, "Mulberry")
 	explicit CSecretServiceStore(const std::string& application);
@@ -67,6 +88,18 @@ public:
 		mCallTimeout = call_ms;
 		mPromptTimeout = prompt_ms;
 	}
+	// Before the first call
+	void SetSessionMode(ESessionMode mode)
+	{
+		mSessionMode = mode;
+	}
+	// The session's algorithm once connected: CSecretServiceCrypto::cAlgorithm
+	// (or "plain" in the modes not used yet); empty before
+	const std::string& GetSessionAlgorithm() const
+	{
+		return mAlgorithm;
+	}
+
 	// Set to true by another thread to stop a wait (reported as eCancelled)
 	void SetCancelFlag(const std::atomic<bool>* cancel)
 	{
@@ -117,14 +150,20 @@ private:
 	int							mCallTimeout;
 	int							mPromptTimeout;
 	const std::atomic<bool>*	mCancel;
+	ESessionMode				mSessionMode;
 	mutable DBusConnection*		mConnection;
 	mutable std::string			mSession;		// the open session's object path
+	mutable std::string			mAlgorithm;		// and its algorithm
+	mutable std::unique_ptr<CSecretServiceCrypto>	mCrypto;	// its keys, when encrypted
 	mutable EError				mError;
 	mutable std::string			mErrorMessage;
 
 	// Opens the connection and the session, and finds the default collection
 	bool Connect(std::string& collection) const;
 	void Disconnect() const;
+	bool OpenSession() const;
+	bool CallOpenSession(const char* algorithm, const std::vector<unsigned char>* input,
+		std::vector<unsigned char>& output, std::string& error_name) const;
 
 	// Items matching the attributes, unlocked first (with the provider's
 	// prompt when needed)

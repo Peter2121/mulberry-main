@@ -1,7 +1,7 @@
 #!/bin/sh
 #
-# Tests of CSecretServiceStore and secret-service-tool (OAUTH2-PLAN.md, task
-# 2.4a) against a real provider, gnome-keyring, on a private session bus with
+# Tests of CSecretServiceStore and secret-service-tool (OAUTH2-PLAN.md, tasks
+# 2.4a-c) against a real provider, gnome-keyring, on a private session bus with
 # a throwaway home folder: the user's own keyrings and session bus are never
 # used.  The bus has its own configuration with an empty service folder, so
 # nothing is started on it except what this script starts.  Skipped when
@@ -74,6 +74,7 @@ check() {
 CLEAN="env -i PATH=$PATH HOME=$DIR/home XDG_RUNTIME_DIR=$DIR/run"
 
 check "keys and attributes (no bus)" "$TEST" keys
+check "encrypted session: HKDF vector, key agreement, AES-CBC, refused input (no bus)" "$TEST" crypto
 check "worker thread: pump while waiting, cancel, nested call refused, one call at a time" "$TEST" threaded
 check "no session bus: reported" $CLEAN DBUS_SESSION_BUS_ADDRESS=unix:path=$DIR/no-such-socket "$TEST" error "no session bus"
 check "no provider on the bus: reported" $CLEAN dbus-run-session --config-file="$DIR/session.conf" -- \
@@ -84,7 +85,10 @@ cat > "$DIR/inside.sh" <<EOF
 OUT=$DIR/out
 printf 'test-pass' | gnome-keyring-daemon --unlock --components=secrets > "\$OUT/gk.env" 2> "\$OUT/gk.err"
 sleep 1
-"$TEST" store > "\$OUT/store.out" 2>&1; echo \$? > "\$OUT/store.status"
+"$TEST" store plain > "\$OUT/store-plain.out" 2>&1; echo \$? > "\$OUT/store-plain.status"
+"$TEST" store encrypted previous > "\$OUT/store.out" 2>&1; echo \$? > "\$OUT/store.status"
+"$TEST" store plain previous > "\$OUT/store-plain-after.out" 2>&1; echo \$? > "\$OUT/store-plain-after.status"
+"$TEST" store encrypted previous > "\$OUT/store-after.out" 2>&1; echo \$? > "\$OUT/store-after.status"
 if [ -n "$HAVE_SECRET_TOOL" ]; then
 	secret-tool lookup application mulberry-test type oauth2-client-secret provider google \
 		client_id 910-abc.apps.googleusercontent.com > "\$OUT/lookup.out" 2>&1
@@ -107,8 +111,14 @@ EOF
 $CLEAN dbus-run-session --config-file="$DIR/session.conf" -- sh "$DIR/inside.sh" > "$DIR/out/inside.log" 2>&1
 O=$DIR/out
 
-check "store, read, replace, list, remove, other application (gnome-keyring)" sh -c "
+check "plain session (future fallback only): store, read, replace, list, remove, other application (gnome-keyring)" sh -c "
+	cat '$O/store-plain.out'; [ \"\$(cat '$O/store-plain.status')\" = 0 ]"
+check "encrypted session: the same, after reading what the plain session wrote" sh -c "
 	cat '$O/store.out'; [ \"\$(cat '$O/store.status')\" = 0 ]"
+check "plain session: reads what the encrypted session wrote" sh -c "
+	cat '$O/store-plain-after.out'; [ \"\$(cat '$O/store-plain-after.status')\" = 0 ]"
+check "encrypted session: reads that again (items left for secret-tool)" sh -c "
+	cat '$O/store-after.out'; [ \"\$(cat '$O/store-after.status')\" = 0 ]"
 if [ -n "$HAVE_SECRET_TOOL" ]; then
 	check "secret-tool finds the item by its attributes" sh -c "
 		[ \"\$(cat '$O/lookup.out')\" = 'GOCSPX-secret' ]"
@@ -130,9 +140,34 @@ check "tool: set, keys with lengths only, remove, available" sh -c "
 	grep -q -x '  oauth2-client-secret:google:910-abc.apps.googleusercontent.com  (13 bytes)' '$O/tool-keys.out' &&
 	! grep -q -e 'tool-value' -e 'GOCSPX' -e 'token-three' '$O/tool-keys.out' &&
 	grep -q -x '3 items of application \"mulberry-test\"' '$O/tool-keys2.out' &&
-	[ \"\$(cat '$O/tool-available.status')\" = 0 ] && [ \"\$(cat '$O/tool-usage.status')\" = 2 ]"
+	[ \"\$(cat '$O/tool-available.status')\" = 0 ] && [ \"\$(cat '$O/tool-usage.status')\" = 2 ] &&
+	grep -q -x 'session: dh-ietf1024-sha256-aes128-cbc-pkcs7 (secrets encrypted on the bus)' '$O/tool-available.out'"
 check "locked collection without prompter, and the cancel flag: ended cleanly and in time" sh -c "
 	cat '$O/locked.out'; [ \"\$(cat '$O/locked.status')\" = 0 ]"
+
+# A fake provider: without encryption (plain fallback, or refused when
+# encryption is required), and with an invalid public key
+cat > "$DIR/fake.sh" <<EOF
+OUT=$DIR/out
+for kind in no-encryption bad-key; do
+	rm -f "\$OUT/ready"
+	"$TEST" fake-provider \$kind "\$OUT/ready" > "\$OUT/fake-\$kind.log" 2>&1 &
+	pid=\$!
+	tries=0
+	while [ ! -s "\$OUT/ready" ] && [ \$tries -lt 50 ]; do
+		sleep 0.1
+		tries=\$((tries + 1))
+	done
+	"$TEST" fallback \$kind > "\$OUT/fallback-\$kind.out" 2>&1; echo \$? > "\$OUT/fallback-\$kind.status"
+	kill \$pid 2>/dev/null
+	wait \$pid 2>/dev/null
+done
+EOF
+$CLEAN dbus-run-session --config-file="$DIR/session.conf" -- sh "$DIR/fake.sh" > "$DIR/out/fake.log" 2>&1
+check "provider without encryption: refused (default); plain only with the future fallback mode" sh -c "
+	cat '$O/fallback-no-encryption.out'; [ \"\$(cat '$O/fallback-no-encryption.status')\" = 0 ]"
+check "provider with an invalid public key: no session, no fallback to plain" sh -c "
+	cat '$O/fallback-bad-key.out'; [ \"\$(cat '$O/fallback-bad-key.status')\" = 0 ]"
 
 if [ $failed -ne 0 ]; then
 	echo "secret-service-tests: $failed checks failed (bus log:)"

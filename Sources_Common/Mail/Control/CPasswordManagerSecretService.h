@@ -35,9 +35,10 @@ class CPasswordManagerSecretService : public CPasswordManager
 {
 public:
 	// Makes it the active manager when the system keyring is available (a
-	// session bus, a provider, a default collection).  False, with the
-	// reason, otherwise; nothing changed then.
-	static bool MakePasswordManagerSecretService(cdstring& reason);
+	// session bus, a provider, a default collection), with the session's
+	// algorithm (encrypted, or "plain" for a provider without encryption).
+	// False, with the reason, otherwise; nothing changed then.
+	static bool MakePasswordManagerSecretService(cdstring& reason, cdstring& algorithm);
 
 	virtual ~CPasswordManagerSecretService() {}
 

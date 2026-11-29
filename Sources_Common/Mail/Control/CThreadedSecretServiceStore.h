@@ -61,6 +61,11 @@ public:
 	{
 		return mErrorMessage;
 	}
+	// The session's algorithm after the last call (encrypted or "plain")
+	const std::string& GetSessionAlgorithm() const
+	{
+		return mSessionAlgorithm;
+	}
 
 	// Calls made so far by the pump while waiting (tests)
 	unsigned long GetPumpCount() const
@@ -76,6 +81,7 @@ private:
 	mutable std::atomic<bool>				mCancel;
 	mutable CSecretServiceStore::EError		mError;
 	mutable std::string						mErrorMessage;
+	mutable std::string						mSessionAlgorithm;
 	mutable unsigned long					mPumps;
 
 	// Runs the call on a worker thread, pumping until it is done

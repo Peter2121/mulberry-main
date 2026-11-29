@@ -400,17 +400,19 @@ a GUI call made by core code.
 
 ## 8. Project tasks
 
-H0–H3 are needed before new asynchronous code is written (OAuth2 stage 3).
-H4–H10 are the refactoring of the existing code, before the GUI toolkit
-migration.
+H0–H3 are needed before new asynchronous code is written: **OAuth2 stage 3
+is delayed until they are done** (decided 2026-11-29, noted in
+OAUTH2-PLAN.md). H4–H10 are the refactoring of the existing code, before the
+GUI toolkit migration. Task 2.4b (`CThreadedSecretServiceStore`) was
+committed before these rules, and is converted in H4.
 
 | Task | Content | Done when |
 |---|---|---|
 | **H0** | Build Mulberry, JX, ACE and the libraries with `-std=gnu++20` (today GCC 14's default, `gnu++17`); fix what breaks | the full build and `gmake check` pass in C++20 |
 | **H1** | Bundle stdexec (a pinned commit, licence file) in `Libraries/vendor/stdexec`; `MxExecution.h`; check the table of 3.3 against the commit; a test program with `run_loop`, `when_all`, `split`, `sync_wait`, the scope, stop tokens | the test passes with `g++14` on FreeBSD, and in a Debian 13 build |
 | **H2** | `mulberry::async`: `MainLoop` (on `CTaskQueue` at first) and the JX adapter, `IoContext`, `Blocking`, `WaitPumping`, `AppScope`; tests without a GUI | tests pass; one task class (6.1) migrated as a pilot |
-| **H3** | Write the rules (section 2) into the coding notes; OAuth2 stage 3 (3.3, 3.4) and 6.1 written this way | first new feature uses it |
-| **H4** | Cancellation: `std::stop_token` instead of `std::atomic<bool>*` in the OAuth2 library and `CSecretServiceStore`; 2.4b's `CThreadedSecretServiceStore` replaced by `Blocking` + `WaitPumping` | library tests pass |
+| **H3** | Write the rules (section 2) into the coding notes; `std::stop_token` instead of `std::atomic<bool>*` in the OAuth2 library (`Http.h`, `Listener.h`, device-code polling), which stage 3 calls; then OAuth2 stage 3 (3.3, 3.4) and 6.1 written this way | the OAuth2 library tests pass with stop tokens; first new feature uses the model |
+| **H4** | Cancellation in `CSecretServiceStore`: `std::stop_token` instead of `std::atomic<bool>*`; 2.4b's `CThreadedSecretServiceStore` replaced by `Blocking` + `WaitPumping` | secret-service tests pass |
 | **H5** | The 29 `CTaskAsync` and 16 `CTaskAlwaysQueued` classes moved to lambdas on the main scheduler, in batches by file area | `CTaskClasses.h` holds only the `CTaskSync` classes |
 | **H6** | The 4 `CTaskSync` classes moved to `sync_wait` on protocol threads (6.2), dialogs behind GUI-layer callbacks | no `CTaskSync` left |
 | **H7** | Threads: mail check, calendar check, SMTP send, search, log moved to `IoContext`/`std::jthread` with stop tokens; `cdthread`, `CThreadPauser` removed | no `ACE_Thread::spawn` left in Mulberry code |

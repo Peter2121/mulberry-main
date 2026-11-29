@@ -15,14 +15,19 @@
 */
 
 // The Secret Service API: https://specifications.freedesktop.org/secret-service-spec/
-// (version 0.2).  A "plain" session: the secret travels unencrypted on the
-// session bus, which only the user's processes can use; the encrypted session
-// is task 2.4c.
+// (version 0.2).  The session is encrypted (task 2.4c): secrets travel on the
+// bus as AES ciphertext, and are clear only in this process and the
+// provider's.  A "plain" session (tests, and the future preference noted in
+// the header) would send them unencrypted on the session bus, readable by
+// the user's processes and root.
 
 #include "CSecretServiceStore.h"
 
+#include "CSecretServiceCrypto.h"
+
 #include <dbus/dbus.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 
@@ -162,6 +167,36 @@ void ReadPaths(DBusMessageIter* it, std::vector<std::string>& paths)
 	}
 }
 
+// "ay" at the iterator; false for another type
+bool ReadBytes(DBusMessageIter* it, std::vector<unsigned char>& bytes)
+{
+	bytes.clear();
+	if (dbus_message_iter_get_arg_type(it) != DBUS_TYPE_ARRAY)
+		return false;
+	DBusMessageIter array;
+	dbus_message_iter_recurse(it, &array);
+	if (dbus_message_iter_get_arg_type(&array) == DBUS_TYPE_INVALID)
+		return true;		// empty
+	if (dbus_message_iter_get_arg_type(&array) != DBUS_TYPE_BYTE)
+		return false;
+	const unsigned char* data = nullptr;
+	int length = 0;
+	dbus_message_iter_get_fixed_array(&array, &data, &length);
+	if (data && length > 0)
+		bytes.assign(data, data + length);
+	return true;
+}
+
+// "ay" appended
+void AppendBytes(DBusMessageIter* it, const unsigned char* data, size_t length)
+{
+	DBusMessageIter bytes;
+	dbus_message_iter_open_container(it, DBUS_TYPE_ARRAY, "y", &bytes);
+	if (length > 0)
+		dbus_message_iter_append_fixed_array(&bytes, DBUS_TYPE_BYTE, &data, (int) length);
+	dbus_message_iter_close_container(it, &bytes);
+}
+
 // A string or object path at the iterator
 bool ReadText(DBusMessageIter* it, std::string& text)
 {
@@ -197,7 +232,7 @@ void ReadAttributeDict(DBusMessageIter* it, CSecretServiceStore::Attributes& att
 
 CSecretServiceStore::CSecretServiceStore(const std::string& application)
 	: mApplication(application), mCallTimeout(10000), mPromptTimeout(120000), mCancel(nullptr),
-	  mConnection(nullptr), mError(eNone)
+	  mSessionMode(eSessionEncrypted), mConnection(nullptr), mError(eNone)
 {
 	// The store may be used from a worker thread (task 2.4b)
 	dbus_threads_init_default();
@@ -239,7 +274,10 @@ void CSecretServiceStore::Disconnect() const
 		dbus_connection_unref(mConnection);
 		mConnection = nullptr;
 	}
+	// The provider closes the session when the connection goes
 	mSession.clear();
+	mAlgorithm.clear();
+	mCrypto.reset();
 }
 
 // ---------------------------------------------------------------------------
@@ -337,30 +375,8 @@ bool CSecretServiceStore::Connect(std::string& collection) const
 	}
 
 	// The session; the provider is started by the bus if it is activatable
-	if (mSession.empty())
-	{
-		Message call(dbus_message_new_method_call(cService, cServicePath, cServiceInterface, "OpenSession"));
-		DBusMessageIter it;
-		dbus_message_iter_init_append(call.get(), &it);
-		AppendString(&it, "plain");
-		DBusMessageIter variant;
-		dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "s", &variant);
-		AppendString(&variant, "");
-		dbus_message_iter_close_container(&it, &variant);
-		Error error;
-		Message reply(dbus_connection_send_with_reply_and_block(mConnection, call.get(), mCallTimeout, &error));
-		if (!reply.get())
-		{
-			const EError kind = ErrorKind(error.Name());
-			return Fail(kind, kind == eNoProvider ? "no Secret Service provider on the session bus (" +
-				error.Text() + ")" : "OpenSession: " + error.Text());
-		}
-		DBusMessageIter result;
-		dbus_message_iter_init(reply.get(), &result);
-		dbus_message_iter_next(&result);		// the algorithm's output (none for plain)
-		if (!ReadText(&result, mSession) || mSession.empty())
-			return Fail(eFailed, "OpenSession: no session in the answer");
-	}
+	if (mSession.empty() && !OpenSession())
+		return false;
 
 	// The default collection
 	Message call(dbus_message_new_method_call(cService, cServicePath, cServiceInterface, "ReadAlias"));
@@ -375,6 +391,97 @@ bool CSecretServiceStore::Connect(std::string& collection) const
 	dbus_message_iter_init(reply.get(), &result);
 	if (!ReadText(&result, collection) || collection.empty() || collection == "/")
 		return Fail(eNoCollection, "the Secret Service provider has no default collection");
+	return true;
+}
+
+bool CSecretServiceStore::CallOpenSession(const char* algorithm, const std::vector<unsigned char>* input,
+	std::vector<unsigned char>& output, std::string& error_name) const
+{
+	// OpenSession(algorithm, input variant) -> (output variant, session)
+	output.clear();
+	error_name.clear();
+	Message call(dbus_message_new_method_call(cService, cServicePath, cServiceInterface, "OpenSession"));
+	DBusMessageIter it;
+	dbus_message_iter_init_append(call.get(), &it);
+	AppendString(&it, algorithm);
+	DBusMessageIter variant;
+	dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, input ? "ay" : "s", &variant);
+	if (input)
+		AppendBytes(&variant, input->data(), input->size());
+	else
+		AppendString(&variant, "");
+	dbus_message_iter_close_container(&it, &variant);
+
+	Error error;
+	Message reply(dbus_connection_send_with_reply_and_block(mConnection, call.get(), mCallTimeout, &error));
+	if (!reply.get())
+	{
+		error_name = error.Name();
+		const EError kind = ErrorKind(error.Name());
+		return Fail(kind, kind == eNoProvider ? "no Secret Service provider on the session bus (" +
+			error.Text() + ")" : "OpenSession: " + error.Text());
+	}
+	DBusMessageIter result;
+	dbus_message_iter_init(reply.get(), &result);
+	if (input)
+	{
+		DBusMessageIter answer;
+		if (dbus_message_iter_get_arg_type(&result) != DBUS_TYPE_VARIANT)
+			return Fail(eFailed, "OpenSession: unexpected answer");
+		dbus_message_iter_recurse(&result, &answer);
+		if (!ReadBytes(&answer, output) || output.empty())
+			return Fail(eFailed, "OpenSession: no public key in the answer");
+	}
+	dbus_message_iter_next(&result);
+	if (!ReadText(&result, mSession) || mSession.empty() || mSession == "/")
+	{
+		mSession.clear();
+		return Fail(eFailed, "OpenSession: no session in the answer");
+	}
+	return true;
+}
+
+bool CSecretServiceStore::OpenSession() const
+{
+	mAlgorithm.clear();
+	mCrypto.reset();
+
+	// Encrypted first
+	if (mSessionMode != eSessionPlain)
+	{
+		std::unique_ptr<CSecretServiceCrypto> crypto(new CSecretServiceCrypto);
+		std::vector<unsigned char> mine;
+		std::vector<unsigned char> theirs;
+		std::string error_name;
+		if (!crypto->Start(mine))
+			return Fail(eFailed, "encrypted session: " + crypto->GetError());
+		if (CallOpenSession(CSecretServiceCrypto::cAlgorithm, &mine, theirs, error_name))
+		{
+			if (!crypto->Finish(theirs))
+			{
+				// The provider's session is closed with the connection
+				Disconnect();
+				return Fail(eFailed, "encrypted session: " + crypto->GetError());
+			}
+			mCrypto.swap(crypto);
+			mAlgorithm = CSecretServiceCrypto::cAlgorithm;
+			return true;
+		}
+		if (error_name != DBUS_ERROR_NOT_SUPPORTED)
+			return false;
+		if (mSessionMode == eSessionEncrypted)
+			return Fail(eFailed, "the Secret Service provider does not support encrypted sessions (" +
+				mErrorMessage + "), and plain sessions are refused");
+		mError = eNone;
+		mErrorMessage.clear();
+	}
+
+	// Plain
+	std::vector<unsigned char> none;
+	std::string error_name;
+	if (!CallOpenSession("plain", nullptr, none, error_name))
+		return false;
+	mAlgorithm = "plain";
 	return true;
 }
 
@@ -548,25 +655,28 @@ bool CSecretServiceStore::ReadSecret(const std::string& item, std::string& value
 			}
 			return Fail(ErrorKind(error.Name()), "GetSecret: " + error.Text());
 		}
-		// (oayays): session, parameters, value, content type
+		// (oayays): session, parameters (the IV when encrypted), value,
+		// content type
 		DBusMessageIter result;
 		DBusMessageIter secret;
-		DBusMessageIter bytes;
 		dbus_message_iter_init(reply.get(), &result);
 		if (dbus_message_iter_get_arg_type(&result) != DBUS_TYPE_STRUCT)
 			return Fail(eFailed, "GetSecret: unexpected answer");
 		dbus_message_iter_recurse(&result, &secret);
 		dbus_message_iter_next(&secret);
-		dbus_message_iter_next(&secret);
-		if (dbus_message_iter_get_arg_type(&secret) != DBUS_TYPE_ARRAY)
+		std::vector<unsigned char> parameters;
+		std::vector<unsigned char> bytes;
+		if (!ReadBytes(&secret, parameters) || !dbus_message_iter_next(&secret) || !ReadBytes(&secret, bytes))
 			return Fail(eFailed, "GetSecret: unexpected answer");
-		dbus_message_iter_recurse(&secret, &bytes);
-		const unsigned char* data = nullptr;
-		int length = 0;
-		if (dbus_message_iter_get_arg_type(&bytes) == DBUS_TYPE_BYTE)
-			dbus_message_iter_get_fixed_array(&bytes, &data, &length);
+		if (mCrypto)
+		{
+			if (!mCrypto->Decrypt(parameters, bytes, value))
+				return Fail(eFailed, "GetSecret: " + mCrypto->GetError());
+			return true;
+		}
 		Wipe(value);
-		value.assign(reinterpret_cast<const char*>(data), data ? (size_t) length : 0);
+		value.assign(bytes.begin(), bytes.end());
+		std::fill(bytes.begin(), bytes.end(), 0);
 		return true;
 	}
 	return Fail(eFailed, "GetSecret: still locked");
@@ -651,17 +761,20 @@ bool CSecretServiceStore::Set(const std::string& key, const std::string& value)
 	}
 	dbus_message_iter_close_container(&it, &properties);
 
-	// The secret: (session, parameters, value, content type)
+	// The secret: (session, parameters, value, content type); encrypted, the
+	// parameters are the IV
+	std::vector<unsigned char> iv;
+	std::vector<unsigned char> cipher;
+	if (mCrypto && !mCrypto->Encrypt(value, iv, cipher))
+		return Fail(eFailed, "CreateItem: " + mCrypto->GetError());
 	DBusMessageIter secret;
-	DBusMessageIter bytes;
 	dbus_message_iter_open_container(&it, DBUS_TYPE_STRUCT, nullptr, &secret);
 	AppendPath(&secret, mSession);
-	dbus_message_iter_open_container(&secret, DBUS_TYPE_ARRAY, "y", &bytes);
-	dbus_message_iter_close_container(&secret, &bytes);
-	dbus_message_iter_open_container(&secret, DBUS_TYPE_ARRAY, "y", &bytes);
-	const unsigned char* data = reinterpret_cast<const unsigned char*>(value.data());
-	dbus_message_iter_append_fixed_array(&bytes, DBUS_TYPE_BYTE, &data, (int) value.size());
-	dbus_message_iter_close_container(&secret, &bytes);
+	AppendBytes(&secret, iv.data(), iv.size());
+	if (mCrypto)
+		AppendBytes(&secret, cipher.data(), cipher.size());
+	else
+		AppendBytes(&secret, reinterpret_cast<const unsigned char*>(value.data()), value.size());
 	AppendString(&secret, cContentType);
 	dbus_message_iter_close_container(&it, &secret);
 

@@ -698,8 +698,10 @@ void CMulberryApp::OpenUp(bool first_time)
 	{
 #ifdef HAVE_SECRET_SERVICE
 		cdstring reason;
-		if (CPasswordManagerSecretService::MakePasswordManagerSecretService(reason))
-			std::fprintf(stderr, "%s: secrets in the system keyring\n", CAppIdentity::Get().name.c_str());
+		cdstring algorithm;
+		if (CPasswordManagerSecretService::MakePasswordManagerSecretService(reason, algorithm))
+			std::fprintf(stderr, "%s: secrets in the system keyring (encrypted session: %s)\n",
+				CAppIdentity::Get().name.c_str(), algorithm.c_str());
 		else
 			std::fprintf(stderr, "%s: system keyring not available (%s): the keyring file is used\n",
 				CAppIdentity::Get().name.c_str(), reason.c_str());

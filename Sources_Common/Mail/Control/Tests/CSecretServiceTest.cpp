@@ -18,13 +18,26 @@
 // secret-service-tests.sh on a private session bus:
 //
 //   secret-service-test keys       keys and attributes (no bus needed)
-//   secret-service-test store      with an unlocked gnome-keyring
+//   secret-service-test crypto     the encrypted session's algorithm (no bus needed)
+//   secret-service-test store [encrypted|plain] [previous]
+//                                  with an unlocked gnome-keyring, in an encrypted
+//                                  (the default) or plain session (kept for the
+//                                  future fallback preference); "previous": the
+//                                  items left by the run before are read first
 //   secret-service-test locked     with its collection locked (no prompter)
 //   secret-service-test error NAME the error expected from IsAvailable()
 //   secret-service-test threaded   CThreadedSecretServiceStore (no bus needed)
+//   secret-service-test fake-provider no-encryption|bad-key READY
+//                                  a fake provider on the bus (writes READY
+//                                  once it owns the name), for:
+//   secret-service-test fallback no-encryption|bad-key
 
+#include "CSecretServiceCrypto.h"
 #include "CSecretServiceStore.h"
 #include "CThreadedSecretServiceStore.h"
+
+#include <dbus/dbus.h>
+#include <openssl/bn.h>
 
 #include <atomic>
 #include <memory>
@@ -93,17 +106,130 @@ void TestKeys()
 	CHECK(CSecretServiceStore::AttributesKey(unknown).empty());
 }
 
-void TestStore()
+CSecretServiceCrypto::Bytes FromHex(const char* hex)
+{
+	CSecretServiceCrypto::Bytes bytes;
+	for (size_t i = 0; hex[i] && hex[i + 1]; i += 2)
+	{
+		unsigned int byte = 0;
+		std::sscanf(hex + i, "%2x", &byte);
+		bytes.push_back((unsigned char) byte);
+	}
+	return bytes;
+}
+
+// The other side's public key set to p + delta (delta >= -1)
+bool FinishWithPrimePlus(int delta)
+{
+	BIGNUM* p = BN_get_rfc2409_prime_1024(nullptr);
+	if (delta < 0)
+		BN_sub_word(p, (BN_ULONG) -delta);
+	else
+		BN_add_word(p, (BN_ULONG) delta);
+	CSecretServiceCrypto::Bytes key(BN_num_bytes(p));
+	BN_bn2bin(p, key.data());
+	BN_free(p);
+	CSecretServiceCrypto side;
+	CSecretServiceCrypto::Bytes mine;
+	return side.Start(mine) && side.Finish(key);
+}
+
+void TestCrypto()
+{
+	// HKDF-SHA256 without salt and info: RFC 5869, test case 3
+	{
+		const CSecretServiceCrypto::Bytes ikm(22, 0x0b);
+		unsigned char okm[42];
+		CHECK(CSecretServiceCrypto::Hkdf(ikm.data(), ikm.size(), okm, sizeof(okm)));
+		CHECK(CSecretServiceCrypto::Bytes(okm, okm + sizeof(okm)) == FromHex("8da4e775a563c18f715f802a063c5a31"
+			"b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8"));
+	}
+
+	// Two sides agree on a key: what one encrypts, the other decrypts
+	CSecretServiceCrypto client;
+	CSecretServiceCrypto service;
+	CSecretServiceCrypto::Bytes client_key;
+	CSecretServiceCrypto::Bytes service_key;
+	CSecretServiceCrypto::Bytes iv;
+	CSecretServiceCrypto::Bytes cipher;
+	std::string plain;
+	CHECK(!client.Encrypt("x", iv, cipher));				// no key yet
+	CHECK(client.Start(client_key) && service.Start(service_key));
+	CHECK(!client_key.empty() && client_key.size() <= 128 && client_key != service_key);
+	CHECK(client.Finish(service_key) && service.Finish(client_key));
+	CHECK(client.IsReady() && service.IsReady());
+	CHECK(!client.Finish(service_key));					// the private key is gone
+	CHECK(client.IsReady());
+
+	for (const std::string& text : { std::string(), std::string("a"), std::string(15, 'b'), std::string(16, 'c'),
+		std::string(17, 'd'), std::string("1//token \xc3\xa4\0with a zero byte", 25) })
+	{
+		CHECK(client.Encrypt(text, iv, cipher) && iv.size() == 16 && cipher.size() == (text.size() / 16 + 1) * 16);
+		plain = "previous";
+		CHECK(service.Decrypt(iv, cipher, plain) && plain == text);
+		CHECK(service.Encrypt(text, iv, cipher) && client.Decrypt(iv, cipher, plain) && plain == text);
+	}
+
+	// A new IV each time
+	CSecretServiceCrypto::Bytes iv2;
+	CSecretServiceCrypto::Bytes cipher2;
+	CHECK(client.Encrypt("same", iv, cipher) && client.Encrypt("same", iv2, cipher2) && iv != iv2 && cipher != cipher2);
+
+	// Refused: wrong IV length, length not a multiple of 16, wrong padding
+	CHECK(client.Encrypt("abc", iv, cipher));
+	CHECK(!service.Decrypt(CSecretServiceCrypto::Bytes(15, 0), cipher, plain));
+	CHECK(!service.Decrypt(iv, CSecretServiceCrypto::Bytes(17, 0), plain));
+	CHECK(!service.Decrypt(iv, CSecretServiceCrypto::Bytes(), plain));
+	CSecretServiceCrypto::Bytes changed = iv;
+	changed[15] ^= 0x20;		// the last padding byte becomes 0x2d
+	CHECK(!service.Decrypt(changed, cipher, plain) && !service.GetError().empty());
+	CHECK(service.Decrypt(iv, cipher, plain) && plain == "abc");
+
+	// Another key: not the same text
+	CSecretServiceCrypto other;
+	CSecretServiceCrypto third;
+	CSecretServiceCrypto::Bytes other_key;
+	CSecretServiceCrypto::Bytes third_key;
+	CHECK(other.Start(other_key) && third.Start(third_key) && other.Finish(third_key));
+	plain.clear();
+	CHECK(!other.Decrypt(iv, cipher, plain) || plain != "abc");
+
+	// The other side's key out of range, or too long
+	CSecretServiceCrypto side;
+	CSecretServiceCrypto::Bytes mine;
+	CHECK(side.Start(mine) && !side.Finish(CSecretServiceCrypto::Bytes(1, 0)));
+	CHECK(side.Start(mine) && !side.Finish(CSecretServiceCrypto::Bytes(1, 1)));
+	CHECK(side.Start(mine) && !side.Finish(CSecretServiceCrypto::Bytes()));
+	CHECK(side.Start(mine) && !side.Finish(CSecretServiceCrypto::Bytes(129, 1)));
+	CHECK(!FinishWithPrimePlus(-1) && !FinishWithPrimePlus(0) && !FinishWithPrimePlus(1));
+	CHECK(FinishWithPrimePlus(-2));						// p - 2: in range
+	CHECK(side.Start(mine) && side.Finish(CSecretServiceCrypto::Bytes(1, 2)));		// 2: in range
+}
+
+void TestStore(const std::string& session, bool previous)
 {
 	CSecretServiceStore store(cApplication);
 	store.SetTimeouts(5000, 5000);
+	if (session == "plain")
+		store.SetSessionMode(CSecretServiceStore::eSessionPlain);
 	CHECK(store.IsAvailable());
 	ShowError(store);
+	CHECK(store.GetSessionAlgorithm() == (session == "plain" ? "plain" : CSecretServiceCrypto::cAlgorithm));
+	std::printf("    session: %s\n", store.GetSessionAlgorithm().c_str());
 
 	const std::string token = "oauth2:google:jane@gmail.com";
 	const std::string secret = "oauth2-client-secret:google:910-abc.apps.googleusercontent.com";
 	const std::string password = "imaps:jane@imap.example.org";
 	std::string value = "kept?";
+
+	// What the run before left, written in the other kind of session
+	if (previous)
+	{
+		CHECK(store.Get(token, value) && value == "1//token-three");
+		CHECK(store.Get(secret, value) && value == "GOCSPX-secret");
+		CHECK(store.Get(password, value) && value == "p\xc3\xa4ss w=rd;");
+	}
+	CHECK(store.Remove(token) && store.Remove(secret) && store.Remove(password));
 
 	// Not found: false, and no error
 	CHECK(!store.Get(token, value) && store.GetLastError() == CSecretServiceStore::eNone);
@@ -284,6 +410,120 @@ void TestThreaded()
 	}
 }
 
+// A fake Secret Service provider: OpenSession only, and ReadAlias.
+// no-encryption: the encrypted algorithm is answered with NotSupported;
+// bad-key: it is accepted, with an invalid public key (1).
+int RunFakeProvider(const std::string& kind, const char* ready)
+{
+	DBusError error;
+	dbus_error_init(&error);
+	DBusConnection* connection = dbus_bus_get_private(DBUS_BUS_SESSION, &error);
+	if (!connection || dbus_bus_request_name(connection, "org.freedesktop.secrets", DBUS_NAME_FLAG_DO_NOT_QUEUE,
+		&error) != DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER)
+	{
+		std::printf("fake provider: %s\n", error.message ? error.message : "no bus");
+		return 1;
+	}
+	if (FILE* file = std::fopen(ready, "w"))
+	{
+		std::fprintf(file, "ready\n");
+		std::fclose(file);
+	}
+	const char* const session = "/org/freedesktop/secrets/session/fake";
+	const char* const collection = "/org/freedesktop/secrets/collection/fake";
+	const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while (std::chrono::steady_clock::now() < end && dbus_connection_read_write(connection, 100))
+	{
+		while (DBusMessage* message = dbus_connection_pop_message(connection))
+		{
+			DBusMessage* reply = nullptr;
+			if (dbus_message_is_method_call(message, "org.freedesktop.Secret.Service", "OpenSession"))
+			{
+				const char* algorithm = "";
+				DBusMessageIter it;
+				dbus_message_iter_init(message, &it);
+				if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_STRING)
+					dbus_message_iter_get_basic(&it, &algorithm);
+				const bool plain = std::strcmp(algorithm, "plain") == 0;
+				if (!plain && kind == "no-encryption")
+					reply = dbus_message_new_error(message, DBUS_ERROR_NOT_SUPPORTED, "Algorithm not supported");
+				else
+				{
+					reply = dbus_message_new_method_return(message);
+					DBusMessageIter out;
+					DBusMessageIter variant;
+					dbus_message_iter_init_append(reply, &out);
+					dbus_message_iter_open_container(&out, DBUS_TYPE_VARIANT, plain ? "s" : "ay", &variant);
+					if (plain)
+					{
+						const char* empty = "";
+						dbus_message_iter_append_basic(&variant, DBUS_TYPE_STRING, &empty);
+					}
+					else
+					{
+						DBusMessageIter bytes;
+						const unsigned char one[] = { 1 };
+						const unsigned char* data = one;
+						dbus_message_iter_open_container(&variant, DBUS_TYPE_ARRAY, "y", &bytes);
+						dbus_message_iter_append_fixed_array(&bytes, DBUS_TYPE_BYTE, &data, 1);
+						dbus_message_iter_close_container(&variant, &bytes);
+					}
+					dbus_message_iter_close_container(&out, &variant);
+					dbus_message_iter_append_basic(&out, DBUS_TYPE_OBJECT_PATH, &session);
+				}
+			}
+			else if (dbus_message_is_method_call(message, "org.freedesktop.Secret.Service", "ReadAlias"))
+			{
+				reply = dbus_message_new_method_return(message);
+				dbus_message_append_args(reply, DBUS_TYPE_OBJECT_PATH, &collection, DBUS_TYPE_INVALID);
+			}
+			else if (dbus_message_get_type(message) == DBUS_MESSAGE_TYPE_METHOD_CALL)
+				reply = dbus_message_new_error(message, DBUS_ERROR_UNKNOWN_METHOD, "not in the fake provider");
+			if (reply)
+			{
+				dbus_connection_send(connection, reply, nullptr);
+				dbus_message_unref(reply);
+			}
+			dbus_message_unref(message);
+		}
+	}
+	dbus_connection_close(connection);
+	dbus_connection_unref(connection);
+	return 0;
+}
+
+// Against the fake provider
+void TestFallback(const std::string& kind)
+{
+	if (kind == "no-encryption")
+	{
+		// The default, encrypted only: refused
+		CSecretServiceStore strict(cApplication);
+		strict.SetTimeouts(5000, 5000);
+		CHECK(!strict.IsAvailable() && strict.GetLastError() == CSecretServiceStore::eFailed);
+		CHECK(strict.GetLastErrorMessage().find("does not support encrypted sessions") != std::string::npos);
+		CHECK(strict.GetSessionAlgorithm().empty());
+		std::printf("    %s\n", strict.GetLastErrorMessage().c_str());
+
+		// The future fallback (eSessionAuto, not used yet): a plain session
+		CSecretServiceStore store(cApplication);
+		store.SetTimeouts(5000, 5000);
+		store.SetSessionMode(CSecretServiceStore::eSessionAuto);
+		CHECK(store.IsAvailable() && store.GetSessionAlgorithm() == "plain");
+		ShowError(store);
+	}
+	else
+	{
+		// An invalid public key from the provider: no session, no fallback
+		CSecretServiceStore store(cApplication);
+		store.SetTimeouts(5000, 5000);
+		CHECK(!store.IsAvailable() && store.GetLastError() == CSecretServiceStore::eFailed);
+		CHECK(store.GetLastErrorMessage().find("encrypted session") != std::string::npos);
+		CHECK(store.GetSessionAlgorithm().empty());
+		std::printf("    %s\n", store.GetLastErrorMessage().c_str());
+	}
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -291,8 +531,14 @@ int main(int argc, char* argv[])
 	const std::string mode = argc > 1 ? argv[1] : "";
 	if (mode == "keys")
 		TestKeys();
+	else if (mode == "crypto")
+		TestCrypto();
 	else if (mode == "store")
-		TestStore();
+		TestStore(argc > 2 ? argv[2] : "encrypted", argc > 3 && std::strcmp(argv[3], "previous") == 0);
+	else if (mode == "fake-provider" && argc > 3)
+		return RunFakeProvider(argv[2], argv[3]);
+	else if (mode == "fallback" && argc > 2)
+		TestFallback(argv[2]);
 	else if (mode == "locked")
 		TestLocked();
 	else if (mode == "threaded")
@@ -308,7 +554,8 @@ int main(int argc, char* argv[])
 	}
 	else
 	{
-		std::printf("usage: secret-service-test keys|store|locked|threaded|error NAME\n");
+		std::printf("usage: secret-service-test keys|crypto|store [encrypted|plain] [previous]|locked|threaded|"
+			"error NAME|fake-provider KIND READY|fallback KIND\n");
 		return 2;
 	}
 	if (sFailures)

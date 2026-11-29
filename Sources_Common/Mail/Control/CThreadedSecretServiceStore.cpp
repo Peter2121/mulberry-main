@@ -97,6 +97,7 @@ bool CThreadedSecretServiceStore::Run(const std::function<bool()>& call) const
 
 	mError = mStore->GetLastError();
 	mErrorMessage = mStore->GetLastErrorMessage();
+	mSessionAlgorithm = mStore->GetSessionAlgorithm();
 	return result;
 }
 

@@ -24,7 +24,8 @@
 //   secret-service-tool [--application NAME] set KEY      (value read without echo)
 //   secret-service-tool [--application NAME] remove KEY
 //
-// NAME: the items' "application" attribute (default "Mulberry").
+// NAME: the items' "application" attribute (default "Mulberry").  Secrets
+// travel only in an encrypted session, as in Mulberry.
 
 #include "CSecretServiceStore.h"
 
@@ -51,11 +52,12 @@ enum
 void Usage()
 {
 	std::fprintf(stderr,
-		"Usage: %s [--application NAME] available\n"
+		"Usage: %s [--application NAME] available     the provider, and the session's encryption\n"
 		"       %s [--application NAME] keys          the keys, and the length of each value\n"
 		"       %s [--application NAME] set KEY       the value is read without echo\n"
 		"       %s [--application NAME] remove KEY\n"
-		"NAME: the items' \"application\" attribute (default \"Mulberry\").\n",
+		"NAME: the items' \"application\" attribute (default \"Mulberry\").\n"
+		"Secrets travel only in an encrypted session.\n",
 		cName, cName, cName, cName);
 }
 
@@ -116,6 +118,7 @@ int main(int argc, char* argv[])
 		if (!store.IsAvailable())
 			return Failed(store, "not available");
 		std::printf("available: a Secret Service provider with a default collection\n");
+		std::printf("session: %s (secrets encrypted on the bus)\n", store.GetSessionAlgorithm().c_str());
 		return eExitOK;
 	}
 	if (command == "keys" && args.size() == 1)

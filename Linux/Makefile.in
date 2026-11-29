@@ -949,6 +949,7 @@ LDFLAGS =  $(JXLINK) @LDFLAGS@ @LIBXML2_LIBS@ -lsodium -lunistring -lpcre2-8 -lp
 # --disable-secret-service
 ifeq (@SECRET_SERVICE@,yes)
 OBJS += ../Sources_Common/Mail/Control/CSecretServiceStore$O \
+	../Sources_Common/Mail/Control/CSecretServiceCrypto$O \
 	../Sources_Common/Mail/Control/CThreadedSecretServiceStore$O \
 	../Sources_Common/Mail/Control/CPasswordManagerSecretService$O
 endif
@@ -1009,7 +1010,7 @@ check-keyring: $(KEYRING_TEST) $(KEYRING_TOOL)
 	sh ../Sources_Common/Mail/Control/Tests/keyring-tool-tests.sh ./$(KEYRING_TOOL) ./$(KEYRING_TEST)
 
 #
-# Tests of the system keyring client (CSecretServiceStore, task 2.4a) on a
+# Tests of the system keyring client (CSecretServiceStore, tasks 2.4a-c) on a
 # private session bus with gnome-keyring; secret-service-tool for live checks
 # (never installed).  Not built with --disable-secret-service.
 #
@@ -1017,11 +1018,13 @@ SECRET_SERVICE = @SECRET_SERVICE@
 SECRET_SERVICE_TEST = secret-service-test$E
 SECRET_SERVICE_TOOL = secret-service-tool$E
 SECRET_SERVICE_SOURCES = ../Sources_Common/Mail/Control/CSecretServiceStore.cpp \
+	../Sources_Common/Mail/Control/CSecretServiceCrypto.cpp \
 	../Sources_Common/Mail/Control/CThreadedSecretServiceStore.cpp ../Sources_Common/Mail/Control/CSecretStore.cpp
 SECRET_SERVICE_HEADERS = ../Sources_Common/Mail/Control/CSecretServiceStore.h \
+	../Sources_Common/Mail/Control/CSecretServiceCrypto.h \
 	../Sources_Common/Mail/Control/CThreadedSecretServiceStore.h ../Sources_Common/Mail/Control/CSecretStore.h
-SECRET_SERVICE_FLAGS = @CXXFLAGS@ -Wall -I../Sources_Common/Mail/Control @DBUS_CFLAGS@ @SODIUM_CFLAGS@
-SECRET_SERVICE_LIBS = @DBUS_LIBS@ @SODIUM_LIBS@ -lpthread @OAUTH2_TOOL_LIBS@
+SECRET_SERVICE_FLAGS = @CXXFLAGS@ -Wall -I../Sources_Common/Mail/Control @DBUS_CFLAGS@ @SODIUM_CFLAGS@ @SSLINC@
+SECRET_SERVICE_LIBS = @DBUS_LIBS@ @SODIUM_LIBS@ @SSLLIB@ -lpthread @OAUTH2_TOOL_LIBS@
 
 $(SECRET_SERVICE_TEST): ../Sources_Common/Mail/Control/Tests/CSecretServiceTest.cpp $(SECRET_SERVICE_SOURCES) \
 		$(SECRET_SERVICE_HEADERS)

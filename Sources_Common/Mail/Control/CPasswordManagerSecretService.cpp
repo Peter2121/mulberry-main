@@ -22,6 +22,10 @@
 CPasswordManagerSecretService::CPasswordManagerSecretService()
 {
 	mBusy.Start("System keyring");
+	// Encrypted sessions only (the store's default).
+	// TODO (after the GUI toolkit change, with the refactored preferences
+	// dialog): a preference allowing the plain session as a fallback
+	// (CSecretServiceStore::eSessionAuto), off by default.
 	std::unique_ptr<CSecretServiceStore> store(new CSecretServiceStore(CAppIdentity::Get().name));
 
 	// While a call waits: the main thread handles its events (and the
@@ -33,7 +37,7 @@ CPasswordManagerSecretService::CPasswordManagerSecretService()
 	}));
 }
 
-bool CPasswordManagerSecretService::MakePasswordManagerSecretService(cdstring& reason)
+bool CPasswordManagerSecretService::MakePasswordManagerSecretService(cdstring& reason, cdstring& algorithm)
 {
 	if (sPasswordManager != NULL)
 	{
@@ -46,6 +50,7 @@ bool CPasswordManagerSecretService::MakePasswordManagerSecretService(cdstring& r
 		reason = manager->mStore->GetLastErrorMessage().c_str();
 		return false;
 	}
+	algorithm = manager->mStore->GetSessionAlgorithm().c_str();
 	sPasswordManager = manager.release();
 	return true;
 }
