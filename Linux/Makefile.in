@@ -566,6 +566,7 @@ OBJS = \
 	../Sources_Common/Mail/Control/CPasswordManagerKeyring$O \
 	../Sources_Common/Mail/Control/CKeyringFile$O \
 	../Sources_Common/Mail/Control/CSecretStore$O \
+	../Sources_Common/Mail/Control/CSecretStoreChoice$O \
 	../Sources_Common/Mail/Control/CPasswordManagerMemory$O \
 	../Sources_Common/Mail/AddressBook/CAddressBookManager$O \
 	../Sources_Common/Mail/Control/CAttachmentManager$O \
@@ -978,7 +979,8 @@ uninstall:
 	rm -f $(BINDIR)/$(PROGRAM)
 
 clean:
-	-rm -rf $(OBJS) $(PROGRAM) $(KEYRING_TEST) $(KEYRING_TOOL) $(SECRET_SERVICE_TEST) $(SECRET_SERVICE_TOOL) *~
+	-rm -rf $(OBJS) $(PROGRAM) $(KEYRING_TEST) $(KEYRING_TOOL) $(SECRET_SERVICE_TEST) $(SECRET_SERVICE_TOOL) \
+		$(STORE_CHOICE_TEST) *~
 
 #
 # Tests of the keyring file (CKeyringFile, OAUTH2-PLAN.md task 2.3): built
@@ -1044,7 +1046,21 @@ check-secret-service:
 	@echo "secret-service-tests: skipped (configured with --disable-secret-service)"
 endif
 
-check: check-keyring check-secret-service
+#
+# Tests of the store choice at start and the passphrase policy
+# (CSecretStoreChoice, task 2.5): no bus, no GUI
+#
+STORE_CHOICE_TEST = secret-store-choice-test$E
+STORE_CHOICE_SOURCES = ../Sources_Common/Mail/Control/Tests/CSecretStoreChoiceTest.cpp \
+	../Sources_Common/Mail/Control/CSecretStoreChoice.cpp
+
+$(STORE_CHOICE_TEST): $(STORE_CHOICE_SOURCES) ../Sources_Common/Mail/Control/CSecretStoreChoice.h
+	$(CXX) @CXXFLAGS@ -Wall -I../Sources_Common/Mail/Control -o $@ $(STORE_CHOICE_SOURCES) @OAUTH2_TOOL_LIBS@
+
+check-store-choice: $(STORE_CHOICE_TEST)
+	./$(STORE_CHOICE_TEST)
+
+check: check-keyring check-store-choice check-secret-service
 
 distclean:
 	-$(MAKE) clean

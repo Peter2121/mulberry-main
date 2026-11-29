@@ -46,6 +46,7 @@ const char* const cContentType = "text/plain; charset=utf8";
 const char* const cTypePassword = "password";
 const char* const cTypeRefreshToken = "oauth2-refresh-token";
 const char* const cTypeClientSecret = "oauth2-client-secret";
+const char* const cTypeStoreMarker = "store-marker";
 const char* const cPrefixRefreshToken = "oauth2:";
 const char* const cPrefixClientSecret = "oauth2-client-secret:";
 
@@ -288,6 +289,11 @@ CSecretServiceStore::Attributes CSecretServiceStore::KeyAttributes(const std::st
 {
 	Attributes attributes;
 	attributes["application"] = mApplication;
+	if (key == secretkeys::StoreMarker)
+	{
+		attributes["type"] = cTypeStoreMarker;
+		return attributes;
+	}
 	if (StartsWith(key, cPrefixClientSecret) || StartsWith(key, cPrefixRefreshToken))
 	{
 		const bool secret = StartsWith(key, cPrefixClientSecret);
@@ -311,6 +317,8 @@ std::string CSecretServiceStore::KeyLabel(const std::string& key) const
 {
 	const Attributes attributes = KeyAttributes(key);
 	const std::string& type = attributes.at("type");
+	if (type == cTypeStoreMarker)
+		return mApplication + ": " + type;
 	const std::string subject = type == cTypePassword ? attributes.at("account") :
 		type == cTypeRefreshToken ? attributes.at("user") : attributes.at("client_id");
 	return mApplication + ": " + type + " \xe2\x80\x93 " + subject;	// en dash
@@ -328,6 +336,8 @@ std::string CSecretServiceStore::AttributesKey(const Attributes& attributes)
 	};
 	if (type->second == cTypePassword)
 		return get("account");
+	if (type->second == cTypeStoreMarker)
+		return secretkeys::StoreMarker;
 	const std::string provider = get("provider");
 	if (type->second == cTypeRefreshToken && !provider.empty() && !get("user").empty())
 		return cPrefixRefreshToken + provider + ":" + get("user");
@@ -587,6 +597,12 @@ bool CSecretServiceStore::Unlock(const std::vector<std::string>& objects) const
 
 bool CSecretServiceStore::UnlockCollection(const std::string& collection) const
 {
+	bool locked = false;
+	return ReadLocked(collection, locked) && (!locked || Unlock(std::vector<std::string>(1, collection)));
+}
+
+bool CSecretServiceStore::ReadLocked(const std::string& collection, bool& is_locked) const
+{
 	// Properties.Get(Collection, "Locked")
 	Message call(dbus_message_new_method_call(cService, collection.c_str(), cPropertiesInterface, "Get"));
 	DBusMessageIter it;
@@ -607,7 +623,26 @@ bool CSecretServiceStore::UnlockCollection(const std::string& collection) const
 		if (dbus_message_iter_get_arg_type(&variant) == DBUS_TYPE_BOOLEAN)
 			dbus_message_iter_get_basic(&variant, &locked);
 	}
-	return !locked || Unlock(std::vector<std::string>(1, collection));
+	is_locked = locked;
+	return true;
+}
+
+bool CSecretServiceStore::IsLocked(bool& locked)
+{
+	locked = false;
+	std::string collection;
+	return Connect(collection) && ReadLocked(collection, locked);
+}
+
+bool CSecretServiceStore::UnlockKeyring()
+{
+	std::string collection;
+	if (!Connect(collection) || !UnlockCollection(collection))
+		return false;
+	bool locked = false;
+	if (!ReadLocked(collection, locked))
+		return false;
+	return !locked || Fail(eFailed, "the keyring is still locked");
 }
 
 // ---------------------------------------------------------------------------
@@ -832,6 +867,32 @@ bool CSecretServiceStore::Remove(const std::string& key)
 		if (!prompt.empty() && prompt != "/" && !WaitForPrompt(prompt))
 			return false;
 	}
+	return true;
+}
+
+bool CSecretServiceStore::Exists(const std::string& key, bool& found)
+{
+	// The service's SearchItems: unlocked and locked items, nothing unlocked
+	found = false;
+	std::string collection;
+	if (!Connect(collection))
+		return false;
+	Message call(dbus_message_new_method_call(cService, cServicePath, cServiceInterface, "SearchItems"));
+	DBusMessageIter it;
+	dbus_message_iter_init_append(call.get(), &it);
+	AppendAttributes(&it, KeyAttributes(key));
+	Error error;
+	Message reply(dbus_connection_send_with_reply_and_block(mConnection, call.get(), mCallTimeout, &error));
+	if (!reply.get())
+		return Fail(ErrorKind(error.Name()), "SearchItems: " + error.Text());
+	DBusMessageIter result;
+	std::vector<std::string> unlocked;
+	std::vector<std::string> locked;
+	dbus_message_iter_init(reply.get(), &result);
+	ReadPaths(&result, unlocked);
+	if (dbus_message_iter_next(&result))
+		ReadPaths(&result, locked);
+	found = !unlocked.empty() || !locked.empty();
 	return true;
 }
 

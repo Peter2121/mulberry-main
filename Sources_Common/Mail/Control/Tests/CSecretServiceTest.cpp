@@ -97,6 +97,12 @@ void TestKeys()
 		"oauth2-client-secret:google:910-abc.apps.googleusercontent.com" })
 		CHECK(CSecretServiceStore::AttributesKey(store.KeyAttributes(key)) == key);
 
+	// The store marker (task 2.5)
+	a = store.KeyAttributes(secretkeys::StoreMarker);
+	CHECK(a.size() == 2 && a["application"] == cApplication && a["type"] == "store-marker");
+	CHECK(store.KeyLabel(secretkeys::StoreMarker) == "mulberry-test: store-marker");
+	CHECK(CSecretServiceStore::AttributesKey(a) == secretkeys::StoreMarker);
+
 	// Malformed OAuth2 keys are kept whole, as passwords would be
 	a = store.KeyAttributes("oauth2:google");
 	CHECK(a["type"] == "password" && a["account"] == "oauth2:google");
@@ -216,6 +222,9 @@ void TestStore(const std::string& session, bool previous)
 	ShowError(store);
 	CHECK(store.GetSessionAlgorithm() == (session == "plain" ? "plain" : CSecretServiceCrypto::cAlgorithm));
 	std::printf("    session: %s\n", store.GetSessionAlgorithm().c_str());
+	bool locked = true;
+	CHECK(store.IsLocked(locked) && !locked);
+	CHECK(store.UnlockKeyring());						// already unlocked: no prompt
 
 	const std::string token = "oauth2:google:jane@gmail.com";
 	const std::string secret = "oauth2-client-secret:google:910-abc.apps.googleusercontent.com";
@@ -230,6 +239,15 @@ void TestStore(const std::string& session, bool previous)
 		CHECK(store.Get(password, value) && value == "p\xc3\xa4ss w=rd;");
 	}
 	CHECK(store.Remove(token) && store.Remove(secret) && store.Remove(password));
+
+	// The store marker (task 2.5): found without unlocking, then removed so
+	// that the counts below stay the same
+	bool exists = true;
+	CHECK(store.Exists(secretkeys::StoreMarker, exists) && !exists);
+	CHECK(store.Set(secretkeys::StoreMarker, "This application keeps its secrets in this keyring"));
+	CHECK(store.Exists(secretkeys::StoreMarker, exists) && exists);
+	CHECK(store.Exists(token, exists) && !exists);
+	CHECK(store.Remove(secretkeys::StoreMarker) && store.Exists(secretkeys::StoreMarker, exists) && !exists);
 
 	// Not found: false, and no error
 	CHECK(!store.Get(token, value) && store.GetLastError() == CSecretServiceStore::eNone);
@@ -277,6 +295,27 @@ void TestLocked()
 	CSecretServiceStore store(cApplication);
 	store.SetTimeouts(5000, 3000);
 	std::string value;
+
+	// Exists(): the locked items are seen at once, nothing is unlocked
+	bool found = false;
+	const auto search = std::chrono::steady_clock::now();
+	CHECK(store.Exists("oauth2:google:jane@gmail.com", found) && found);
+	CHECK(store.Exists(secretkeys::StoreMarker, found) && !found);
+	bool locked = false;
+	CHECK(store.IsLocked(locked) && locked);
+	CHECK(std::chrono::steady_clock::now() - search < std::chrono::seconds(2));
+	ShowError(store);
+
+	// UnlockKeyring(): no prompter here, so it fails, cleanly and in time
+	const auto unlock = std::chrono::steady_clock::now();
+	CHECK(!store.UnlockKeyring());
+	CHECK(store.GetLastError() == CSecretServiceStore::eCancelled || store.GetLastError() == CSecretServiceStore::eTimeout ||
+		store.GetLastError() == CSecretServiceStore::eFailed);
+	CHECK(std::chrono::steady_clock::now() - unlock < std::chrono::seconds(15));
+	std::printf("    unlock without prompter: %s (%s)\n", CSecretServiceStore::ErrorName(store.GetLastError()),
+		store.GetLastErrorMessage().c_str());
+	CHECK(store.IsLocked(locked) && locked);
+
 	const auto start = std::chrono::steady_clock::now();
 	CHECK(!store.Get("oauth2:google:jane@gmail.com", value));
 	const CSecretServiceStore::EError error = store.GetLastError();

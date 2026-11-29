@@ -117,6 +117,18 @@ public:
 	// This application's keys (from the items' attributes); false on error
 	bool ListKeys(std::vector<std::string>& keys);
 
+	// Whether an item exists, without unlocking anything (no prompt): locked
+	// items count, when the provider shows them (gnome-keyring does; a
+	// locked KeePassXC database shows nothing).  False on error (found is
+	// then false).
+	bool Exists(const std::string& key, bool& found);
+
+	// Whether the default collection is locked, without unlocking it
+	bool IsLocked(bool& locked);
+	// Unlocks the default collection with the provider's own prompt: false
+	// when dismissed (eCancelled), not answered in time (eTimeout), or on error
+	bool UnlockKeyring();
+
 	// Why the last call failed (eNone after a success, and after a Get that
 	// found nothing), and a readable message without secrets
 	EError GetLastError() const
@@ -130,9 +142,9 @@ public:
 	static const char* ErrorName(EError error);
 
 	// The attributes and the label of a key: "type" password (with
-	// "account"), oauth2-refresh-token ("provider", "user") or
-	// oauth2-client-secret ("provider", "client_id"); and back.  Public for
-	// tests and tools.
+	// "account"), oauth2-refresh-token ("provider", "user"),
+	// oauth2-client-secret ("provider", "client_id") or store-marker (no
+	// other attribute); and back.  Public for tests and tools.
 	Attributes KeyAttributes(const std::string& key) const;
 	std::string KeyLabel(const std::string& key) const;
 	static std::string AttributesKey(const Attributes& attributes);
@@ -170,6 +182,7 @@ private:
 	bool FindItems(const Attributes& attributes, std::vector<std::string>& items) const;
 	bool Unlock(const std::vector<std::string>& objects) const;
 	bool UnlockCollection(const std::string& collection) const;
+	bool ReadLocked(const std::string& collection, bool& locked) const;
 	bool WaitForPrompt(const std::string& prompt) const;
 	bool ReadSecret(const std::string& item, std::string& value) const;
 	bool ReadAttributes(const std::string& item, Attributes& attributes) const;

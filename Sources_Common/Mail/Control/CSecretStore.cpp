@@ -104,4 +104,6 @@ std::string ClientSecret(const std::string& provider, const std::string& client_
 	return MakeKey("oauth2-client-secret:", provider, client_id);
 }
 
+const char* const StoreMarker = "store-marker:";
+
 } // namespace secretkeys

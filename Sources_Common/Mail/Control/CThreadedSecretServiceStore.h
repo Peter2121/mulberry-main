@@ -51,6 +51,9 @@ public:
 	virtual bool Set(const std::string& key, const std::string& value);
 	virtual bool Remove(const std::string& key);
 	bool ListKeys(std::vector<std::string>& keys);
+	bool Exists(const std::string& key, bool& found);
+	bool IsLocked(bool& locked);
+	bool UnlockKeyring();
 
 	// Of the last call made through this object
 	CSecretServiceStore::EError GetLastError() const

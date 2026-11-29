@@ -87,6 +87,11 @@ std::string RefreshToken(const std::string& provider, const std::string& user);
 // shared by all the accounts using it (OAUTH2-PLAN.md, section 7)
 std::string ClientSecret(const std::string& provider, const std::string& client_id);
 
+// "store-marker:": no secret; an item of the system keyring recording that
+// this application keeps its secrets there (task 2.5), so the choice is
+// found again when the record file is lost
+extern const char* const StoreMarker;
+
 } // namespace secretkeys
 
 #endif

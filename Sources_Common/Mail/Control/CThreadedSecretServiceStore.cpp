@@ -126,6 +126,27 @@ bool CThreadedSecretServiceStore::Remove(const std::string& key)
 	return Run([this, &key]() { return mStore->Remove(key); });
 }
 
+bool CThreadedSecretServiceStore::Exists(const std::string& key, bool& found)
+{
+	bool result_found = false;
+	const bool ok = Run([this, &key, &result_found]() { return mStore->Exists(key, result_found); });
+	found = ok && result_found;
+	return ok;
+}
+
+bool CThreadedSecretServiceStore::IsLocked(bool& locked)
+{
+	bool result_locked = false;
+	const bool ok = Run([this, &result_locked]() { return mStore->IsLocked(result_locked); });
+	locked = ok && result_locked;
+	return ok;
+}
+
+bool CThreadedSecretServiceStore::UnlockKeyring()
+{
+	return Run([this]() { return mStore->UnlockKeyring(); });
+}
+
 bool CThreadedSecretServiceStore::ListKeys(std::vector<std::string>& keys)
 {
 	std::vector<std::string> listed;
