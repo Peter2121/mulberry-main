@@ -19,6 +19,9 @@
 
 #include "CPreferencesFile.h"
 
+#include "CAppIdentity.h"
+#include "CAuthenticator.h"
+
 #include "COptionsMap.h"
 #if __dest_os == __win32_os
 #include "CDefaultOptionsMap.h"
@@ -57,6 +60,75 @@
 #include <unistd.h>
 
 cdstring CPreferencesFile::mDefaultFileName;
+
+#include <cerrno>
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
+
+// Safe save of a local preferences file (OAUTH2-PLAN.md, task 2.7): the new
+// content goes to a new file next to the old one, which is flushed to disk,
+// given the old file's mode (0600 for a new one) and renamed over it.  A
+// symbolic link is kept: its target is replaced.
+namespace
+{
+
+cdstring SafeSaveTarget(const cdstring& name)
+{
+	struct stat info;
+	if (::lstat(name.c_str(), &info) == 0 && S_ISLNK(info.st_mode))
+	{
+		char resolved[PATH_MAX];
+		if (::realpath(name.c_str(), resolved) != NULL)
+			return cdstring(resolved);
+	}
+	return name;
+}
+
+// The new, empty file
+cdstring SafeSaveBegin(const cdstring& name)
+{
+	cdstring temp = SafeSaveTarget(name);
+	temp += ".XXXXXX";
+	const int fd = ::mkstemp(temp.c_str_mod());
+	if (fd < 0)
+	{
+		CLOG_LOGTHROW(CGeneralException, -1);
+		throw CGeneralException(-1);
+	}
+	::close(fd);
+	return temp;
+}
+
+// Written and closed: flushed, then renamed over the old file
+void SafeSaveEnd(const cdstring& temp, const cdstring& name)
+{
+	if (temp.empty())
+		return;
+	const cdstring target = SafeSaveTarget(name);
+	struct stat info;
+	const mode_t mode = ::stat(target.c_str(), &info) == 0 ? (info.st_mode & 07777) : 0600;
+	const int fd = ::open(temp.c_str(), O_RDONLY);
+	bool ok = fd >= 0 && ::fsync(fd) == 0;
+	if (fd >= 0)
+		::close(fd);
+	ok = ok && ::chmod(temp.c_str(), mode) == 0 && ::rename(temp.c_str(), target.c_str()) == 0;
+	if (!ok)
+	{
+		::unlink(temp.c_str());
+		CLOG_LOGTHROW(CGeneralException, -1);
+		throw CGeneralException(-1);
+	}
+}
+
+// Failed: the new file goes, the old one stays as it was
+void SafeSaveAbort(const cdstring& temp)
+{
+	if (!temp.empty())
+		::unlink(temp.c_str());
+}
+
+} // namespace
 #endif
 
 #include <string.h>
@@ -85,6 +157,7 @@ CPreferencesFile::CPreferencesFile(bool default_file, bool remote_file)
 	mRemoteFile = remote_file;
 	mOriginalLocal = false;
 	mOriginalDefault = false;
+	mPasswordsHeld = 0;
 
 	mMap = NULL;
 	InitMap();
@@ -272,6 +345,15 @@ void CPreferencesFile::CreateDefault()
 // Save the preferences
 void CPreferencesFile::SavePrefs(bool verify, bool force_dirty)
 {
+	// Passwords still in the file (task 2.7): it is not written until they
+	// are moved to a keyring, so that none is lost
+	if (mPasswordsHeld != 0)
+	{
+		std::fprintf(stderr, "%s: preferences not saved: the file still holds %lu passwords to move to a keyring\n",
+			CAppIdentity::Get().name.c_str(), mPasswordsHeld);
+		return;
+	}
+
 #if __dest_os == __win32_os
 	CArchive* ar = NULL;
 #endif
@@ -325,7 +407,12 @@ void CPreferencesFile::SavePrefs(bool verify, bool force_dirty)
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 			OpenDataFork(fsRdWrPerm);
 #else
-			Open(mFileName.c_str());
+			// A new file next to the old one, renamed over it once written
+			// (task 2.7): an interrupted save never leaves a truncated file
+			const cdstring name = mFileName;
+			mSaveTemp = SafeSaveBegin(name);
+			Open(mSaveTemp.c_str());
+			SetSpecifier(name);
 #endif
 			((CFileOptionsMap*) mMap)->SetStream(this);
 #else
@@ -377,7 +464,9 @@ void CPreferencesFile::SavePrefs(bool verify, bool force_dirty)
 				Close();
 			}
 #elif __dest_os == __linux_os
-			Close();	
+			Close();
+			SafeSaveEnd(mSaveTemp, mFileName);
+			mSaveTemp = cdstring::null_str;
 #endif
 		}
 #if 0
@@ -470,9 +559,11 @@ void CPreferencesFile::SavePrefs(bool verify, bool force_dirty)
 		//Do error alert
 		CErrorHandler::PutFileErrAlertRsrc("Alerts::Preferences::CannotSavePrefs", ex);
 		
-		//Close file if open
+		//Close file if open; the new file is removed, the old one unchanged
 		if (!mRemoteFile) {
 			Close();
+			SafeSaveAbort(mSaveTemp);
+			mSaveTemp = cdstring::null_str;
 		} else if (!was_logged_in)
 			// Do logoff to kill connection
 			CMulberryApp::sOptionsProtocol->Logoff();
@@ -484,9 +575,11 @@ void CPreferencesFile::SavePrefs(bool verify, bool force_dirty)
 		//Do error alert
 		CErrorHandler::PutStopAlertRsrc("Alerts::Preferences::CannotSavePrefs");
 		
-		//Close file if open
+		//Close file if open; the new file is removed, the old one unchanged
 		if (!mRemoteFile) {
 			Close();
+			SafeSaveAbort(mSaveTemp);
+			mSaveTemp = cdstring::null_str;
 		} else if (!was_logged_in)
 			// Do logoff to kill connection
 			CMulberryApp::sOptionsProtocol->Logoff();
@@ -499,8 +592,9 @@ void CPreferencesFile::SavePrefs(bool verify, bool force_dirty)
 // Save the connected state back to the local prefs file that started a remote prefs file
 void CPreferencesFile::SaveOriginalLocal()
 {
-	// Only if it had original local
-	if (!IsOriginalLocal())
+	// Only if it had original local; never while passwords read from it
+	// are still to be moved (task 2.7)
+	if (!IsOriginalLocal() || mPasswordsHeld != 0)
 		return;
 	
 	// Create temp prefs file for local
@@ -699,8 +793,11 @@ bool CPreferencesFile::ReadPrefs(NumVersion vers_app, NumVersion& vers_prefs)
 				mItsPrefs->mRemoteAccounts.GetValue().front()->GetAuthenticatorKerberos()->SetRecoveredUID(cached_actual_uid);
 		}
 
-		// Read from map
+		// Read from map, counting the passwords read (task 2.7)
+		CAuthenticatorUserPswd::ResetPasswordsRead();
 		old_version = mItsPrefs->ReadFromMap(mMap, vers_app, vers_prefs);
+		if (CAuthenticatorUserPswd::GetPasswordsRead() > mPasswordsHeld)
+			mPasswordsHeld = CAuthenticatorUserPswd::GetPasswordsRead();
 
 		// Special for remote prefs upgrade v1.x -> v2.0
 		if (set_convert)

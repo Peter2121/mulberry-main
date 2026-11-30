@@ -94,6 +94,13 @@ protected:
 
 	void OnPrefsLocalBtn();
 	void OnPrefsRemoteBtn();
+
+	// Passwords still in the preferences file (task 2.7): OK, Save As and
+	// Save Default disabled, each explaining why on hover
+	void ApplySaveBlock();
+	class CHintArea*	mOkHint;
+	class CHintArea*	mSaveAsHint;
+	class CHintArea*	mSaveDefaultHint;
 	void OnPrefsOpenBtn();
 	void OnPrefsSaveAsBtn();
 	void OnPrefsSaveDefaultBtn();

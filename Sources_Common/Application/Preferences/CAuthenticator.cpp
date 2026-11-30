@@ -296,6 +296,8 @@ bool CAuthenticatorNone::SetInfo(char_stream& txt, NumVersion vers_prefs)
 
 #pragma mark ____________________________CAuthenticatorUserPswd
 
+unsigned long CAuthenticatorUserPswd::sPasswordsRead = 0;
+
 cdstring CAuthenticatorUserPswd::GetInfo(void) const
 {
 	// Create string list of items
@@ -306,15 +308,11 @@ cdstring CAuthenticatorUserPswd::GetInfo(void) const
 	info += temp;
 	info += cSpace;
 
-#ifdef __MULBERRY
-	if (mSavePswd && !CAdminLock::sAdminLock.mLockSavePswd)
-	{
-		temp = mPswd;
-		temp.Encrypt(cdstring::eEncryptSimplemUTF7);
-	}
-	else
-#endif
-		temp = cdstring::null_str;
+	// Never the password (OAUTH2-PLAN.md, task 2.6): the field stays, empty,
+	// so that older versions still read the file (they ask for the
+	// password).  "Save password" now means: kept in the keyring
+	// (CPasswordManager).  Passwords of older files are still read below.
+	temp = cdstring::null_str;
 	temp.quote();
 	info += temp;
 	info += cSpace;
@@ -342,6 +340,7 @@ bool CAuthenticatorUserPswd::SetInfo(char_stream& txt, NumVersion vers_prefs)
 
 	if (!mSavePswd)
 		mPswd = cdstring::null_str;
+	CountReadPassword(mPswd);
 
 	mFuture.SetInfo(txt, vers_prefs);
 

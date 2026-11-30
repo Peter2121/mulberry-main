@@ -466,6 +466,7 @@ OBJS = \
 	Sources/Support/CBetterScrollbarSet$O \
 	Sources/Support/CBlankScrollable$O \
 	Sources/Support/CClipboard$O \
+	Sources/Support/CHintArea$O \
 	Sources/Support/CCommander$O \
 	Sources/Support/CCommands$O \
 	Sources/Support/CContextMenu$O \

@@ -1757,6 +1757,10 @@ bool CMulberryApp::DoPreferences()
 			// Now force update of prefs
 			dlog->UpdatePrefs();
 
+			// Passwords no longer kept in the keyring are removed now (task 2.6)
+			if (CPasswordManager::GetManager() != NULL)
+				CPasswordManager::GetManager()->ForgetPasswords(*CPreferences::sPrefs);
+
 			// Force colour change if required
 			UpdateSelectionColour();
 

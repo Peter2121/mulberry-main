@@ -26,6 +26,8 @@
 #include "CKeyringPassphraseDialog.h"
 #include "CPasswordManagerKeyring.h"
 #include "CPasswordManagerMemory.h"
+#include "CPreferences.h"
+#include "CPreferencesFile.h"
 #include "CSecretStoreChoice.h"
 #ifdef HAVE_SECRET_SERVICE
 #include "CPasswordManagerSecretService.h"
@@ -168,6 +170,64 @@ bool CMulberryApp::OpenKeyringFile()
 			return true;
 		CErrorHandler::PutStopAlertRsrc("Alerts::General::KeyringUnreadable");
 	}
+}
+
+// Passwords read from the preferences file (task 2.7): moved to the keyring
+// in use if the user agrees; otherwise used for this session, and the file
+// is not written (CPreferencesFile::SavePrefs) so that none is lost.  False
+// when the user chose Quit (no keyring in use).
+bool CMulberryApp::MigrateStoredPasswords()
+{
+	if (sCurrentPrefsFile == NULL || sCurrentPrefsFile->PasswordsHeld() == 0)
+		return true;
+	const unsigned long count = sCurrentPrefsFile->PasswordsHeld();
+	const cdstring name = AppName();
+	const cdstring explanation = CPasswordManager::StoredPasswordsExplanation(count);
+
+	// No keyring: nothing to move them to; nothing changes in the store for
+	// this session either (decided 2026-11-30)
+	if (!CPasswordManager::KeyringInUse())
+	{
+		cdstring text = cdstring("No keyring is in use in this session, so the passwords cannot be moved now.\n\n") +
+			explanation;
+		CPasswordManager::HoldSecrets(true);
+		return CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "Continue", "Quit", NULL, NULL, text) ==
+			CErrorDialog::eBtn1;
+	}
+
+	CPasswordManager* manager = CPasswordManager::GetManager();
+	const cdstring where = manager->Description() == "system" ? cdstring("the system keyring") :
+		cdstring("the ") + name + " keyring";
+	cdstring text = name + " no longer keeps passwords in the preferences file, but " + cdstring(count) +
+		" saved passwords are still in it, scrambled, not encrypted. This is a serious security problem, "
+		"impacting your accounts.\n\nMove them to " + where + " now? The preferences file is then written again "
+		"without them.";
+	if (CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "Move to Keyring", "Not Now", NULL, NULL, text) ==
+		CErrorDialog::eBtn1)
+	{
+		CPasswordManager::HoldSecrets(false);
+		const unsigned long failed = manager->MovePasswords(*sCurrentPrefsFile->GetPrefs());
+		if (failed == 0)
+		{
+			// Written at once when local; a remote file at its next save
+			sCurrentPrefsFile->PasswordsMoved();
+			if (!sCurrentPrefsFile->IsRemote())
+				sCurrentPrefsFile->SavePrefs(false, true);
+			std::fprintf(stderr, "%s: %lu passwords moved from the preferences file to %s\n", name.c_str(), count,
+				where.c_str());
+			return true;
+		}
+		cdstring error = cdstring(failed) + " of the passwords could not be stored in " + where +
+			": the preferences file is not changed.";
+		CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Stop, "OK", NULL, NULL, NULL, error, 1);
+	}
+
+	// Not now: used for this session, the file not written, and nothing
+	// changes in the keyring until the migration (decided 2026-11-30: the
+	// passwords used to log in would otherwise be stored there by 2.6)
+	CPasswordManager::HoldSecrets(true);
+	CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "OK", NULL, NULL, NULL, explanation, 1);
+	return true;
 }
 
 // The sequence of task 2.5 (CSecretStoreChoice.h): false when the user

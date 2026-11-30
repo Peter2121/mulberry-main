@@ -21,6 +21,10 @@
 
 #include "CPreferencesDialog.h"
 
+#include "CHintArea.h"
+#include "CPasswordManager.h"
+#include "CPreferencesFile.h"
+
 #include "CAdbkManagerView.h"
 #include "CAdbkManagerWindow.h"
 #include "CAdbkSearchWindow.h"
@@ -392,6 +396,12 @@ void CPreferencesDialog::OnCreate()
 		mPrefsSaveAsBtn->Deactivate();
 	}
 
+	// Passwords still in the preferences file (task 2.7)
+	mOkHint = NULL;
+	mSaveAsHint = NULL;
+	mSaveDefaultHint = NULL;
+	ApplySaveBlock();
+
 	// Remove unwanted prefs panels by hiding buttons
 	if (!CPluginManager::sPluginManager.HasSecurity())
 	{
@@ -506,6 +516,7 @@ void CPreferencesDialog::Receive(JBroadcaster*	sender, const Message&	message)
 				OnPrefsRemoteBtn();
 				break;
 			}
+			ApplySaveBlock();
 			return;
 		}
 	}
@@ -514,6 +525,7 @@ void CPreferencesDialog::Receive(JBroadcaster*	sender, const Message&	message)
 		if (sender == mPrefsOpenBtn)
 		{
 			OnPrefsOpenBtn();
+			ApplySaveBlock();
 			return;
 		}
 		else if (sender == mPrefsSaveAsBtn)
@@ -1056,6 +1068,39 @@ void CPreferencesDialog::MakeChanges(CPreferences* newPrefs)
 }
 
 #pragma mark ____________________________Storage Related
+
+void CPreferencesDialog::ApplySaveBlock()
+{
+	const unsigned long held = mCurrentPrefsFile != NULL ? mCurrentPrefsFile->PasswordsHeld() : 0;
+	if (held == 0)
+	{
+		// Nothing to block: the buttons keep the state set elsewhere
+		if (mOkHint != NULL)
+		{
+			mOkBtn->Activate();
+			mOkHint->Hide();
+			mSaveAsHint->Hide();
+			mSaveDefaultHint->Hide();
+		}
+		return;
+	}
+
+	// A disabled button gets no mouse events: the hint is on a transparent
+	// area over it (CHintArea)
+	mOkBtn->Deactivate();
+	mPrefsSaveAsBtn->Deactivate();
+	mPrefsSaveDefaultBtn->Deactivate();
+	const cdstring text = CPasswordManager::StoredPasswordsExplanation(held);
+	if (mOkHint == NULL)
+	{
+		mOkHint = new CHintArea(mOkBtn, text);
+		mSaveAsHint = new CHintArea(mPrefsSaveAsBtn, text);
+		mSaveDefaultHint = new CHintArea(mPrefsSaveDefaultBtn, text);
+	}
+	mOkHint->Show();
+	mSaveAsHint->Show();
+	mSaveDefaultHint->Show();
+}
 
 void CPreferencesDialog::OnPrefsLocalBtn()
 {

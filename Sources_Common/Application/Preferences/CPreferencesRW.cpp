@@ -877,6 +877,7 @@ bool CPreferences::ReadFromMap(COptionsMap* theMap,
 			auth->SetPswd(userPswd.mValue);
 			auth->SetSaveUID(saveUser.mValue);
 			auth->SetSavePswd(savePswd.mValue);
+			CAuthenticatorUserPswd::CountReadPassword(userPswd.mValue);
 
 			// Add to list (clear it first)
 			mMailAccounts.mValue.clear();
@@ -1015,6 +1016,7 @@ bool CPreferences::ReadFromMap(COptionsMap* theMap,
 				auth->SetPswd(mRemotePswd.mValue);
 				auth->SetSaveUID(mRemoteSaveUser.mValue);
 				auth->SetSavePswd(mRemoteSavePswd.mValue);
+				CAuthenticatorUserPswd::CountReadPassword(mRemotePswd.mValue);
 
 				// Add to list
 				mRemoteAccounts.mValue.clear();

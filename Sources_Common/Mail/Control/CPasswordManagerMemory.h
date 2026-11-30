@@ -35,6 +35,10 @@ public:
 	{
 		return "none (this session only)";
 	}
+	virtual bool IsSessionOnly() const
+	{
+		return true;
+	}
 
 protected:
 	virtual CSecretStore* GetStore() const

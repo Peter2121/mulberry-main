@@ -18,12 +18,16 @@
 
 #include "CPasswordManager.h"
 
+#include "CAdminLock.h"
+#include "CAppIdentity.h"
 #include "CINETAccount.h"
+#include "CPreferences.h"
 #include "CSecretStore.h"
 
 #include <string>
 
 CPasswordManager* CPasswordManager::sPasswordManager = NULL;
+bool CPasswordManager::sHoldSecrets = false;
 
 namespace
 {
@@ -36,8 +40,38 @@ std::string ToStd(const cdstring& text)
 
 } // namespace
 
+cdstring CPasswordManager::NoKeyringExplanation()
+{
+	const cdstring name = CAppIdentity::Get().name.c_str();
+	cdstring text = cdstring("No keyring is in use in this session (started with --no-keyring, or no keyring "
+		"chosen at start): passwords are kept in memory until ") + name + " quits.  To keep them, quit and start " +
+		name + " again, then choose a keyring.";
+	return text;
+}
+
+cdstring CPasswordManager::StoredPasswordsExplanation(unsigned long count)
+{
+	const cdstring name = CAppIdentity::Get().name.c_str();
+	cdstring text = name + " no longer keeps passwords in the preferences file, but " + cdstring(count) +
+		" saved passwords are still in it, scrambled, not encrypted. This is a serious security problem, "
+		"impacting your accounts.\n\n"
+		"The passwords will be used for this session, but the preferences cannot be changed until the passwords "
+		"are moved to a keyring: writing to the preferences file during this session will not be accepted.\n\n"
+		"You will be asked again about the migration at the next start. It is highly recommended to proceed "
+		"with this migration as soon as possible.";
+	return text;
+}
+
+bool CPasswordManager::KeepsPassword(const CINETAccount* acct)
+{
+	return acct != NULL && acct->GetAuthenticator().RequiresUserPswd() &&
+		acct->GetAuthenticatorUserPswd()->GetSavePswd() && !CAdminLock::sAdminLock.mLockSavePswd;
+}
+
 bool CPasswordManager::GetPassword(const CINETAccount* acct, cdstring& pswd)
 {
+	if (!KeepsPassword(acct))
+		return false;
 	return GetSecret(PasswordKey(acct), pswd);
 }
 
@@ -45,7 +79,55 @@ void CPasswordManager::AddPassword(const CINETAccount* acct, const cdstring& psw
 {
 	// Not stored when the store is not usable, the password holds a line
 	// break, or it is unchanged (then nothing is written)
-	SetSecret(PasswordKey(acct), pswd);
+	if (KeepsPassword(acct))
+		SetSecret(PasswordKey(acct), pswd);
+	else if (acct != NULL)
+		RemoveSecret(PasswordKey(acct));
+}
+
+namespace
+{
+
+template <class T> void ForgetIn(CPasswordManager& manager, const std::vector<T*>& accounts)
+{
+	for (const T* acct : accounts)
+		if (acct != NULL && acct->GetAuthenticator().RequiresUserPswd() && !CPasswordManager::KeepsPassword(acct))
+			manager.RemoveSecret(CPasswordManager::PasswordKey(acct));
+}
+
+} // namespace
+
+namespace
+{
+
+template <class T> unsigned long MoveIn(CPasswordManager& manager, const std::vector<T*>& accounts)
+{
+	unsigned long failed = 0;
+	for (const T* acct : accounts)
+		if (acct != NULL && acct->GetAuthenticator().RequiresUserPswd() &&
+			!acct->GetAuthenticatorUserPswd()->GetPswd().empty() && CPasswordManager::KeepsPassword(acct) &&
+			!manager.SetSecret(CPasswordManager::PasswordKey(acct), acct->GetAuthenticatorUserPswd()->GetPswd()))
+			++failed;
+	return failed;
+}
+
+} // namespace
+
+unsigned long CPasswordManager::MovePasswords(const CPreferences& prefs)
+{
+	return MoveIn(*this, prefs.mMailAccounts.GetValue()) + MoveIn(*this, prefs.mSMTPAccounts.GetValue()) +
+		MoveIn(*this, prefs.mRemoteAccounts.GetValue()) + MoveIn(*this, prefs.mSIEVEAccounts.GetValue()) +
+		MoveIn(*this, prefs.mAddressAccounts.GetValue()) + MoveIn(*this, prefs.mCalendarAccounts.GetValue());
+}
+
+void CPasswordManager::ForgetPasswords(const CPreferences& prefs)
+{
+	ForgetIn(*this, prefs.mMailAccounts.GetValue());
+	ForgetIn(*this, prefs.mSMTPAccounts.GetValue());
+	ForgetIn(*this, prefs.mRemoteAccounts.GetValue());
+	ForgetIn(*this, prefs.mSIEVEAccounts.GetValue());
+	ForgetIn(*this, prefs.mAddressAccounts.GetValue());
+	ForgetIn(*this, prefs.mCalendarAccounts.GetValue());
 }
 
 bool CPasswordManager::GetSecret(const cdstring& key, cdstring& secret)
@@ -64,7 +146,7 @@ bool CPasswordManager::GetSecret(const cdstring& key, cdstring& secret)
 bool CPasswordManager::SetSecret(const cdstring& key, const cdstring& secret)
 {
 	CSecretStore* store = GetStore();
-	if (store == NULL)
+	if (store == NULL || sHoldSecrets)
 		return false;
 	std::string value = ToStd(secret);
 	const bool stored = store->Set(ToStd(key), value);
@@ -75,7 +157,7 @@ bool CPasswordManager::SetSecret(const cdstring& key, const cdstring& secret)
 bool CPasswordManager::RemoveSecret(const cdstring& key)
 {
 	CSecretStore* store = GetStore();
-	return store != NULL && store->Remove(ToStd(key));
+	return store != NULL && !sHoldSecrets && store->Remove(ToStd(key));
 }
 
 cdstring CPasswordManager::RefreshTokenKey(const cdstring& provider, const cdstring& user)

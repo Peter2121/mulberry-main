@@ -83,6 +83,8 @@ protected:
 	virtual void Receive(JBroadcaster* sender, const Message& message);
 
 	void SetType(CINETAccount::EINETServerType type);
+	void UpdateKeyringHint();
+	class CHintArea*	mSavePswdHint;		// over mSavePswd when no keyring is in use (task 2.6)
 	void OnSignatureBtn();
 	void OnCopyTo();
 	void OnChangeCopyTo(JIndex nID);				// Change move to menu

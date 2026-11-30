@@ -19,6 +19,9 @@
 
 #include "CPrefsAuthPlainText.h"
 
+#include "CHintArea.h"
+#include "CPasswordManager.h"
+
 #include "CAdminLock.h"
 #include "CAuthenticator.h"
 #include "CTextField.h"
@@ -53,15 +56,19 @@ void CPrefsAuthPlainText::OnCreate()
     assert( mSaveUser != NULL );
 
     mSavePswd =
-        new JXTextCheckbox("Save Password", this,
-                    JXWidget::kHElastic, JXWidget::kVElastic, 10,60, 115,20);
+        new JXTextCheckbox("Keep Password in Keyring", this,
+                    JXWidget::kHElastic, JXWidget::kVElastic, 10,60, 185,20);
     assert( mSavePswd != NULL );
 
 // end JXLayout1
 	
-	// Disable certain items
-	if (CAdminLock::sAdminLock.mLockSavePswd)
+	// Disable certain items.  No keyring in use (task 2.6): the box cannot
+	// keep a password, and says why on hover, through a transparent area
+	// over it (a disabled widget gets no mouse events)
+	if (CAdminLock::sAdminLock.mLockSavePswd || !CPasswordManager::KeyringInUse())
 		mSavePswd->Deactivate();
+	if (!CPasswordManager::KeyringInUse())
+		new CHintArea(mSavePswd, CPasswordManager::NoKeyringExplanation());
 }
 
 // Set prefs
@@ -88,7 +95,7 @@ void CPrefsAuthPlainText::UpdateItems(bool enable)
 	{
 		mUID->Activate();
 		mSaveUser->Activate();
-		if (!CAdminLock::sAdminLock.mLockSavePswd)
+		if (!CAdminLock::sAdminLock.mLockSavePswd && CPasswordManager::KeyringInUse())
 			mSavePswd->Activate();
 	}
 	else

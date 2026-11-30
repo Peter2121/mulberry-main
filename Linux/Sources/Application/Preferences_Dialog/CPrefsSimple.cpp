@@ -21,6 +21,9 @@
 
 #include "CPrefsSimple.h"
 
+#include "CHintArea.h"
+#include "CPasswordManager.h"
+
 #include "CAddressList.h"
 #include "CAdminLock.h"
 #include "CAuthenticator.h"
@@ -68,6 +71,7 @@ CPrefsSimple::CPrefsSimple( JXContainer* enclosure,
 	mNewMailAlert = NULL;
 	mSaveUser = NULL;
 	mSavePswd = NULL;
+	mSavePswdHint = NULL;
 	mLogonStartup = NULL;
 	mLeaveOnServer = NULL;
 	mDirectorySeparatorTitle = NULL;
@@ -206,8 +210,8 @@ void CPrefsSimple::OnCreate()
     assert( mSaveUser != NULL );
 
     mSavePswd =
-        new JXTextCheckbox("Save Password", this,
-                    JXWidget::kFixedLeft, JXWidget::kFixedTop, 210,195, 115,21);
+        new JXTextCheckbox("Keep Password in Keyring", this,
+                    JXWidget::kFixedLeft, JXWidget::kFixedTop, 210,195, 185,21);
     assert( mSavePswd != NULL );
 
     mLogonStartup =
@@ -277,8 +281,11 @@ void CPrefsSimple::OnCreate()
 			mSMTPip->Deactivate();
 		mServerTypeGroup->Deactivate();
 	}
-	if (CAdminLock::sAdminLock.mLockSavePswd)
+	if (CAdminLock::sAdminLock.mLockSavePswd || !CPasswordManager::KeyringInUse())
 		mSavePswd->Deactivate();
+	if (!CPasswordManager::KeyringInUse())
+		mSavePswdHint = new CHintArea(mSavePswd, CPasswordManager::NoKeyringExplanation());
+	UpdateKeyringHint();
 
 	mSignatureBtn->SetImage(CIconLoader::GetIcon(IDI_SIGNATURE, mSignatureBtn, 32, 0x00CCCCCC), kFalse);
 	if (!CMulberryApp::sApp->LoadedPrefs())
@@ -653,6 +660,19 @@ void CPrefsSimple::UpdatePrefs(CPreferences* prefs)
 /////////////////////////////////////////////////////////////////////////////
 // CPrefsSimple message handlers
 
+// No keyring in use (task 2.6): the disabled box explains why on hover,
+// through a transparent area over it (a disabled widget gets no mouse
+// events), shown and hidden with the box
+void CPrefsSimple::UpdateKeyringHint()
+{
+	if (mSavePswdHint == NULL)
+		return;
+	if (mSavePswd->IsVisible())
+		mSavePswdHint->Show();
+	else
+		mSavePswdHint->Hide();
+}
+
 void CPrefsSimple::SetType(CINETAccount::EINETServerType type)
 {
 	switch(type)
@@ -693,6 +713,7 @@ void CPrefsSimple::SetType(CINETAccount::EINETServerType type)
 		mDirectorySeparator->Hide();
 		break;
 	}
+	UpdateKeyringHint();
 }
 
 void CPrefsSimple::OnSignatureBtn()

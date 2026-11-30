@@ -156,7 +156,18 @@ public:
 	virtual cdstring GetInfo(void) const;
 	virtual bool SetInfo(char_stream& info, NumVersion vers_prefs);
 
+	// Passwords decoded from a preferences file (OAUTH2-PLAN.md, task 2.7),
+	// whatever the format: counted by every reader, reset by
+	// CPreferencesFile before a read
+	static void CountReadPassword(const cdstring& pswd)
+		{ if (!pswd.empty()) ++sPasswordsRead; }
+	static unsigned long GetPasswordsRead()
+		{ return sPasswordsRead; }
+	static void ResetPasswordsRead()
+		{ sPasswordsRead = 0; }
+
 private:
+	static unsigned long	sPasswordsRead;
 	cdstring 		mUID;
 	cdstring 		mPswd;
 	bool 			mSaveUID;

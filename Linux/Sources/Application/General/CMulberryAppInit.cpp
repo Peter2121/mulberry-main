@@ -185,9 +185,10 @@ void CMulberryApp::StartUp()
 			}
 		}
 
-		// Now try launching any URLs
-		for(cdstrvect::iterator iter = openurls.begin(); iter != openurls.end(); iter++)
-			ProcessURL(*iter);
+		// Now try launching any URLs (not when Quit was chosen at start)
+		if (!mQuitting)
+			for(cdstrvect::iterator iter = openurls.begin(); iter != openurls.end(); iter++)
+				ProcessURL(*iter);
 
 		// Clean cached command line items
 		openpreffile = cdstring::null_str;
@@ -483,6 +484,14 @@ void CMulberryApp::DoPostPrefsStartup()
 	{
 		// Set flag to indicate one prefs read in
 		mPrefsLoaded = true;
+
+		// Passwords still in the preferences file (task 2.7): moved to the
+		// keyring, or the file is not written in this session; Quit ends here
+		if (!MigrateStoredPasswords())
+		{
+			Quit();
+			return;
+		}
 
 		// Check for default mail client
 		CheckDefaultMailClient();

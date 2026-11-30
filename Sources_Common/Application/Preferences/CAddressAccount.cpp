@@ -315,6 +315,7 @@ bool CAddressAccount::SetInfo(char_stream& txt, NumVersion vers_prefs)
 				mLogonAtStart = ::atoi(txt.get());
 				if (!GetAuthenticatorUserPswd()->GetSavePswd())
 					GetAuthenticatorUserPswd()->SetPswd(cdstring::null_str);
+				CAuthenticatorUserPswd::CountReadPassword(GetAuthenticatorUserPswd()->GetPswd());
 
 				// Now set account and authenticator
 

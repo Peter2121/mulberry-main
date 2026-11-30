@@ -77,6 +77,8 @@ private:
 	bool			mDefaultFile;						// Default file
 	bool			mRemoteFile;						// Remote file
 	bool			mOriginalLocal;						// Has an original local file
+	unsigned long	mPasswordsHeld;						// Passwords read from it, not moved yet (task 2.7)
+	cdstring		mSaveTemp;							// The new file of a save in progress (task 2.7)
 	bool			mOriginalDefault;					// Original local file was default
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 	PPx::FSObject	mOriginalLocalFileSpec;				// Specifier of original local file
@@ -122,6 +124,14 @@ public:
 				{ mItsPrefs = prefs; }
 
 			void	CreateDefault();					// Create default prefs file in System Folder
+
+			// Passwords read from this file (OAUTH2-PLAN.md, task 2.7): while
+			// it holds some, it is never written, so that no password is
+			// lost; cleared once they are moved to a keyring
+			unsigned long	PasswordsHeld() const
+				{ return mPasswordsHeld; }
+			void	PasswordsMoved()
+				{ mPasswordsHeld = 0; }
 
 			void	SavePrefs(bool verify, bool force_dirty);	// Save prefs in file
 			void	SaveOriginalLocal();
