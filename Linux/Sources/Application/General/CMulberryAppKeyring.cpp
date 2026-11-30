@@ -238,10 +238,23 @@ bool CMulberryApp::MigrateStoredPasswords()
 		const unsigned long failed = manager->MovePasswords(*sCurrentPrefsFile->GetPrefs());
 		if (failed == 0)
 		{
-			// Written at once when local; a remote file at its next save
+			// Written at once when local; a remote file at its next save.
+			// A remote save writes only what changed: the account lists are
+			// marked changed, so that their old entries (with the
+			// passwords) are written again, even by a partial save
 			sCurrentPrefsFile->PasswordsMoved();
 			if (!sCurrentPrefsFile->IsRemote())
 				sCurrentPrefsFile->SavePrefs(false, true);
+			else
+			{
+				CPreferences* prefs = sCurrentPrefsFile->GetPrefs();
+				prefs->mMailAccounts.SetDirty();
+				prefs->mSMTPAccounts.SetDirty();
+				prefs->mRemoteAccounts.SetDirty();
+				prefs->mSIEVEAccounts.SetDirty();
+				prefs->mAddressAccounts.SetDirty();
+				prefs->mCalendarAccounts.SetDirty();
+			}
 			std::fprintf(stderr, "%s: %lu passwords moved from the preferences file to %s\n", name.c_str(), count,
 				where.c_str());
 			return true;
