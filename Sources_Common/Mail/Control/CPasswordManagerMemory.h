@@ -31,6 +31,11 @@ public:
 	// Makes it the active manager, if none is yet
 	static void MakePasswordManagerMemory();
 
+	virtual cdstring Description() const
+	{
+		return "none (this session only)";
+	}
+
 protected:
 	virtual CSecretStore* GetStore() const
 	{

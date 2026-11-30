@@ -354,6 +354,38 @@ void CErrorDialog::BuildWindow(CErrorDialog::EErrDialogType type,
 		AdjustSize(width_resize, height_resize);
 }
 
+CErrorDialog::EDialogResult CErrorDialog::PoseDialogTxt(EErrDialogType type, const char* btn1, const char* btn2,
+								const char* btn3, const char* btn4, const char* text,
+								unsigned long cancel_id, bool beep)
+{
+	CErrorDialog* dlog = new CErrorDialog(JXGetApplication());
+	dlog->mCancelBtn = cancel_id;
+	dlog->OnCreate();
+	dlog->BuildWindow(type, btn1, btn2, btn3, btn4, text, NULL, NULL, NULL, NULL, beep);
+	dlog->mDontShow = NULL;
+
+	int result = dlog->DoModal(false);
+	switch(result)
+	{
+	case kDialogClosed_OK:
+		result = eBtn1;
+		dlog->Close();
+		break;
+	case kDialogClosed_Cancel:
+		result = eBtn2;
+		break;
+	case kDialogClosed_Btn3:
+		result = eBtn3;
+		dlog->Close();
+		break;
+	case kDialogClosed_Btn4:
+		result = eBtn4;
+		dlog->Close();
+		break;
+	}
+	return (CErrorDialog::EDialogResult)result;
+}
+
 CErrorDialog::EDialogResult CErrorDialog::PoseDialog(EErrDialogType type, const char* rsrc_btn1, const char* rsrc_btn2,
 								const char* rsrc_btn3, const char* rsrc_btn4, const char* rsrc_text,
 								unsigned long cancel_id, const char* extra1, const char* extra2, const char* txt_dontshow, bool* dontshow, bool beep)

@@ -63,6 +63,14 @@ public:
 	static cdstring RefreshTokenKey(const cdstring& provider, const cdstring& user);
 	static cdstring ClientSecretKey(const cdstring& provider, const cdstring& client_id);
 
+	// The store in use, for the status bar after "Keyring: " (task 2.5):
+	// "system", "<app>", "<app> (locked)" or "none (this session only)";
+	// empty when not known
+	virtual cdstring Description() const
+	{
+		return cdstring();
+	}
+
 protected:
 	static CPasswordManager* sPasswordManager;
 

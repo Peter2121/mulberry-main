@@ -37,20 +37,55 @@ CPasswordManagerSecretService::CPasswordManagerSecretService()
 	}));
 }
 
-bool CPasswordManagerSecretService::MakePasswordManagerSecretService(cdstring& reason, cdstring& algorithm)
+secretstore::SystemState CPasswordManagerSecretService::Probe(cdstring& reason)
 {
-	if (sPasswordManager != NULL)
+	// Available: a session bus, a provider, a default collection, an
+	// encrypted session
+	reason = cdstring::null_str;
+	if (!mStore->IsAvailable())
 	{
-		reason = "another password manager is already active";
-		return false;
+		reason = mStore->GetLastErrorMessage().c_str();
+		return secretstore::SystemState::NotAnswering;
 	}
-	std::unique_ptr<CPasswordManagerSecretService> manager(new CPasswordManagerSecretService());
-	if (!manager->mStore->IsAvailable())
+
+	// The marker, locked items included when the provider shows them
+	bool found = false;
+	if (!mStore->Exists(secretkeys::StoreMarker, found))
 	{
-		reason = manager->mStore->GetLastErrorMessage().c_str();
-		return false;
+		reason = mStore->GetLastErrorMessage().c_str();
+		return secretstore::SystemState::NotAnswering;
 	}
-	algorithm = manager->mStore->GetSessionAlgorithm().c_str();
+	if (found)
+		return secretstore::SystemState::MarkerFound;
+
+	bool locked = false;
+	if (!mStore->IsLocked(locked))
+	{
+		reason = mStore->GetLastErrorMessage().c_str();
+		return secretstore::SystemState::NotAnswering;
+	}
+	return locked ? secretstore::SystemState::Locked : secretstore::SystemState::MarkerNotFound;
+}
+
+bool CPasswordManagerSecretService::Unlock()
+{
+	return mStore->UnlockKeyring();
+}
+
+bool CPasswordManagerSecretService::WriteMarker(cdstring& reason)
+{
+	// No secret: what the item is for
+	const std::string text = CAppIdentity::Get().name + " keeps its passwords and tokens in this keyring";
+	if (mStore->Set(secretkeys::StoreMarker, text))
+		return true;
+	reason = mStore->GetLastErrorMessage().c_str();
+	return false;
+}
+
+bool CPasswordManagerSecretService::Activate(std::unique_ptr<CPasswordManagerSecretService>& manager)
+{
+	if (sPasswordManager != NULL || !manager)
+		return false;
 	sPasswordManager = manager.release();
 	return true;
 }

@@ -114,6 +114,8 @@ public:
 	virtual JBoolean Close();         			// Terminate
 	virtual bool AttemptClose();       			// Terminate
 	virtual void OpenUp(bool first_time);		// Start
+	bool ChooseSecretStore();					// The secret store at start: false for Quit (task 2.5)
+	bool OpenKeyringFile();						// The keyring file's passphrase: false for Quit
 	virtual void CloseDown();					// Terminate
 	
 			bool CloseAllDocuments();

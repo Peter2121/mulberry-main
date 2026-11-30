@@ -108,6 +108,10 @@ void CMulberryApp::StartUp()
 	// Do open up action
 	OpenUp(true);
 
+	// Quit chosen at start (the keyring's dialogs): nothing more is opened
+	if (mQuitting)
+		return;
+
 	// Flag init start
 	mStartInit = true;
 

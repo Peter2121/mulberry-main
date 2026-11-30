@@ -31,6 +31,7 @@ class CServerView;
 class CCalendarStoreView;
 class CSplitterView;
 class CStaticText;
+class JXStaticText;
 class CToolbarView;
 class C3PaneMainPanel;
 class C3PaneAccounts;
@@ -106,6 +107,11 @@ public:
 			void	SetStatus(const cdstring& str);
 			void	SetProgress(const cdstring& str);
 
+	// The secret store in use, at the right end of the status bar
+	// (OAUTH2-PLAN.md, task 2.5): "Keyring: ..."; when it changes, for the
+	// main window if open
+	static	void	UpdateKeyringStatus();
+
 protected:
 // begin JXLayout
 
@@ -113,6 +119,7 @@ protected:
     CStaticText* mProgress;
 
 // end JXLayout
+	JXStaticText*			mKeyring;
 	CToolbarView*			mToolbarView;
 	C3PaneMailboxToolbar*	mMailboxToolbar;
 	C3PaneAdbkToolbar*		mAdbkToolbar;

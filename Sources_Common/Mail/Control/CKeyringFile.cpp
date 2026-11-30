@@ -413,6 +413,20 @@ bool CKeyringStore::Open(const std::string& passphrase)
 	}
 }
 
+bool CKeyringStore::Create(const std::string& passphrase)
+{
+	if (mFile.Exists() || passphrase.empty())
+		return false;
+	Clear();
+	const CKeyringFile::Entries none;
+	if (!mFile.Write(passphrase, none))
+		return false;
+	++mWrites;
+	mPassphrase = passphrase;
+	mState = eOpen;
+	return true;
+}
+
 bool CKeyringStore::Get(const std::string& key, std::string& value) const
 {
 	if (mState != eOpen)

@@ -19,7 +19,8 @@
 // Each call runs on a worker thread; on the main thread Mulberry keeps
 // handling its window events meanwhile (CMailControl::ProcessBusy), so a
 // keyring's unlock prompt does not freeze it, and the user's cancel key
-// dismisses that prompt.  Chosen at start by task 2.5.
+// dismisses that prompt.  Chosen at start by task 2.5: created inactive,
+// looked at (Probe), possibly unlocked, then made the active manager.
 
 #ifndef __CPASSWORDMANAGERSECRETSERVICE__MULBERRY__
 #define __CPASSWORDMANAGERSECRETSERVICE__MULBERRY__
@@ -27,6 +28,7 @@
 #include "CPasswordManager.h"
 
 #include "CMailControl.h"
+#include "CSecretStoreChoice.h"
 #include "CThreadedSecretServiceStore.h"
 
 #include <memory>
@@ -34,13 +36,31 @@
 class CPasswordManagerSecretService : public CPasswordManager
 {
 public:
-	// Makes it the active manager when the system keyring is available (a
-	// session bus, a provider, a default collection), with the session's
-	// algorithm (encrypted, or "plain" for a provider without encryption).
-	// False, with the reason, otherwise; nothing changed then.
-	static bool MakePasswordManagerSecretService(cdstring& reason, cdstring& algorithm);
-
+	CPasswordManagerSecretService();
 	virtual ~CPasswordManagerSecretService() {}
+
+	// What the system keyring shows, without unlocking anything (task 2.5):
+	// NotAnswering (with the reason), MarkerFound, MarkerNotFound or Locked
+	secretstore::SystemState Probe(cdstring& reason);
+	// The provider's own unlock prompt: true when unlocked
+	bool Unlock();
+	// Writes the marker item (when the user chooses the system keyring); the
+	// provider may ask to unlock first.  False, with the reason, otherwise.
+	bool WriteMarker(cdstring& reason);
+	// The session's algorithm, once connected
+	const std::string& GetSessionAlgorithm() const
+	{
+		return mStore->GetSessionAlgorithm();
+	}
+
+	// Makes it the active manager (none must be active): true, and the
+	// manager is then owned by CPasswordManager
+	static bool Activate(std::unique_ptr<CPasswordManagerSecretService>& manager);
+
+	virtual cdstring Description() const
+	{
+		return "system";
+	}
 
 protected:
 	virtual CSecretStore* GetStore() const
@@ -51,8 +71,6 @@ protected:
 private:
 	std::unique_ptr<CThreadedSecretServiceStore>	mStore;
 	CBusyContext									mBusy;
-
-	CPasswordManagerSecretService();
 };
 
 #endif

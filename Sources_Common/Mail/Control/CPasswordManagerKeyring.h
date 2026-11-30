@@ -43,12 +43,23 @@ public:
 
 	static void MakePasswordManagerKeyring();
 
+	// Whether the keyring file exists, without a manager (task 2.5)
+	static bool KeyringFileExists();
+
+	// A new, empty keyring file with this passphrase, made the active
+	// manager (task 2.5).  False when one is active already, the file
+	// exists, or it cannot be written.
+	static bool CreateKeyring(const cdstring& passphrase);
+
 	// Decrypts the keyring once for the session.  False when it cannot be
 	// decrypted (wrong passphrase, damaged file): the keyring is then locked
 	// for the session, and its file is left unchanged.
 	bool SetPassphrase(const cdstring& passphrase);
 	bool KeyringExists() const;
 	bool IsLocked() const;
+
+	// "<app>", or "<app> (locked)" when not opened
+	virtual cdstring Description() const;
 
 protected:
 	virtual CSecretStore* GetStore() const
@@ -58,6 +69,8 @@ protected:
 
 private:
 	std::unique_ptr<CKeyringStore>	mStore;
+
+	static cdstring KeyringPath();
 
 	CPasswordManagerKeyring();
 	virtual ~CPasswordManagerKeyring();

@@ -125,6 +125,10 @@ public:
 	// read again.
 	bool Open(const std::string& passphrase);
 
+	// A new, empty keyring file with this passphrase (task 2.5): refused when
+	// the file exists already.  True: written, and the store open.
+	bool Create(const std::string& passphrase);
+
 	// False when not open or not found
 	virtual bool Get(const std::string& key, std::string& value) const;
 

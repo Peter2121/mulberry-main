@@ -32,6 +32,7 @@
 #include "CMulberryApp.h"
 #include "CMulberryCommon.h"
 #include "CMulberryWMClass.h"
+#include "CPasswordManager.h"
 #include "CPreferences.h"
 #include "CServerView.h"
 #include "CStaticText.h"
@@ -50,6 +51,7 @@
 
 #include "HResourceMap.h"
 
+#include <JFontManager.h>
 #include <JXColormap.h>
 #include <JXMenuBar.h>
 #include <JXStaticText.h>
@@ -96,6 +98,7 @@ C3PaneWindow::~C3PaneWindow()
 void C3PaneWindow::Init3PaneWindow()
 {
 	s3PaneWindow = this;
+	mKeyring = NULL;
 
 	mGeometry = N3Pane::eNone;
 	mViewType = N3Pane::eView_Empty;
@@ -153,6 +156,7 @@ const int cWindowHeight = 400;
 const int cToolbarTop = CMenuBar::cMenuBarHeight - 2;
 const int cToolbarHeight = 56;
 const int cStatusHeight = 15;
+const int cKeyringMargin = 10;			// around the keyring label's text
 const int cSplitterTop = cToolbarTop + cToolbarHeight;
 const int cSplitterHeight = cWindowHeight - cSplitterTop - cStatusHeight;
 
@@ -184,6 +188,13 @@ void C3PaneWindow::OnCreate()
     assert( mProgress != NULL );
 
 // end JXLayout
+
+	// The secret store in use, right-aligned at the right end (task 2.5)
+	mKeyring = new JXStaticText("", window, JXWidget::kFixedRight, JXWidget::kFixedBottom, 305, 385, 190, 15);
+	assert(mKeyring != NULL);
+	mKeyring->SetFontSize(10);
+	mKeyring->SetFontAlign(JTextEditor::kAlignRight);
+	UpdateKeyringStatus();
 
 	// Create toolbar pane
 	mToolbarView = new CToolbarView(window, JXWidget::kHElastic, JXWidget::kFixedTop, 0, cToolbarTop, cWindowWidth, cToolbarHeight);
@@ -1020,6 +1031,28 @@ void C3PaneWindow::SetStatus(const cdstring& str)
 {
 	mStatus->SetText(str);
 	mStatus->Redraw();
+}
+
+void C3PaneWindow::UpdateKeyringStatus()
+{
+	if (s3PaneWindow == NULL || s3PaneWindow->mKeyring == NULL)
+		return;
+	const CPasswordManager* manager = CPasswordManager::GetManager();
+	const cdstring description = manager != NULL ? manager->Description() : cdstring();
+	cdstring text;
+	if (description.length())
+		text = "Keyring: " + description;
+	JXStaticText* label = s3PaneWindow->mKeyring;
+	label->SetText(text.c_str());
+
+	// As wide as the text in the label's font, its right end where it was
+	// (the window's right edge)
+	const JCoordinate width = label->GetFontManager()->GetStringWidth(label->GetDefaultFontName(),
+		label->GetDefaultFontSize(), label->GetDefaultFontStyle(), text.c_str()) + cKeyringMargin;
+	const JRect frame = label->GetFrame();
+	label->Place(frame.right - width, frame.top);
+	label->SetSize(width, frame.height());
+	label->Redraw();
 }
 
 void C3PaneWindow::SetProgress(const cdstring& str)

@@ -18,6 +18,7 @@
 
 #include "CPasswordManagerKeyring.h"
 
+#include "CAppIdentity.h"
 #include "CConnectionManager.h"
 #include "CLocalCommon.h"
 
@@ -30,9 +31,19 @@ const char* cKeyRing = ".keyring";
 // The file format and the session cache are in CKeyringFile (task 2.3)
 CPasswordManagerKeyring::CPasswordManagerKeyring()
 {
+	mStore.reset(new CKeyringStore(KeyringPath().c_str()));
+}
+
+cdstring CPasswordManagerKeyring::KeyringPath()
+{
 	cdstring path = CConnectionManager::sConnectionManager.GetUserCWD();
 	::addtopath(path, cKeyRing);
-	mStore.reset(new CKeyringStore(path.c_str()));
+	return path;
+}
+
+bool CPasswordManagerKeyring::KeyringFileExists()
+{
+	return CKeyringFile(KeyringPath().c_str()).Exists();
 }
 
 CPasswordManagerKeyring::~CPasswordManagerKeyring()
@@ -43,6 +54,31 @@ void CPasswordManagerKeyring::MakePasswordManagerKeyring()
 {
 	if (sPasswordManager == NULL)
 		sPasswordManager = new CPasswordManagerKeyring();
+}
+
+bool CPasswordManagerKeyring::CreateKeyring(const cdstring& passphrase)
+{
+	if (sPasswordManager != NULL)
+		return false;
+	CPasswordManagerKeyring* manager = new CPasswordManagerKeyring();
+	std::string text(passphrase.c_str());
+	const bool created = manager->mStore->Create(text);
+	CKeyringFile::Wipe(text);
+	if (!created)
+	{
+		delete manager;
+		return false;
+	}
+	sPasswordManager = manager;
+	return true;
+}
+
+cdstring CPasswordManagerKeyring::Description() const
+{
+	cdstring name = CAppIdentity::Get().name.c_str();
+	if (mStore->GetState() != CKeyringStore::eOpen)
+		name += " (locked)";
+	return name;
 }
 
 bool CPasswordManagerKeyring::KeyringExists() const

@@ -66,6 +66,12 @@ public:
 								const char* extra1 = NULL, const char* extra2 = NULL,
 								const char* txt_dontshow = NULL, bool* dontshow = NULL, bool beep = true);
 
+	// The same with texts instead of resource identifiers (NULL: no such
+	// button), for texts built at run time (the application's name)
+	static EDialogResult PoseDialogTxt(EErrDialogType type, const char* btn1, const char* btn2,
+								const char* btn3, const char* btn4, const char* text,
+								unsigned long cancel_id = 2, bool beep = true);
+
 	static EDialogResult	Alert(const char* txt, bool beep = true);
 	static EDialogResult	StopAlert(const char* txt, bool beep = true);
 	static EDialogResult	CautionAlert(bool yesno, const char* txt, const char* txt_dontshow = NULL, bool* dontshow = NULL, bool beep = true);

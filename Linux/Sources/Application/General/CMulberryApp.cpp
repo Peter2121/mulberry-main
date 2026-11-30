@@ -41,7 +41,6 @@
 #include "CErrorHandler.h"
 #include "CFilterItem.h"
 #include "CFindReplaceWindow.h"
-#include "CGetPassphraseDialog.h"
 #include "CLetterWindow.h"
 #include "CLog.h"
 #include "CMacroEditDialog.h"
@@ -52,12 +51,8 @@
 #include "CMulberryHelp.h"
 #include "CMulberryMDIServer.h"
 #include "COptionsProtocol.h"
-#include "CPasswordManagerKeyring.h"
 #include "CAppIdentity.h"
 #include "CPasswordManagerMemory.h"
-#ifdef HAVE_SECRET_SERVICE
-#include "CPasswordManagerSecretService.h"
-#endif
 #include "CPeriodicCheck.h"
 
 #include <sodium.h>
@@ -702,53 +697,22 @@ void CMulberryApp::OpenUp(bool first_time)
 	if (sodium_init() < 0)
 		CLOG_LOGTHROW(CGeneralException, -1L);
 
-	// --no-keyring (task 2.8): neither the keyring file nor the system
-	// keyring is opened; secrets are kept in memory for this session only.
-	// Test switch until task 2.5 chooses the store at start (OAUTH2-PLAN.md):
-	// MULBERRY_SECRET_STORE=system (the system keyring) or memory (secrets
-	// for this session only); otherwise the keyring file, as before
-	const char* store = ::getenv(CAppIdentity::EnvironmentVariable("SECRET_STORE").c_str());
-	if (no_keyring)
+	// The secret store, once per run (OAUTH2-PLAN.md, tasks 2.5 and 2.8):
+	// --no-keyring opens no keyring (secrets in memory for this session);
+	// otherwise the store is found from what exists, with the dialogs of
+	// CMulberryAppKeyring.cpp.  Quit in them: the application ends here.
+	if (CPasswordManager::GetManager() == NULL)
 	{
-		CPasswordManagerMemory::MakePasswordManagerMemory();
-		std::fprintf(stderr, "%s: --no-keyring: no keyring is opened; secrets are kept in memory for this session only\n",
-			CAppIdentity::Get().name.c_str());
-	}
-	else if (store != NULL && ::strcmp(store, "system") == 0)
-	{
-#ifdef HAVE_SECRET_SERVICE
-		cdstring reason;
-		cdstring algorithm;
-		if (CPasswordManagerSecretService::MakePasswordManagerSecretService(reason, algorithm))
-			std::fprintf(stderr, "%s: secrets in the system keyring (encrypted session: %s)\n",
-				CAppIdentity::Get().name.c_str(), algorithm.c_str());
-		else
-			std::fprintf(stderr, "%s: system keyring not available (%s): the keyring file is used\n",
-				CAppIdentity::Get().name.c_str(), reason.c_str());
-#else
-		std::fprintf(stderr, "%s: built without the system keyring: the keyring file is used\n",
-			CAppIdentity::Get().name.c_str());
-#endif
-	}
-	else if (store != NULL && ::strcmp(store, "memory") == 0)
-	{
-		CPasswordManagerMemory::MakePasswordManagerMemory();
-		std::fprintf(stderr, "%s: secrets in memory for this session only\n", CAppIdentity::Get().name.c_str());
-	}
-
-	// Do keyring load (when the keyring file is the store)
-	CPasswordManagerKeyring::MakePasswordManagerKeyring();
-	if (CPasswordManagerKeyring::GetKeyRingManager() != NULL &&
-		CPasswordManagerKeyring::GetKeyRingManager()->KeyringExists())
-	{
-		// Ask for real name
-		cdstring passphrase;
-		if (CGetPassphraseDialog::PoseDialog(passphrase, "Alerts::General::GetPassphrase_Title"))
+		if (no_keyring)
 		{
-			// Wrong passphrase or damaged file: the keyring stays locked for
-			// this session and its file unchanged
-			if (!CPasswordManagerKeyring::GetKeyRingManager()->SetPassphrase(passphrase))
-				CErrorHandler::PutStopAlertRsrc("Alerts::General::KeyringUnreadable");
+			CPasswordManagerMemory::MakePasswordManagerMemory();
+			std::fprintf(stderr, "%s: --no-keyring: no keyring is opened; secrets are kept in memory for this session only\n",
+				CAppIdentity::Get().name.c_str());
+		}
+		else if (!ChooseSecretStore())
+		{
+			Quit();
+			return;
 		}
 	}
 }

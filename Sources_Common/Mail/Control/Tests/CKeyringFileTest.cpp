@@ -451,6 +451,28 @@ void TestStore(const std::string& dir)
 		::chmod(dir.c_str(), 0700);
 	}
 	::unlink(path.c_str());
+	::unlink(path.c_str());
+
+	// Create (task 2.5): a new, empty file at once, mode 0600, open
+	{
+		CKeyringStore store(path);
+		std::string value;
+		CHECK(!store.Create(""));							// no empty passphrase
+		CHECK(!FileExists(path));
+		CHECK(store.Create(cPass) && store.GetState() == CKeyringStore::eOpen);
+		CHECK(FileExists(path) && FileMode(path) == 0600 && store.GetWriteCount() == 1);
+		CHECK(!store.Get("k", value));
+		CHECK(store.Set("imaps:u@h", "created") && store.Get("imaps:u@h", value) && value == "created");
+	}
+	{
+		// Opened again with its passphrase; never created over an existing file
+		CKeyringStore store(path);
+		std::string value;
+		CHECK(!store.Create("Other-Pass-1") && store.GetState() == CKeyringStore::eClosed);
+		CHECK(store.Open(cPass) && store.Get("imaps:u@h", value) && value == "created");
+		CKeyringStore wrong(path);
+		CHECK(!wrong.Open("Other-Pass-1") && wrong.GetState() == CKeyringStore::eLocked);
+	}
 }
 
 // The same behaviour from every store, through the interface

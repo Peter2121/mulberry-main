@@ -38,6 +38,7 @@ OBJS = \
 	../Sources_Common/os_dep$O \
 	Sources/Application/General/CMulberryApp$O \
 	Sources/Application/General/CMulberryAppInit$O \
+	Sources/Application/General/CMulberryAppKeyring$O \
 	Sources/Application/General/CMulberryAppProtect$O \
 	Sources/Application/General/CMulberryCommon$O \
 	Sources/Application/General/CMulberryMDIServer$O \
@@ -51,6 +52,7 @@ OBJS = \
 	Sources/Application/Other_Dialogs/CRegistrationDialog$O \
 	Sources/Application/Other_Dialogs/CChooseServersDialog$O \
 	Sources/Application/Other_Dialogs/CUserPswdDialog$O \
+	Sources/Application/Other_Dialogs/CKeyringPassphraseDialog$O \
 	Sources/Application/Other_Dialogs/CDisconnectDialog$O \
 	Sources/Application/Other_Dialogs/CDisconnectListPanel$O \
 	Help/CMulberryHelp$O \

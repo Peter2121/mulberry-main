@@ -43,7 +43,8 @@
 	<string id="Alerts::General::GetPassphrase">Enter your Encrypted Keyring Passphrase:</string>
 	<string id="Alerts::General::GetPassphrase_Title">Passphrase Dialog</string>
 	<string id="Alerts::General::NoKeyringIgnored">The application is already running: the option --no-keyring is ignored. To start without a keyring, quit and start again with --no-keyring.</string>
-	<string id="Alerts::General::KeyringUnreadable">The keyring could not be opened: the passphrase is wrong, or the keyring file is damaged. Saved passwords are not used until Mulberry is restarted, and the keyring file is left unchanged.</string>
+	<string id="Alerts::General::KeyringUnreadable">The keyring could not be opened: the passphrase is wrong, or the keyring file is damaged. The keyring file is left unchanged. Try again, or quit and start with --no-keyring.</string>
+	<string id="Alerts::General::KeyringNotCreated">The keyring file could not be created (the folder is not writable, or a keyring file exists already).</string>
 
 <!-- Admin -->
 	<string id="Alerts::Admin::PreventAddress">There are too many addresses listed in the 'To', 'CC' and 'Bcc' fields of this draft. It cannot be sent.</string>

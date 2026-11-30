@@ -1,0 +1,245 @@
+/*
+    Copyright (c) 2026 Mulberry contributors. All rights reserved.
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+*/
+
+// Choosing the secret store at start (OAUTH2-PLAN.md, task 2.5b): the
+// dialogs of the sequence run by secretstore::ChooseStore()
+// (CSecretStoreChoice.h), and what each outcome does.
+
+#include "CMulberryApp.h"
+
+#include "CAppIdentity.h"
+#include "CErrorDialog.h"
+#include "CErrorHandler.h"
+#include "CKeyringPassphraseDialog.h"
+#include "CPasswordManagerKeyring.h"
+#include "CPasswordManagerMemory.h"
+#include "CSecretStoreChoice.h"
+#ifdef HAVE_SECRET_SERVICE
+#include "CPasswordManagerSecretService.h"
+#endif
+
+#include <cstdio>
+#include <cstring>
+#include <memory>
+
+namespace
+{
+
+cdstring AppName()
+{
+	return CAppIdentity::Get().name.c_str();
+}
+
+void WipeText(cdstring& text)
+{
+	if (text.length())
+		::memset(text.c_str_mod(), 0, text.length());
+	text = cdstring::null_str;
+}
+
+// The facts and the dialogs of one run of the sequence
+class StartChoice : public secretstore::ChoiceFacts, public secretstore::ChoiceDialogs
+{
+public:
+	StartChoice() : mLast(secretstore::SystemState::NotSupported) {}
+
+#ifdef HAVE_SECRET_SERVICE
+	// The system keyring's manager, created by the first probe
+	std::unique_ptr<CPasswordManagerSecretService> mSystem;
+#endif
+
+	virtual bool KeyringFileExists()
+	{
+		return CPasswordManagerKeyring::KeyringFileExists();
+	}
+
+	virtual secretstore::SystemState ProbeSystem()
+	{
+#ifdef HAVE_SECRET_SERVICE
+		if (!mSystem)
+			mSystem.reset(new CPasswordManagerSecretService);
+		mLast = mSystem->Probe(mReason);
+#else
+		mLast = secretstore::SystemState::NotSupported;
+#endif
+		return mLast;
+	}
+
+	virtual secretstore::FirstStartAnswer AskFirstStart()
+	{
+		const cdstring name = AppName();
+		cdstring text = cdstring("Where should ") + name + " store passwords and tokens?\n\n"
+			"In the system keyring (gnome-keyring, KWallet, KeePassXC...), or in a " + name +
+			" keyring protected by a passphrase.  Without a keyring, passwords are asked again at each start.";
+		const cdstring keyring = name + " Keyring";
+		switch (CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "System Keyring",
+			"Continue Without Keyring", keyring, NULL, text))
+		{
+		case CErrorDialog::eBtn1:
+			return secretstore::FirstStartAnswer::SystemKeyring;
+		case CErrorDialog::eBtn3:
+			return secretstore::FirstStartAnswer::AppKeyring;
+		default:
+			return secretstore::FirstStartAnswer::NoKeyring;
+		}
+	}
+
+	virtual secretstore::KeyringAnswer AskAppKeyringOrNone()
+	{
+		const cdstring name = AppName();
+		cdstring text;
+		if (mLast == secretstore::SystemState::Locked)
+			text = cdstring("The system keyring stays locked.  Store passwords and tokens in a ") + name +
+				" keyring protected by a passphrase instead?\n\nIf the system keyring holds " + name +
+				"'s passwords, continue without keyring, then unlock it and start " + name + " again.";
+		else
+			text = cdstring("This ") + name + " is built without the system keyring.  Store passwords and tokens in a " +
+				name + " keyring protected by a passphrase?";
+		const cdstring keyring = name + " Keyring";
+		return CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, keyring, "Continue Without Keyring",
+			NULL, NULL, text) == CErrorDialog::eBtn1 ? secretstore::KeyringAnswer::AppKeyring :
+			secretstore::KeyringAnswer::NoKeyring;
+	}
+
+	virtual secretstore::NotAnsweringAnswer AskSystemNotAnswering()
+	{
+		const cdstring name = AppName();
+		cdstring text = "No system keyring is answering";
+		if (mReason.length())
+			text += cdstring(" (") + mReason + ")";
+		text += cdstring(".\n\nIf you keep ") + name + "'s passwords in one (KeePassXC...), start it and choose Retry.";
+		const cdstring keyring = name + " Keyring";
+		switch (CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "Retry", "Continue Without Keyring",
+			keyring, NULL, text))
+		{
+		case CErrorDialog::eBtn1:
+			return secretstore::NotAnsweringAnswer::Retry;
+		case CErrorDialog::eBtn3:
+			return secretstore::NotAnsweringAnswer::AppKeyring;
+		default:
+			return secretstore::NotAnsweringAnswer::NoKeyring;
+		}
+	}
+
+	virtual bool UnlockSystem()
+	{
+#ifdef HAVE_SECRET_SERVICE
+		return mSystem && mSystem->Unlock();
+#else
+		return false;
+#endif
+	}
+
+private:
+	secretstore::SystemState	mLast;
+	cdstring					mReason;
+};
+
+} // namespace
+
+// The keyring file's passphrase, asked until it opens: false for Quit
+bool CMulberryApp::OpenKeyringFile()
+{
+	CPasswordManagerKeyring::MakePasswordManagerKeyring();
+	CPasswordManagerKeyring* manager = CPasswordManagerKeyring::GetKeyRingManager();
+	if (manager == NULL)
+		return true;
+	for (;;)
+	{
+		cdstring passphrase;
+		if (!CKeyringPassphraseDialog::PoseDialog(CKeyringPassphraseDialog::eOpen, passphrase))
+			return false;
+		const bool opened = manager->SetPassphrase(passphrase);
+		WipeText(passphrase);
+		if (opened)
+			return true;
+		CErrorHandler::PutStopAlertRsrc("Alerts::General::KeyringUnreadable");
+	}
+}
+
+// The sequence of task 2.5 (CSecretStoreChoice.h): false when the user
+// chose Quit
+bool CMulberryApp::ChooseSecretStore()
+{
+	const cdstring name = AppName();
+	for (;;)
+	{
+		StartChoice choice;
+		const secretstore::Outcome outcome = secretstore::ChooseStore(choice, choice);
+		switch (outcome)
+		{
+		case secretstore::Outcome::UseKeyringFile:
+			if (!OpenKeyringFile())
+				return false;
+			std::fprintf(stderr, "%s: secrets in the %s keyring file\n", name.c_str(), name.c_str());
+			return true;
+
+#ifdef HAVE_SECRET_SERVICE
+		case secretstore::Outcome::UseSystem:
+		case secretstore::Outcome::ChooseSystem:
+		{
+			if (outcome == secretstore::Outcome::ChooseSystem)
+			{
+				cdstring reason;
+				if (!choice.mSystem->WriteMarker(reason))
+				{
+					// Used anyway for this session: the question comes again
+					// at the next start
+					cdstring text = cdstring("The system keyring could not record that ") + name +
+						" uses it (" + reason + ").  It is used for this session; the question comes again at the next start.";
+					CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "OK", NULL, NULL, NULL, text, 1);
+				}
+			}
+			const std::string algorithm = choice.mSystem->GetSessionAlgorithm();
+			CPasswordManagerSecretService::Activate(choice.mSystem);
+			std::fprintf(stderr, "%s: secrets in the system keyring (encrypted session: %s)\n", name.c_str(),
+				algorithm.c_str());
+			return true;
+		}
+#else
+		case secretstore::Outcome::UseSystem:
+		case secretstore::Outcome::ChooseSystem:
+			// Never: the system keyring is not built in
+			break;
+#endif
+
+		case secretstore::Outcome::CreateKeyringFile:
+		{
+			cdstring passphrase;
+			if (!CKeyringPassphraseDialog::PoseDialog(CKeyringPassphraseDialog::eCreate, passphrase))
+				continue;		// cancelled: the choice again
+			const bool created = CPasswordManagerKeyring::CreateKeyring(passphrase);
+			WipeText(passphrase);
+			if (!created)
+			{
+				CErrorHandler::PutStopAlertRsrc("Alerts::General::KeyringNotCreated");
+				continue;
+			}
+			std::fprintf(stderr, "%s: a new %s keyring file was created\n", name.c_str(), name.c_str());
+			return true;
+		}
+
+		case secretstore::Outcome::NoKeyring:
+			break;
+		}
+
+		// No keyring: secrets in memory for this session
+		CPasswordManagerMemory::MakePasswordManagerMemory();
+		std::fprintf(stderr, "%s: no keyring chosen: secrets are kept in memory for this session only\n",
+			name.c_str());
+		return true;
+	}
+}
