@@ -94,6 +94,14 @@ bool CPasswordManagerKeyring::SetPassphrase(const cdstring& passphrase)
 	return opened;
 }
 
+bool CPasswordManagerKeyring::ChangePassphrase(const cdstring& passphrase)
+{
+	std::string text(passphrase.c_str());
+	const bool changed = mStore->ChangePassphrase(text);
+	CKeyringFile::Wipe(text);
+	return changed;
+}
+
 bool CPasswordManagerKeyring::IsLocked() const
 {
 	return mStore->GetState() == CKeyringStore::eLocked;

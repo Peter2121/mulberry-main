@@ -473,6 +473,48 @@ void TestStore(const std::string& dir)
 		CKeyringStore wrong(path);
 		CHECK(!wrong.Open("Other-Pass-1") && wrong.GetState() == CKeyringStore::eLocked);
 	}
+	::unlink(path.c_str());
+
+	// ChangePassphrase (task 2.5c): the entries written again with the new
+	// passphrase; the old one no longer opens it
+	{
+		CKeyringStore store(path);
+		std::string value;
+		CHECK(!store.ChangePassphrase("New-Pass-123"));		// not open
+		CHECK(store.Create("abc") && store.Set("imaps:u@h", "kept") && store.Set("oauth2:google:a@b", "token"));
+		const unsigned long writes = store.GetWriteCount();
+		CHECK(!store.ChangePassphrase(""));
+		CHECK(store.ChangePassphrase("New-Pass-123") && store.GetWriteCount() == writes + 1);
+		CHECK(FileMode(path) == 0600);
+		CHECK(store.Set("imaps:v@h", "after") && store.Get("imaps:u@h", value) && value == "kept");
+	}
+	{
+		CKeyringStore old_pass(path);
+		CHECK(!old_pass.Open("abc") && old_pass.GetState() == CKeyringStore::eLocked);
+		CKeyringStore store(path);
+		std::string value;
+		CHECK(store.Open("New-Pass-123"));
+		CHECK(store.Get("imaps:u@h", value) && value == "kept");
+		CHECK(store.Get("oauth2:google:a@b", value) && value == "token");
+		CHECK(store.Get("imaps:v@h", value) && value == "after");
+	}
+	{
+		// Not written (folder read-only): the old passphrase and file stay
+		CKeyringStore store(path);
+		std::string value;
+		CHECK(store.Open("New-Pass-123"));
+		const std::string before = ReadAll(path);
+		::chmod(dir.c_str(), 0500);
+		if (::access(dir.c_str(), W_OK) != 0)		// not as root
+		{
+			CHECK(!store.ChangePassphrase("Other-Pass-9"));
+			CHECK(ReadAll(path) == before);
+		}
+		::chmod(dir.c_str(), 0700);
+		CKeyringStore again(path);
+		CHECK(again.Open("New-Pass-123"));
+	}
+	::unlink(path.c_str());
 }
 
 // The same behaviour from every store, through the interface

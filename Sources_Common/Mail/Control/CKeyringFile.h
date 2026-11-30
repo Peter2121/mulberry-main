@@ -129,6 +129,12 @@ public:
 	// the file exists already.  True: written, and the store open.
 	bool Create(const std::string& passphrase);
 
+	// A new passphrase for the open keyring (task 2.5c): the entries are
+	// written again with it (a new file, then renamed).  False when not
+	// open, the passphrase is empty, or the file cannot be written (the old
+	// file and passphrase then stay).
+	bool ChangePassphrase(const std::string& passphrase);
+
 	// False when not open or not found
 	virtual bool Get(const std::string& key, std::string& value) const;
 

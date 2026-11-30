@@ -18,7 +18,9 @@
 // - Open: the passphrase of the existing keyring; buttons OK and Quit;
 // - Create: a new passphrase typed twice, checked against the policy
 //   (secretstore::CheckPassphrase) as it is typed; OK only when both agree
-//   and the policy is met; buttons OK and Cancel.
+//   and the policy is met; buttons OK and Cancel;
+// - Change: the same, for a new passphrase of the existing keyring (task
+//   2.5c).
 // The application's name comes from the identity.
 
 #ifndef __CKEYRINGPASSPHRASEDIALOG__MULBERRY__
@@ -39,19 +41,20 @@ public:
 	enum EMode
 	{
 		eOpen,
-		eCreate
+		eCreate,
+		eChange
 	};
 
 	CKeyringPassphraseDialog(JXDirector* supervisor, EMode mode);
 
-	// True with the passphrase: OK.  False: Quit (eOpen) or Cancel (eCreate).
+	// True with the passphrase: OK.  False: Quit (eOpen) or Cancel.
 	static bool PoseDialog(EMode mode, cdstring& passphrase);
 
 protected:
 	EMode							mMode;
 	CInputField<JXPasswordInput>*	mPassphrase1;
-	CInputField<JXPasswordInput>*	mPassphrase2;		// eCreate only
-	JXStaticText*					mHint;				// eCreate only
+	CInputField<JXPasswordInput>*	mPassphrase2;		// eCreate and eChange
+	JXStaticText*					mHint;				// eCreate and eChange
 	JXTextButton*					mOKBtn;
 	JXTextButton*					mCancelBtn;
 

@@ -55,6 +55,10 @@ public:
 	// decrypted (wrong passphrase, damaged file): the keyring is then locked
 	// for the session, and its file is left unchanged.
 	bool SetPassphrase(const cdstring& passphrase);
+
+	// A new passphrase for the open keyring (task 2.5c): false when it could
+	// not be written (the old passphrase stays)
+	bool ChangePassphrase(const cdstring& passphrase);
 	bool KeyringExists() const;
 	bool IsLocked() const;
 

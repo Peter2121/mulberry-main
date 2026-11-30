@@ -116,6 +116,7 @@ public:
 	virtual void OpenUp(bool first_time);		// Start
 	bool ChooseSecretStore();					// The secret store at start: false for Quit (task 2.5)
 	bool OpenKeyringFile();						// The keyring file's passphrase: false for Quit
+	void WeakPassphrase(class CPasswordManagerKeyring& manager, unsigned missing);	// Task 2.5c
 	bool MigrateStoredPasswords();				// Passwords in the preferences file: false for Quit (task 2.7)
 	virtual void CloseDown();					// Terminate
 	

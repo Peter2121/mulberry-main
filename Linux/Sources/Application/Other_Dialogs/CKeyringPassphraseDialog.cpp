@@ -51,7 +51,7 @@ CKeyringPassphraseDialog::CKeyringPassphraseDialog(JXDirector* supervisor, EMode
 void CKeyringPassphraseDialog::OnCreate()
 {
 	const cdstring name = CAppIdentity::Get().name.c_str();
-	const bool create = mMode == eCreate;
+	const bool create = mMode != eOpen;		// a new passphrase, typed twice
 	const int height = create ? 210 : 150;
 	const int buttons = height - 40;
 
@@ -64,7 +64,16 @@ void CKeyringPassphraseDialog::OnCreate()
 
 	// What is asked
 	cdstring text;
-	if (create)
+	if (mMode == eChange)
+	{
+		text = "Choose a new passphrase for the ";
+		text += name;
+		text += " keyring: at least ";
+		text += cdstring((unsigned long) secretstore::cPassphraseMinLength);
+		text += " characters, with a lowercase letter, an uppercase letter and a digit. "
+				"It cannot be recovered if it is forgotten.";
+	}
+	else if (create)
 	{
 		text = "Choose a passphrase for the new ";
 		text += name;
@@ -122,9 +131,9 @@ void CKeyringPassphraseDialog::OnCreate()
 	assert(mCancelBtn != NULL);
 	mCancelBtn->SetShortcuts("^[");
 
-	cdstring title = create ? "New " : "";
+	cdstring title = mMode == eCreate ? "New " : "";
 	title += name;
-	title += " Keyring";
+	title += mMode == eChange ? " Keyring: New Passphrase" : " Keyring";
 	window->SetTitle(title.c_str());
 	SetButtons(mOKBtn, mCancelBtn);
 	mOKBtn->Deactivate();
@@ -143,7 +152,7 @@ void CKeyringPassphraseDialog::Check()
 {
 	cdstring first = GetPassphrase(1);
 	bool ok = first.length() != 0;
-	if (mMode == eCreate)
+	if (mMode != eOpen)
 	{
 		cdstring second = GetPassphrase(2);
 		const unsigned missing = secretstore::CheckPassphrase(first.c_str());

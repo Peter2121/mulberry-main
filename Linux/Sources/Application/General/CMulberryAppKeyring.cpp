@@ -152,6 +152,30 @@ private:
 
 } // namespace
 
+// A keyring opened with a passphrase that misses the policy (task 2.5c):
+// Continue, or a new passphrase; asked again at each start while weak
+void CMulberryApp::WeakPassphrase(CPasswordManagerKeyring& manager, unsigned missing)
+{
+	const cdstring name = AppName();
+	cdstring rules = secretstore::PassphraseMessage(missing).c_str();
+	cdstring text = cdstring("The passphrase of the ") + name + " keyring does not meet the current policy: " +
+		rules + "\n\nThe keyring can be used as it is, but a stronger passphrase protects your passwords better.";
+	if (CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "Change Passphrase", "Continue", NULL, NULL,
+		text) != CErrorDialog::eBtn1)
+		return;
+
+	cdstring passphrase;
+	if (!CKeyringPassphraseDialog::PoseDialog(CKeyringPassphraseDialog::eChange, passphrase))
+		return;		// cancelled: the old passphrase stays
+	const bool changed = manager.ChangePassphrase(passphrase);
+	WipeText(passphrase);
+	if (changed)
+		std::fprintf(stderr, "%s: the %s keyring passphrase was changed\n", name.c_str(), name.c_str());
+	else
+		CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Stop, "OK", NULL, NULL, NULL,
+			"The keyring file could not be written: its passphrase is unchanged.", 1);
+}
+
 // The keyring file's passphrase, asked until it opens: false for Quit
 bool CMulberryApp::OpenKeyringFile()
 {
@@ -165,9 +189,14 @@ bool CMulberryApp::OpenKeyringFile()
 		if (!CKeyringPassphraseDialog::PoseDialog(CKeyringPassphraseDialog::eOpen, passphrase))
 			return false;
 		const bool opened = manager->SetPassphrase(passphrase);
+		const unsigned missing = secretstore::CheckPassphrase(passphrase.c_str());
 		WipeText(passphrase);
 		if (opened)
+		{
+			if (missing != 0)
+				WeakPassphrase(*manager, missing);
 			return true;
+		}
 		CErrorHandler::PutStopAlertRsrc("Alerts::General::KeyringUnreadable");
 	}
 }
