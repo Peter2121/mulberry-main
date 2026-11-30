@@ -121,6 +121,7 @@ extern cdstrvect openurls;
 cdstring openpreffile;
 cdstrvect openurls;
 static bool start_disconnected = false;
+static bool no_keyring = false;			// --no-keyring (OAUTH2-PLAN.md, task 2.8)
 
 const JCharacter* cSendMailHelpCmd = "mulberry -u \"$a\"";
 
@@ -303,6 +304,17 @@ void CMulberryApp::CommandLine(const JPtrArray<JString>& argList)
 			// Get argument
 			// NB This won't do anything if already started
 			start_disconnected = true;
+		}
+
+		// --no-keyring : no keyring is opened for the session; secrets are
+		// kept in memory until quitting.  Only at start: a running instance
+		// cannot change its store.
+		else if (arg == "--no-keyring")
+		{
+			if (!startedYet)
+				no_keyring = true;
+			else
+				CErrorHandler::PutNoteAlertRsrc("Alerts::General::NoKeyringIgnored");
 		}
 
 		// Bare mailto:/webcal: URL (no -u flag) — desktop handlers pass these directly
@@ -690,11 +702,19 @@ void CMulberryApp::OpenUp(bool first_time)
 	if (sodium_init() < 0)
 		CLOG_LOGTHROW(CGeneralException, -1L);
 
+	// --no-keyring (task 2.8): neither the keyring file nor the system
+	// keyring is opened; secrets are kept in memory for this session only.
 	// Test switch until task 2.5 chooses the store at start (OAUTH2-PLAN.md):
 	// MULBERRY_SECRET_STORE=system (the system keyring) or memory (secrets
 	// for this session only); otherwise the keyring file, as before
 	const char* store = ::getenv(CAppIdentity::EnvironmentVariable("SECRET_STORE").c_str());
-	if (store != NULL && ::strcmp(store, "system") == 0)
+	if (no_keyring)
+	{
+		CPasswordManagerMemory::MakePasswordManagerMemory();
+		std::fprintf(stderr, "%s: --no-keyring: no keyring is opened; secrets are kept in memory for this session only\n",
+			CAppIdentity::Get().name.c_str());
+	}
+	else if (store != NULL && ::strcmp(store, "system") == 0)
 	{
 #ifdef HAVE_SECRET_SERVICE
 		cdstring reason;
