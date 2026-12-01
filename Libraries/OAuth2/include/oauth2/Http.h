@@ -16,9 +16,9 @@
 #ifndef OAUTH2_HTTP_H
 #define OAUTH2_HTTP_H
 
-#include <atomic>
 #include <cstddef>
 #include <functional>
+#include <stop_token>
 #include <string>
 
 namespace oauth2
@@ -50,9 +50,10 @@ struct HttpSettings
 
 	LogFunction log;							// none: no log
 
-	// Set to true by another thread to stop the request (reported as
-	// cancelled)
-	const std::atomic<bool>* cancel = nullptr;
+	// A stop requested on it (from another thread) ends the request,
+	// reported as cancelled (ASYNC-HARMONIZATION-PLAN.md, rule R3); the
+	// default token never stops
+	std::stop_token stop;
 };
 
 } // namespace oauth2

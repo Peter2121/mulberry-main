@@ -94,7 +94,7 @@ DevicePoll PollDeviceToken(const TokenEndpoint& endpoint, const std::string& dev
 //   which);
 // - the code's lifetime, or max_wait seconds (0: no limit), passed:
 //   kind Timeout;
-// - settings.cancel was set: kind Cancelled.
+// - a stop was requested on settings.stop: kind Cancelled, at once.
 // slow_down adds 5 seconds to the interval.  A network failure, a time
 // limit or an HTTP 5xx answer is tried again with a doubled interval (at
 // most 60 seconds), up to 3 times in a row.  The log gets one line per poll.

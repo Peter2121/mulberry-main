@@ -264,7 +264,9 @@ read with these changes:
   the stop token.
 - **Core library:** the `const std::atomic<bool>* cancel` fields of
   `Libraries/OAuth2` (`Http.h`, `Listener.h`, device-code polling) become
-  `std::stop_token` in task H3, before stage 3 uses them.
+  `std::stop_token` in task H3, before stage 3 uses them (**done
+  2026-12-01:** `HttpSettings::stop`, `ListenerSettings::stop`). The rules for
+  stage 3's code are in `CODING-NOTES.md`.
 
 | # | Task | Check | Size |
 |---|---|---|---|

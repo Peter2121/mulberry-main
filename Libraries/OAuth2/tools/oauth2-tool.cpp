@@ -50,13 +50,16 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <fstream>
 #include <sstream>
+#include <stop_token>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef OAUTH2_TOOL_APP_ID
@@ -84,9 +87,13 @@ const int cExitNotFound = 1;
 const int cExitFailed = 1;
 const int cExitError = 2;
 
-// Set by Ctrl-C (SIGINT) or SIGTERM during login and refresh: the listener
-// and the token request stop and report the cancellation
+// Ctrl-C (SIGINT) or SIGTERM during login and refresh: the listener and the
+// token request stop and report the cancellation.  The signal handler only
+// sets sCancel (request_stop() is not safe in a signal handler); a watcher
+// thread turns it into a stop request on sStop, whose token the listener and
+// the HTTP requests get (ASYNC-HARMONIZATION-PLAN.md, rule R3).
 std::atomic<bool> sCancel(false);
+std::stop_source sStop;
 
 extern "C" void OnCancelSignal(int)
 {
@@ -641,7 +648,7 @@ oauth2::HttpSettings ToolHttpSettings(const Options& options)
 {
 	oauth2::HttpSettings settings;
 	settings.ca_file = options.ca_file;
-	settings.cancel = &sCancel;
+	settings.stop = sStop.get_token();
 	if (options.verbose)
 		settings.log = [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); };
 	return settings;
@@ -649,6 +656,19 @@ oauth2::HttpSettings ToolHttpSettings(const Options& options)
 
 void InstallCancelHandler()
 {
+	// The watcher: checks the flag every 50 ms until the program ends
+	static std::jthread sWatcher([](std::stop_token own) {
+		while (!own.stop_requested())
+		{
+			if (sCancel)
+			{
+				sStop.request_stop();
+				return;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		}
+	});
+
 	struct sigaction action;
 	std::memset(&action, 0, sizeof(action));
 	action.sa_handler = OnCancelSignal;
@@ -846,7 +866,7 @@ int CommandLogin(const Options& options)
 	oauth2::ListenerSettings wait;
 	wait.app_name = ToolIdentity().name;
 	wait.timeout = options.timeout;
-	wait.cancel = &sCancel;
+	wait.stop = sStop.get_token();
 	wait.log = http.log;
 	const oauth2::RedirectResult redirect = listener.Wait(state, wait);
 	switch (redirect.outcome)

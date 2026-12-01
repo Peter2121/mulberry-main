@@ -28,10 +28,12 @@
 #include "oauth2/Listener.h"
 #include "oauth2/Redact.h"
 
-#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
+#include <stop_token>
 #include <string>
 #include <thread>
 
@@ -127,23 +129,25 @@ int main(int argc, char* argv[])
 		return 2;
 	}
 
-	std::atomic<bool> cancel(false);
-	std::thread canceller;
+	// The cancellation from another thread: a stop requested after
+	// cancel_after seconds, unless the wait ended before (the canceller's own
+	// stop, at the end of main, wakes it at once)
+	std::stop_source cancel;
+	std::jthread canceller;
 	if (cancel_after >= 0)
 	{
-		settings.cancel = &cancel;
-		canceller = std::thread([&cancel, cancel_after] {
-			std::this_thread::sleep_for(std::chrono::seconds(cancel_after));
-			cancel = true;
+		settings.stop = cancel.get_token();
+		canceller = std::jthread([&cancel, cancel_after](std::stop_token own) {
+			std::mutex lock;
+			std::condition_variable_any wake;
+			std::unique_lock<std::mutex> guard(lock);
+			wake.wait_for(guard, own, std::chrono::seconds(cancel_after), [] { return false; });
+			if (!own.stop_requested())
+				cancel.request_stop();
 		});
 	}
 
 	const oauth2::RedirectResult result = listener.Wait(arguments[1], settings);
-	if (canceller.joinable())
-	{
-		cancel = true;
-		canceller.join();
-	}
 
 	std::printf("result: %s\n", oauth2::OutcomeName(result.outcome));
 	if (!result.code.empty())

@@ -562,7 +562,7 @@ RedirectResult LoopbackListener::Wait(const std::string& expected_state, const L
 
 	while (result.outcome == RedirectResult::Outcome::None)
 	{
-		if (settings.cancel && settings.cancel->load())
+		if (settings.stop.stop_requested())
 		{
 			result.outcome = RedirectResult::Outcome::Cancelled;
 			result.message = "sign-in cancelled";

@@ -43,7 +43,7 @@ of the repository.
 | `Permissions.h` | `CheckPermissions()` and `FixPermissions()` of the user and system files |
 | `Provider.h` | `oauth2::Provider`, `AccountSettings`, `WithAccountSettings()`, `CheckClientIdFormat()` |
 | `ProviderConfig.h` | loading, strict checks and merging of the provider files; lookup by id, server name and e-mail domain |
-| `Http.h` | `HttpSettings`: user agent, time and size limits, certificate authorities, log callback, cancellation |
+| `Http.h` | `HttpSettings`: user agent, time and size limits, certificate authorities, log callback, cancellation (a `std::stop_token`) |
 | `Listener.h` | `LoopbackListener` (the browser's redirect), `InterpretRedirect()`, `IsLoopbackRedirect()` |
 | `TokenClient.h` | `ExchangeCode()`, `RefreshToken()`, `RequestToken()`, `ProbeClient()`; `TokenResponse`, `TokenError`; `Tokens` and `UpdateTokens()` (refresh-token rotation) |
 | `Authorization.h` | `BuildAuthorizationUrl()`; `MissingScopes()` and `RefreshScopes()` (what the user did not grant) |
@@ -176,7 +176,7 @@ then goes into the authorization request and the code exchange.
   waiting: the favicon, another path or method, a wrong or missing state, a
   foreign `Host` (DNS rebinding), a request over 8 KiB.
 - **Limits:** 5 minutes in all (`ListenerSettings::timeout`), cancellation
-  from another thread, 10 s for a connection to send its request, 16
+  from another thread (a stop requested on `ListenerSettings::stop`), 10 s for a connection to send its request, 16
   connections at once (an idle one does not block the others).
 - **Pages:** `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, a
   `Content-Security-Policy` that allows no loading, nothing but escaped text.
@@ -236,7 +236,8 @@ can sign in on another device (`oauth2-tool device`; Mulberry later, task
    seconds (default 5; `slow_down` adds 5), until the user signs in,
    refuses (`access_denied`, Microsoft's `authorization_declined`), the
    provider says `expired_token`, the code's lifetime or the caller's limit
-   passes, or the cancel flag is set. A network failure or an HTTP 5xx is
+   passes, or a stop is requested on `HttpSettings::stop` (it wakes the wait
+   between polls at once). A network failure or an HTTP 5xx is
    tried again with a doubled interval (at most 60 s), 3 times in a row.
    The lifetime is measured on a monotonic clock.
 

@@ -15,11 +15,11 @@
 #include "HttpClient.h"
 #include "TokenInternal.h"
 
-#include <errno.h>
-#include <time.h>
-
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <stop_token>
 
 namespace oauth2
 {
@@ -42,8 +42,6 @@ const long cMaxBackoff = 60;
 // Longest URL and user code accepted from the server
 const size_t cMaxUrl = 2048;
 const size_t cMaxUserCode = 64;
-// Steps of the wait between polls, to notice a cancellation
-const long cSleepStepMs = 100;
 
 typedef std::chrono::steady_clock Clock;
 
@@ -68,28 +66,15 @@ bool IsUserCode(const std::string& code)
 			[](char c) { return (unsigned char) c > 0x20 && (unsigned char) c < 0x7f; });
 }
 
-// Waits until the time point, or less if cancel is set; false when
-// cancelled
-bool SleepUntil(Clock::time_point until, const std::atomic<bool>* cancel)
+// Waits until the time point, or less when a stop is requested (woken at
+// once); false when stopped
+bool SleepUntil(Clock::time_point until, std::stop_token stop)
 {
-	for (;;)
-	{
-		if (cancel && *cancel)
-			return false;
-		const Clock::time_point now = Clock::now();
-		if (now >= until)
-			return true;
-		const long left = (long) std::chrono::duration_cast<std::chrono::milliseconds>(until - now).count();
-		const long step = std::min(left, cSleepStepMs);
-		struct timespec delay;
-		delay.tv_sec = step / 1000;
-		delay.tv_nsec = (step % 1000) * 1000000L;
-		while (nanosleep(&delay, &delay) == -1 && errno == EINTR)
-		{
-			if (cancel && *cancel)
-				return false;
-		}
-	}
+	std::mutex lock;
+	std::condition_variable_any wake;
+	std::unique_lock<std::mutex> guard(lock);
+	wake.wait_until(guard, stop, until, [] { return false; });
+	return !stop.stop_requested();
 }
 
 // A failure worth another try: no answer, or a server error
@@ -298,7 +283,7 @@ bool WaitForDeviceToken(const TokenEndpoint& endpoint, const DeviceAuthorization
 	int failures = 0;
 	for (;;)
 	{
-		if (!SleepUntil(std::min(Clock::now() + std::chrono::seconds(wait), deadline), settings.cancel))
+		if (!SleepUntil(std::min(Clock::now() + std::chrono::seconds(wait), deadline), settings.stop))
 		{
 			SetError(error, TokenError::Kind::Cancelled, "cancelled");
 			return false;

@@ -68,8 +68,7 @@ size_t Write(char* buffer, size_t size, size_t count, void* user)
 int Progress(void* user, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
 {
 	auto* transfer = static_cast<Transfer*>(user);
-	const std::atomic<bool>* cancel = transfer->settings->cancel;
-	return (cancel && cancel->load()) ? 1 : 0;
+	return transfer->settings->stop.stop_requested() ? 1 : 0;
 }
 
 int Debug(CURL*, curl_infotype type, char* text, size_t size, void* user)
@@ -262,7 +261,7 @@ bool PostOnce(const std::string& url, const std::string& body, const std::string
 	curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, &Write);
 	curl_easy_setopt(easy, CURLOPT_WRITEDATA, &transfer);
 	curl_easy_setopt(easy, CURLOPT_ERRORBUFFER, error_buffer);
-	if (settings.cancel)
+	if (settings.stop.stop_possible())
 	{
 		curl_easy_setopt(easy, CURLOPT_XFERINFOFUNCTION, &Progress);
 		curl_easy_setopt(easy, CURLOPT_XFERINFODATA, &transfer);

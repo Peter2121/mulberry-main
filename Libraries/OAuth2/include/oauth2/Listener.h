@@ -26,7 +26,7 @@
 #include "oauth2/Encoding.h"
 #include "oauth2/Http.h"
 
-#include <atomic>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -41,7 +41,7 @@ struct ListenerSettings
 {
 	std::string app_name;					// shown on the browser page
 	long timeout = 300;						// seconds, whole wait
-	const std::atomic<bool>* cancel = nullptr;	// set by another thread
+	std::stop_token stop;					// a stop requested on it ends the wait (cancelled)
 	LogFunction log;						// code and state redacted
 };
 
