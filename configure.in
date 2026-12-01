@@ -101,6 +101,25 @@ case $CXX in
     HAS_MM="yes"
     ;;
 esac
+
+# The C++ standard of Mulberry's own code: C++20 (ASYNC-HARMONIZATION-PLAN.md,
+# task H0; needed by std::execution through stdexec, task H1).  It also
+# reaches CICalendar, vCard and XMLLib (built with these flags); JX and ACE
+# get it through JX_CXX (Libraries/Makefile.in); OAuth2 and HTMLView set it
+# in their own makefiles.  The third-party libraries choose their own.
+CXX_STD="-std=gnu++20"
+AC_MSG_CHECKING([whether $CXX compiles C++20 ($CXX_STD)])
+AC_LANG_PUSH([C++])
+CXXFLAGS="$CXXFLAGS $CXX_STD"
+AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[#include <concepts>
+#if __cplusplus < 202002L
+#error not C++20
+#endif]], [[]])],
+  [AC_MSG_RESULT([yes])],
+  [AC_MSG_RESULT([no])
+   AC_MSG_ERROR([a C++20 compiler is required (GCC 12 or later): $CXX $CXX_STD failed])])
+AC_LANG_POP([C++])
+AC_SUBST(CXX_STD)
 CPPFLAGS=""
 AC_ARG_WITH(extra-cppflags,
     [  --with-extra-cppflags   Specify additional flags to pass to the C preprocessor.],

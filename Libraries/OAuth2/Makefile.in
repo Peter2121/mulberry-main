@@ -41,7 +41,7 @@ TOOL_LIBS = @OAUTH2_TOOL_LIBS@
 # values are read with explicit get<T>() only
 CPPFLAGS = -Iinclude -Isrc -Ithirdparty -DJSON_USE_IMPLICIT_CONVERSIONS=0 \
 	$(CURL_CFLAGS) $(SODIUM_CFLAGS)
-CXXFLAGS = -std=gnu++17 -O2 -g -fPIC -Wall -Wextra -Wno-unused-parameter
+CXXFLAGS = -std=gnu++20 -O2 -g -fPIC -Wall -Wextra -Wno-unused-parameter
 TOOL_CPPFLAGS = -DOAUTH2_TOOL_APP_ID='"$(APP_ID)"' \
 	-DOAUTH2_TOOL_APP_NAME='"$(APP_NAME)"' \
 	-DOAUTH2_TOOL_APP_VERSION='"$(APP_VERSION)"' \

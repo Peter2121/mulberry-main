@@ -297,6 +297,11 @@ in Mulberry.
 | 5.2 | **CardDAV for Google** (discovery at `https://www.googleapis.com/.well-known/carddav`) | **live:** G address book: read, create, change, delete a test contact | S–M |
 | 5.3 | **Scopes:**<br>• the Google provider asks for mail, calendar and contacts in one consent, so that one refresh token serves every account of the user;<br>• the granted `scope` list is checked: if the user unticked calendar or contacts, the DAV account reports "access to Google Calendar was not granted" and offers a new sign-in;<br>• Microsoft accounts ask only for mail scopes (Graph is a later plan) | **live:** G sign-in with calendar unticked: mail works, calendar shows the message; sign in again with everything ticked: both work | S–M |
 
+**After stage 5** (noted 2026-12-01): two HTML viewer tasks wait for the end of
+this stage, LITEHTML-VIEWER-PLAN.md section 11.14: the incorrectly rendered
+newsletter `42-free-tv-newsletter.html`, and the update of litehtml (upstream
+commits that conflict with our patches).
+
 ### Stage 6: fallbacks and error messages
 
 | # | Task | Check | Size |

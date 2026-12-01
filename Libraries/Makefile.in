@@ -38,6 +38,11 @@ OPENSSL_DIR =
 # viewer's libraries (they are already built and up to date)
 SKIPHTMLDEPS =
 
+# JX and ACE: the compiler with Mulberry's C++ standard (task H0), passed on
+# the command line so that JX's own configuration (jx_config, in the JX
+# submodule) needs no change; ACE takes its compiler from JX_CXX too
+JX_CXX_STD = $(or $(JX_CXX),$(firstword @CXX@)) @CXX_STD@
+
 # Only the compiler: configure may add a language standard option (e.g.
 # "gcc14 -std=gnu23"), the libraries choose their own
 HTMLDEPS_CC = $(firstword @CC@)
@@ -65,7 +70,12 @@ CAIRO_OPTIONS = -Dglib=disabled -Dxlib=enabled -Dxcb=disabled \
 	-Dsymbol-lookup=disabled -Dtee=disabled -Dgtk2-utils=disabled \
 	-Ddwrite=disabled -Dquartz=disabled
 
-HARFBUZZ_OPTIONS = -Dfreetype=enabled -Dglib=disabled -Dgobject=disabled \
+# HarfBuzz as C++20, like Mulberry's code (ASYNC-HARMONIZATION-PLAN.md, task
+# H0): its meson.build defaults to C++11; the setup option overrides it, and
+# an existing build is reconfigured when the standard recorded in its
+# .cpp_std file differs
+HARFBUZZ_CPP_STD = c++20
+HARFBUZZ_OPTIONS = -Dcpp_std=$(HARFBUZZ_CPP_STD) -Dfreetype=enabled -Dglib=disabled -Dgobject=disabled \
 	-Dcairo=disabled -Dchafa=disabled -Dpng=disabled -Dzlib=disabled \
 	-Dicu=disabled -Dgraphite=disabled -Dgraphite2=disabled \
 	-Dfontations=disabled -Dgdi=disabled -Ddirectwrite=disabled \
@@ -78,7 +88,8 @@ HARFBUZZ_OPTIONS = -Dfreetype=enabled -Dglib=disabled -Dgobject=disabled \
 LITEHTML_OPTIONS = -G Ninja -DCMAKE_MAKE_PROGRAM=$(NINJA) \
 	-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$(HTMLDEPS_DIST) \
 	-DCMAKE_C_COMPILER=$(HTMLDEPS_CC) -DCMAKE_CXX_COMPILER=$(HTMLDEPS_CXX) \
-	-DCMAKE_POSITION_INDEPENDENT_CODE=ON -DLITEHTML_BUILD_TESTING=OFF
+	-DCMAKE_POSITION_INDEPENDENT_CODE=ON -DLITEHTML_BUILD_TESTING=OFF \
+	-DCMAKE_PROJECT_litehtml_INCLUDE=$(CURDIR)/litehtml-cxx20.cmake
 
 
 all: jx htmlview
@@ -94,7 +105,7 @@ jx: jxinit
 		echo "Skipping build of JX as requested."; \
 		exit 0; \
 	else \
-		$(MAKE) J_BUILD_BOTH_LIB=1 -C JX $(JX_TARGET); \
+		$(MAKE) J_BUILD_BOTH_LIB=1 JX_CXX="$(JX_CXX_STD)" -C JX $(JX_TARGET); \
 	fi
 
 #
@@ -140,10 +151,18 @@ htmldeps-harfbuzz:
 	@printf '#!/bin/sh\necho "Ragel State Machine Compiler version 0.0 (stub: not used by Mulberry builds)"\n' > $(HARFBUZZ_NATIVE)/ragel
 	@chmod +x $(HARFBUZZ_NATIVE)/ragel
 	@printf "[binaries]\nragel = '%s'\n" $(HARFBUZZ_NATIVE)/ragel > $(HARFBUZZ_NATIVE)/native.ini
+	@if [ -f $(HTMLDEPS_BUILD)/harfbuzz/build.ninja ] && \
+		[ "`cat $(HTMLDEPS_BUILD)/harfbuzz/.cpp_std 2>/dev/null`" != "$(HARFBUZZ_CPP_STD)" ]; then \
+		echo "Reconfiguring harfbuzz for $(HARFBUZZ_CPP_STD)"; \
+		$(MESON) configure $(HTMLDEPS_BUILD)/harfbuzz -Dcpp_std=$(HARFBUZZ_CPP_STD) || exit 1; \
+	fi
 	$(call meson_build,harfbuzz,--native-file=$(HARFBUZZ_NATIVE)/native.ini $(HARFBUZZ_OPTIONS))
+	@echo $(HARFBUZZ_CPP_STD) > $(HTMLDEPS_BUILD)/harfbuzz/.cpp_std
 
+# Configured again when litehtml-cxx20.cmake changed (the C++ standard)
 htmldeps-litehtml:
-	@if [ ! -f $(HTMLDEPS_BUILD)/litehtml/build.ninja ]; then \
+	@if [ ! -f $(HTMLDEPS_BUILD)/litehtml/build.ninja ] || \
+		[ litehtml-cxx20.cmake -nt $(HTMLDEPS_BUILD)/litehtml/build.ninja ]; then \
 		rm -rf $(HTMLDEPS_BUILD)/litehtml; \
 		echo "Configuring litehtml (CMake)"; \
 		$(CMAKE) -S litehtml -B $(HTMLDEPS_BUILD)/litehtml \

@@ -1084,6 +1084,23 @@ switch, and it is the default for messages with HTML (stage 3 notes).*
 | 9.3 | Optional fuzzing of the core (the `html2png` path) with mail corpora | no crashes after a set run time | M |
 | 9.4 | Move the submodules to own forks when the first patch is needed, as for the other libraries | `git submodule sync` and a fresh-clone build | S |
 
+### 11.14 Pending work, after OAuth2 stage 5 (noted 2026-12-01)
+
+Both tasks wait until stage 5 of OAUTH2-PLAN.md is finished.
+
+1. **A newsletter rendered incorrectly:**
+   `Libraries/HTMLView/tests/42-free-tv-newsletter.html` (a real Free TV
+   welcome mail built with Stripo, anonymised). The fourth card ("Profitez
+   de 500 films et 1000 épisodes de séries") is cut short: its frame ends
+   early and the text block hangs below it, while the three cards above are
+   laid out correctly. Not caused by the change to C++20 (task H0 of
+   ASYNC-HARMONIZATION-PLAN.md): a renderer built with the old standards
+   (litehtml C++17, HarfBuzz C++11, HTMLView C++17) gives a byte-identical
+   image. To find: litehtml's layout, or HTMLView.
+2. **Update litehtml:** upstream litehtml has commits that conflict with our
+   patches. Review them, decide what to keep, and move the submodule to a
+   newer commit (with task 9.4: our own fork when patches are kept).
+
 ### 11.13 Preferences for the new GUI toolkit (TODO)
 
 *Noted 2026-11-24, when the viewer was considered working.* There is no
