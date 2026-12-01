@@ -45,6 +45,7 @@ Linux/keyring-tool
 Linux/secret-service-test
 Linux/secret-service-tool
 Linux/secret-store-choice-test
+Linux/mx-execution-test
 build-stamp
 configure-stamp
 debian/files

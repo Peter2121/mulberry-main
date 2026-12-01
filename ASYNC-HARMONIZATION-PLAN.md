@@ -84,14 +84,18 @@ refactored.
 
 **stdexec** is chosen: it needs only C++20, is header-only, and is the
 reference used by the standard's authors. Neither is packaged for FreeBSD or
-Debian, so a pinned commit is bundled under `Libraries/vendor/stdexec`, like
-the other vendored code.
+Debian. **Bundled (task H1, 2026-12-01):** release v0.11.0 with five later
+upstream fixes (`spawn_future`, the thread pool's work stealing, `task`,
+`sync_wait`, `unstoppable_token`), as a temporary **copy** of its headers in
+`Libraries/vendor/stdexec` until stdexec 0.12 is released; its README lists
+the fixes, the tests run and two known FreeBSD problems.
 
 All Mulberry code includes one header, `Sources_Common/Async/MxExecution.h`,
 and uses the `mx::` namespace:
 
 ```cpp
 // MxExecution.h: the only place that names the implementation
+#define STDEXEC_PARALLEL_SCHEDULER_HEADER_ONLY 1	// parallel_scheduler's backend
 #include <stdexec/execution.hpp>
 
 namespace mx
@@ -100,6 +104,7 @@ namespace mx
 	namespace this_thread
 	{
 		using ::stdexec::sync_wait;				// std::this_thread::sync_wait in C++26
+		using ::stdexec::sync_wait_with_variant;
 	}
 }
 ```
@@ -110,21 +115,30 @@ here, with the C++26 name.
 
 ### 3.3 Facilities used, and where they are
 
-To be checked against the bundled commit (task H1); "C++26 name" is what
-Mulberry code writes after `mx::`.
+Checked against the bundled copy (task H1, 2026-12-01): every name below is in
+`stdexec::`, and `Sources_Common/Async/Tests/MxExecutionTest.cpp` exercises
+them. "C++26 name" is what Mulberry code writes after `mx::`.
 
 | C++26 name | Use in Mulberry | Note |
 |---|---|---|
 | `schedule`, `just`, `then`, `let_value`, `upon_error`, `upon_stopped` | composing work | core P2300 |
 | `starts_on`, `continues_on` | moving work between threads | |
 | `when_all` | waiting for several operations (e.g. several accounts' token refresh) | |
-| `split` | one operation, several waiters (task 3.3's shared refresh) | |
 | `this_thread::sync_wait` | a non-main thread waiting for a result | never on the main thread (R5) |
 | `run_loop` | the loop of an I/O thread (section 4.3) | |
-| `counting_scope`, `spawn`, `spawn_future` | owning started work (R4) | check whether stdexec has it in `stdexec::` or only as `exec::async_scope`; in the latter case `MxExecution.h` maps it under the C++26 name |
-| `parallel_scheduler`, `get_parallel_scheduler` | short CPU work (parsing, decoding, HTML layout) | needs stdexec's header-only macro or its library |
-| `inplace_stop_source`, `inplace_stop_token`, `get_stop_token` | cancellation | `<stop_token>` part of C++26 |
-| `task` | coroutines, once available in `stdexec::` | until then, sender chains |
+| `counting_scope`, `spawn`, `spawn_future` | owning started work (R4) | in `stdexec::`. `spawn` only takes work that cannot fail: errors are handled before spawning. A closed scope refuses new work (`spawn_future` completes as stopped) |
+| `parallel_scheduler`, `get_parallel_scheduler` | short CPU work (parsing, decoding, HTML layout) | header-only backend enabled in `MxExecution.h`; the data race of its work stealing is fixed in the bundled copy |
+| `inplace_stop_source`, `inplace_stop_token`, `get_stop_token`, `read_env` | cancellation; a sender reads its receiver's stop token with `read_env(get_stop_token)` | `<stop_token>` part of C++26 |
+| `task` | coroutines | in `stdexec::`, tested |
+
+Found while checking (H1):
+
+- **`split` is not in C++26:** removed from the draft by P3682 before C++26
+  shipped (stdexec keeps it as the extension `exec::split`, not used). Pattern
+  6.4 no longer uses it.
+- **`affine_on` was renamed `affine`.**
+- **`sync_wait` needs a sender that can produce a value** (one that can only
+  stop or fail is refused at compile time).
 
 Mulberry's own additions (R2), all GUI-free and in `mulberry::async`:
 
@@ -366,10 +380,15 @@ show, the remaining time) posted to the main scheduler.
 
 ### 6.4 One refresh, several waiters (task 3.3)
 
-The token manager keeps, per account, the `split()` sender of the refresh in
-progress. Each connection thread waiting for a token does
-`sync_wait(shared_refresh)`; only one HTTP request is made, and all waiters get
-the same result or error. When it completes, the entry is removed.
+C++26 has no sender that several waiters can share (`split` was removed,
+section 3.3). The token manager keeps, per (provider, user), the refresh in
+progress as a `std::shared_future` (C++11) of its result: the refresh itself is
+one sender spawned in the manager's scope on an I/O context, which fills a
+`std::promise`; each connection thread waiting for a token waits on the shared
+future (a protocol thread, never the main thread: R5). Only one HTTP request is
+made, and all waiters get the same result or error. When it completes, the
+entry is removed. If this shape recurs, H2 or H3 wraps it in a small
+`mulberry::async` helper.
 
 ### 6.5 Cancellation
 
@@ -409,7 +428,7 @@ committed before these rules, and is converted in H4.
 | Task | Content | Done when |
 |---|---|---|
 | **H0** | Build Mulberry, JX, ACE and the libraries with `-std=gnu++20` (today GCC 14's default, `gnu++17`); fix what breaks. **Done 2026-12-01:** no source change was needed (syntax check of every source in both standards: Mulberry 882, CICalendar/vCard/XMLLib/OAuth2/HTMLView 112, JX 391, ACE 294; no error, identical warnings). `configure.in` checks the compiler and adds `-std=gnu++20` (Mulberry, CICalendar, vCard, XMLLib, tests); `Libraries/Makefile.in` passes it to JX and ACE through `JX_CXX` (no change in the JX submodule); OAuth2 and HTMLView set it in their makefiles; litehtml is built as C++20 too (64 sources checked in both standards first, no error, no warning): its CMakeLists.txt forces `CXX_STANDARD 17` on its target, so `Libraries/litehtml-cxx20.cmake`, given to CMake as `CMAKE_PROJECT_litehtml_INCLUDE`, changes the property afterwards with a deferred call (CMake 3.19 or later; the litehtml submodule is unchanged), and litehtml is configured again when that file changes; the litehtml container sources compiled by HTMLView are C++20 as well; HarfBuzz is built as C++20 too (57 sources checked first in C++11 and C++20, no error, no warning; `-Dcpp_std=c++20` overrides its default C++11, and `Libraries/Makefile.in` reconfigures an existing build whose recorded standard differs); pixman and Cairo are C only. Clean full build and `gmake check` passed | the full build and `gmake check` pass in C++20 |
-| **H1** | Bundle stdexec (a pinned commit, licence file) in `Libraries/vendor/stdexec`; `MxExecution.h`; check the table of 3.3 against the commit; a test program with `run_loop`, `when_all`, `split`, `sync_wait`, the scope, stop tokens | the test passes with `g++14` on FreeBSD, and in a Debian 13 build |
+| **H1** | Bundle stdexec (a pinned commit, licence file) in `Libraries/vendor/stdexec`; `MxExecution.h`; check the table of 3.3 against the commit; a test program with `run_loop`, `when_all`, `sync_wait`, the scope, stop tokens (`split` dropped: not in C++26). **Done on FreeBSD 2026-12-01:** v0.11.0 plus five upstream fixes, copied (temporary, until 0.12); `Sources_Common/Async/MxExecution.h`; `mx-execution-test` (22 checks: threads, errors and stopped, scope with spawn, spawn_future, close and request_stop, stop tokens, parallel_scheduler, task) in `gmake check`; stdexec's own tests built from the copy: 672 of 673 and 473 of 473 (README); the Debian 13 build is still to be tried | the test passes with `g++14` on FreeBSD, and in a Debian 13 build |
 | **H2** | `mulberry::async`: `MainLoop` (on `CTaskQueue` at first) and the JX adapter, `IoContext`, `Blocking`, `WaitPumping`, `AppScope`; tests without a GUI | tests pass; one task class (6.1) migrated as a pilot |
 | **H3** | Write the rules (section 2) into the coding notes; `std::stop_token` instead of `std::atomic<bool>*` in the OAuth2 library (`Http.h`, `Listener.h`, device-code polling), which stage 3 calls; then OAuth2 stage 3 (3.3, 3.4) and 6.1 written this way | the OAuth2 library tests pass with stop tokens; first new feature uses the model |
 | **H4** | Cancellation in `CSecretServiceStore`: `std::stop_token` instead of `std::atomic<bool>*`; 2.4b's `CThreadedSecretServiceStore` replaced by `Blocking` + `WaitPumping` | secret-service tests pass |
