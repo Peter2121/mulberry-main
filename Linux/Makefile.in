@@ -641,6 +641,9 @@ OBJS = \
 	../Sources_Common/Mail/Extensions/CCalendarACL$O \
 	../Sources_Common/Mail/Extensions/CQuotas$O \
 	../Sources_Common/Tasks/CTaskQueue$O \
+	../Sources_Common/Async/MainLoop$O \
+	../Sources_Common/Async/IoContext$O \
+	../Sources_Common/Async/AppScope$O \
 	../Sources_Common/Tasks/CTaskClasses$O \
 	../Sources_Common/Tasks/CNewMailTask$O \
 	../Sources_Common/Mail/Network/CTCPSocket$O \
@@ -983,7 +986,7 @@ uninstall:
 
 clean:
 	-rm -rf $(OBJS) $(PROGRAM) $(KEYRING_TEST) $(KEYRING_TOOL) $(SECRET_SERVICE_TEST) $(SECRET_SERVICE_TOOL) \
-		$(STORE_CHOICE_TEST) $(MX_TEST) *~
+		$(STORE_CHOICE_TEST) $(MX_TEST) $(ASYNC_TEST) *~
 
 #
 # Tests of the keyring file (CKeyringFile, OAUTH2-PLAN.md task 2.3): built
@@ -1077,7 +1080,23 @@ $(MX_TEST): $(MX_TEST_SOURCES) ../Sources_Common/Async/MxExecution.h
 check-mx-execution: $(MX_TEST)
 	./$(MX_TEST)
 
-check: check-keyring check-store-choice check-secret-service check-mx-execution
+# mulberry::async (task H2): the main loop, I/O threads, Blocking,
+# WaitPumping, the application's scope
+ASYNC_TEST = async-test$E
+ASYNC_SOURCES = ../Sources_Common/Async/MainLoop.cpp ../Sources_Common/Async/IoContext.cpp \
+	../Sources_Common/Async/AppScope.cpp
+ASYNC_HEADERS = ../Sources_Common/Async/MxExecution.h ../Sources_Common/Async/MainLoop.h \
+	../Sources_Common/Async/MainThread.h ../Sources_Common/Async/AppScope.h ../Sources_Common/Async/IoContext.h \
+	../Sources_Common/Async/Blocking.h ../Sources_Common/Async/WaitPumping.h
+
+$(ASYNC_TEST): ../Sources_Common/Async/Tests/AsyncTest.cpp $(ASYNC_SOURCES) $(ASYNC_HEADERS)
+	$(CXX) @CXXFLAGS@ -Wall -Wextra $(MX_CPPFLAGS) -o $@ ../Sources_Common/Async/Tests/AsyncTest.cpp \
+		$(ASYNC_SOURCES) -lpthread @OAUTH2_TOOL_LIBS@
+
+check-async: $(ASYNC_TEST)
+	./$(ASYNC_TEST)
+
+check: check-keyring check-store-choice check-secret-service check-mx-execution check-async
 
 distclean:
 	-$(MAKE) clean

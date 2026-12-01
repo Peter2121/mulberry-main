@@ -24,6 +24,8 @@
 
 #include "CMailControl.h"
 
+#include "MainThread.h"
+
 #include "CActionManager.h"
 #include "CAdbkProtocol.h"
 #include "CAddressBookManager.h"
@@ -488,8 +490,16 @@ void CMailControl::MboxRefresh(CMbox* mbox)
 		{
 			if ((*iter)->IsOpen() && ((*iter)->GetMbox() == mbox))
 			{
-				CMailboxRefreshTask* task = new CMailboxRefreshTask(*iter);
-				task->Go();
+				// On the main thread: at once there, else at its next poll
+				// (mulberry::async, the pilot of task H2)
+				CMailboxView* view = *iter;
+				mulberry::async::RunOnMain([view]
+				{
+					if (CMailboxView::ViewExists(view))
+					{
+						FRAMEWORK_REFRESH_WINDOW(view)
+					}
+				});
 			}
 		}
 	}

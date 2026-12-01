@@ -198,18 +198,6 @@ protected:
 	virtual void Work();
 };
 
-// Refresh mailbox view
-class CMailboxRefreshTask : public CTaskAsync
-{
-public:
-	CMailboxRefreshTask(CMailboxView* view) : mView(view) {}
-
-protected:
-	CMailboxView* mView;
-
-	virtual void Work();
-};
-
 // Refresh message in mailbox view
 class CMailboxViewMessageChangedTask : public CTaskAsync
 {

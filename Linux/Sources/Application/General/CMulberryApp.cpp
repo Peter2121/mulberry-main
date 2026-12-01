@@ -52,6 +52,7 @@
 #include "CMulberryMDIServer.h"
 #include "COptionsProtocol.h"
 #include "CAppIdentity.h"
+#include "MainThread.h"
 #include "CPasswordManagerMemory.h"
 #include "CPeriodicCheck.h"
 
@@ -133,6 +134,28 @@ CMulberryApp::CMulberryApp(int *argc, char* argv[])
 {
 	// Init this first
 	sApp = this;
+
+	// Work for the main thread (mulberry::async, ASYNC-HARMONIZATION-PLAN.md
+	// task H2): this thread is the main one; exceptions of posted work go to
+	// the log
+	mulberry::async::AttachMainThread();
+	mulberry::async::SetExceptionHandler([](std::exception_ptr error)
+	{
+		try
+		{
+			std::rethrow_exception(error);
+		}
+		catch (const std::exception& e)
+		{
+			std::fprintf(stderr, "Mulberry: work for the main thread failed: %s\n", e.what());
+			CLOG_LOGERROR(e.what());
+		}
+		catch (...)
+		{
+			std::fprintf(stderr, "Mulberry: work for the main thread failed\n");
+			CLOG_LOGERROR("work for the main thread failed");
+		}
+	});
 
 	mNotificationOn = false;
 	mDemoTimeout = 0;
@@ -610,6 +633,10 @@ JBoolean CMulberryApp::Close()
 		return kFalse;
 
 	CloseDown();
+
+	// Work for the main thread or the application's scope: stopped and
+	// waited for (task H2)
+	mulberry::async::Shutdown();
 
 	return JXApplication::Close();
 }

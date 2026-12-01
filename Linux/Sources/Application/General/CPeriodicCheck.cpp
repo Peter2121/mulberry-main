@@ -19,6 +19,8 @@
 
 #include "CPeriodicCheck.h"
 
+#include "MainThread.h"
+
 #include "CAdminLock.h"
 #include "CCalendarNotifier.h"
 #include "CErrorHandler.h"
@@ -66,8 +68,10 @@ void CPeriodicCheck::Perform(const Time delta, Time* maxSleepTime)
 		// Check for app idled out (due to OS sleep)
 		CheckAppIdleTooLong();
 
-		// Do stuff in task queue
+		// Do stuff in task queue, and work posted for the main thread
+		// (mulberry::async, task H2)
 		while(CTaskQueue::sTaskQueue.DoNextWork()) {}
+		mulberry::async::PollMain();
 
 		// Check servers
 		CMailControl::SpendTime(false, mCallDepth == 1);

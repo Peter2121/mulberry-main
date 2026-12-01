@@ -46,6 +46,7 @@ Linux/secret-service-test
 Linux/secret-service-tool
 Linux/secret-store-choice-test
 Linux/mx-execution-test
+Linux/async-test
 build-stamp
 configure-stamp
 debian/files

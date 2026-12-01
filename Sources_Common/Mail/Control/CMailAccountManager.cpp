@@ -19,6 +19,8 @@
 
 #include "CMailAccountManager.h"
 
+#include "MainThread.h"
+
 #include "CActionManager.h"
 #include "CAdminLock.h"
 #include "CConnectionManager.h"
@@ -296,6 +298,7 @@ void CMailAccountManager::SyncAccounts(const CMailAccountList& accts)
 					// Force accumalted tasks to run as StopProtocol qill queue up mailbox view closes
 					// that we must have complete before we go further
 					while(CTaskQueue::sTaskQueue.DoNextWork()) {}
+					mulberry::async::PollMain();
 
 					// Force refresh of all mailbox lists
 					(*iter1)->ClearList();
@@ -333,6 +336,7 @@ void CMailAccountManager::SyncAccounts(const CMailAccountList& accts)
 			// Force accumalted tasks to run as StopProtocol qill queue up mailbox view closes
 			// that we must have complete before we go further
 			while(CTaskQueue::sTaskQueue.DoNextWork()) {}
+			mulberry::async::PollMain();
 
 			RemoveProtocol(*iter1, true);
 

@@ -225,17 +225,6 @@ void CMailboxResetTableTask::Work()
 	}
 }
 
-#pragma mark ____________________________CMailboxRefreshTask
-
-void CMailboxRefreshTask::Work()
-{
-	// Check that view still exists and update it
-	if (CMailboxView::ViewExists(mView))
-	{
-		FRAMEWORK_REFRESH_WINDOW(mView)
-	}
-}
-
 #pragma mark ____________________________CMailboxViewMessageChangedTask
 
 void CMailboxViewMessageChangedTask::Work()
