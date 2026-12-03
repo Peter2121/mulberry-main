@@ -679,8 +679,10 @@ void CSMTPSender::SMTPBegin()
 				throw CSMTPException(FAIL_RESPONSE);
 			}
 
-			// Must check that requested AUTH method is available
-			if (mAUTH && (GetAccount()->GetAuthenticatorType() != CAuthenticator::eNone))
+			// Must check that requested AUTH method is available. Not OAuth2:
+			// SMTPAuthenticate refuses it (OAUTH2-PLAN.md, stage 4)
+			if (mAUTH && (GetAccount()->GetAuthenticatorType() != CAuthenticator::eNone) &&
+				(GetAccount()->GetAuthenticatorType() != CAuthenticator::eOAuth2))
 			{
 				cdstring desc = GetAccount()->GetAuthenticator().GetSASLID();
 				::strupper(desc.c_str_mod());
@@ -1389,6 +1391,7 @@ void CSMTPSender::SMTPLookup()
 			case CAuthenticator::eNone:			// Actually ANONYMOUS!
 			case CAuthenticator::ePlainText:
 			case CAuthenticator::eSSL:			// Actually EXTERNAL
+			case CAuthenticator::eOAuth2:
 			default:;
 				break;
 
@@ -2071,6 +2074,17 @@ void CSMTPSender::SMTPAuthenticate()
 
 			break;
 		}
+
+	// Not supported yet (OAUTH2-PLAN.md, stage 4): fail cleanly, without
+	// sending anything, never falling back to a password
+	case CAuthenticator::eOAuth2:
+		{
+			cdstring error = CAuthenticator::OAuth2NotSupported(GetAccount());
+			::snprintf(mLineData, cSMTPBufferLen, "%s", error.c_str());
+			CLOG_LOGTHROW(CSMTPException, FAIL_RESPONSE);
+			throw CSMTPException(FAIL_RESPONSE);
+		}
+
 	default:;
 	}
 }

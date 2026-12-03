@@ -640,6 +640,7 @@ void CINETClient::LookupServer()
 			case CAuthenticator::eNone:			// Actually ANONYMOUS!
 			case CAuthenticator::ePlainText:
 			case CAuthenticator::eSSL:			// Actually EXTERNAL
+			case CAuthenticator::eOAuth2:
 			default:;
 				break;
 
@@ -1014,6 +1015,10 @@ bool CINETClient::DoAuthentication()
 			case CAuthenticator::ePlugin:
 				DoPluginAuthentication();
 				break;
+
+			case CAuthenticator::eOAuth2:
+				DoOAuth2Authentication();
+				break;
 			}
 			done = true;
 		}
@@ -1347,6 +1352,21 @@ void CINETClient::DoPluginAuthentication()
 		CLOG_LOGTHROW(CINETException, CINETException::err_BadResponse);
 		throw CINETException(CINETException::err_BadResponse);
 	}
+}
+
+// OAuth2 is not supported by these protocols yet (OAUTH2-PLAN.md, stage 4):
+// fail cleanly, once, without sending anything, never falling back to a
+// password (rule "Unfinished paths fail cleanly")
+void CINETClient::DoOAuth2Authentication()
+{
+	// No second try without SASL-IR: nothing was sent
+	mAuthInitialClientData = false;
+
+	// Fake bad response, shown by DoAuthentication
+	mLastResponse.code = cTagBAD;
+	mLastResponse.tag_msg = CAuthenticator::OAuth2NotSupported(GetAccount());
+	CLOG_LOGTHROW(CINETException, CINETException::err_BadResponse);
+	throw CINETException(CINETException::err_BadResponse);
 }
 
 // Logoff from IMAP server

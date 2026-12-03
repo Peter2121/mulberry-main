@@ -23,7 +23,9 @@
 
 #include "CAdminLock.h"
 #include "CAuthPlugin.h"
+#include "CINETAccount.h"
 #include "CPluginManager.h"
+#include "CXStringResources.h"
 #include "char_stream.h"
 
 extern const char* cSpace;
@@ -38,6 +40,10 @@ const char* cAuthenticatorDescriptors[] =
 	{"None",
 	 "Plain Text",
 	 "SSL Client Certificate"};
+
+// Not in the table above: the types after eSSL have no fixed descriptor,
+// except this one (OAUTH2-PLAN.md, task 3.1)
+const char* cOAuth2Descriptor = "OAuth2";
 
 const char* cSASLDescriptors[] =
 	{"ANONYMOUS",
@@ -64,6 +70,9 @@ CAuthenticator::CAuthenticator(const CAuthenticator& copy)
 	{
 		if (dynamic_cast<CAuthenticatorNone*>(copy.mAuthenticator))
 			mAuthenticator = new CAuthenticatorNone(*(CAuthenticatorNone*) copy.mAuthenticator);
+		// Before CAuthenticatorUserPswd, its base class
+		else if (dynamic_cast<CAuthenticatorOAuth2*>(copy.mAuthenticator))
+			mAuthenticator = new CAuthenticatorOAuth2(*(CAuthenticatorOAuth2*) copy.mAuthenticator);
 		else if (dynamic_cast<CAuthenticatorUserPswd*>(copy.mAuthenticator))
 			mAuthenticator = new CAuthenticatorUserPswd(*(CAuthenticatorUserPswd*) copy.mAuthenticator);
 		else if (dynamic_cast<CAuthenticatorKerberos*>(copy.mAuthenticator))
@@ -95,6 +104,9 @@ CAuthenticator& CAuthenticator::operator=(const CAuthenticator& copy)
 		{
 			if (dynamic_cast<CAuthenticatorNone*>(copy.mAuthenticator))
 				mAuthenticator = new CAuthenticatorNone(*(CAuthenticatorNone*) copy.mAuthenticator);
+			// Before CAuthenticatorUserPswd, its base class
+			else if (dynamic_cast<CAuthenticatorOAuth2*>(copy.mAuthenticator))
+				mAuthenticator = new CAuthenticatorOAuth2(*(CAuthenticatorOAuth2*) copy.mAuthenticator);
 			else if (dynamic_cast<CAuthenticatorUserPswd*>(copy.mAuthenticator))
 				mAuthenticator = new CAuthenticatorUserPswd(*(CAuthenticatorUserPswd*) copy.mAuthenticator);
 			else if (dynamic_cast<CAuthenticatorKerberos*>(copy.mAuthenticator))
@@ -113,6 +125,9 @@ int CAuthenticator::operator==(const CAuthenticator& comp) const
 	{
 		if (dynamic_cast<CAuthenticatorNone*>(comp.mAuthenticator))
 			result = (*(CAuthenticatorNone*) mAuthenticator == *(CAuthenticatorNone*) comp.mAuthenticator);
+		// Before CAuthenticatorUserPswd, its base class
+		else if (dynamic_cast<CAuthenticatorOAuth2*>(comp.mAuthenticator))
+			result = (*(CAuthenticatorOAuth2*) mAuthenticator == *(CAuthenticatorOAuth2*) comp.mAuthenticator);
 		else if (dynamic_cast<CAuthenticatorUserPswd*>(comp.mAuthenticator))
 			result = (*(CAuthenticatorUserPswd*) mAuthenticator == *(CAuthenticatorUserPswd*) comp.mAuthenticator);
 		else if (dynamic_cast<CAuthenticatorKerberos*>(comp.mAuthenticator))
@@ -130,6 +145,13 @@ void CAuthenticator::SetAuthenticatorType(EAuthenticators type)
 
 	// Add new
 	mType = type;
+	if (mType == eOAuth2)
+	{
+		mAuthenticator = new CAuthenticatorOAuth2;
+		mAuthenticator->mDescriptor = mDescriptor;
+		return;
+	}
+
 	CAuthPlugin::EAuthPluginUIType ui_type = CAuthPlugin::eAuthAnonymous;
 	switch(mType)
 	{
@@ -139,6 +161,8 @@ void CAuthenticator::SetAuthenticatorType(EAuthenticators type)
 	case ePlainText:
 	case eSSL:
 		ui_type = CAuthPlugin::eAuthUserPswd;
+		break;
+	case eOAuth2:		// Done above
 		break;
 	case ePlugin:
 #ifdef __MULBERRY
@@ -184,6 +208,9 @@ void CAuthenticator::ResetAuthenticatorType(EAuthenticators type)
 	case eSSL:
 		SetDescriptor(cAuthenticatorDescriptors[type]);
 		break;
+	case eOAuth2:
+		SetDescriptor(cOAuth2Descriptor);
+		break;
 	default:;
 	}
 }
@@ -197,6 +224,8 @@ cdstring CAuthenticator::GetSASLID() const
 	case ePlainText:
 	case eSSL:
 		return cSASLDescriptors[mType];
+	case eOAuth2:		// The SASL mechanism depends on the server (stage 4)
+		break;
 	case ePlugin:
 		CAuthPlugin* plugin = GetPlugin();
 		if (plugin)
@@ -222,6 +251,8 @@ void CAuthenticator::SetDescriptor(const cdstring& desc)
 			mType = ePlainText;
 		else if (mDescriptor == cAuthenticatorDescriptors[eSSL])
 			mType = eSSL;
+		else if (mDescriptor == cOAuth2Descriptor)
+			mType = eOAuth2;
 		else
 			mType = ePlugin;
 		SetAuthenticatorType(mType);
@@ -235,6 +266,7 @@ CAuthPlugin* CAuthenticator::GetPlugin() const
 	case eNone:
 	case ePlainText:
 	case eSSL:
+	case eOAuth2:
 	default:
 		return NULL;
 #ifdef __MULBERRY
@@ -259,6 +291,34 @@ cdstring CAuthenticator::GetInfo(void) const
 
 	// Got it all
 	return info;
+}
+
+cdstring CAuthenticator::OAuth2NotSupported(const CINETAccount* acct)
+{
+	cdstring protocol;
+	switch(acct->GetServerType())
+	{
+	case CINETAccount::eWebDAVCalendar:
+	case CINETAccount::eCalDAVCalendar:
+		protocol = "CalDAV";
+		break;
+	case CINETAccount::eCardDAVAdbk:
+		protocol = "CardDAV";
+		break;
+	case CINETAccount::eManageSIEVE:
+		protocol = "ManageSieve";
+		break;
+	case CINETAccount::eWebDAVPrefs:
+		protocol = "WebDAV";
+		break;
+	default:
+		protocol = acct->GetServerTypeString();
+		break;
+	}
+
+	cdstring msg = rsrc::GetString("Error::INET::OAuth2NotSupported");
+	msg.Substitute(protocol);
+	return msg;
 }
 
 bool CAuthenticator::SetInfo(char_stream& txt, NumVersion vers_prefs)
@@ -345,6 +405,57 @@ bool CAuthenticatorUserPswd::SetInfo(char_stream& txt, NumVersion vers_prefs)
 	mFuture.SetInfo(txt, vers_prefs);
 
 	return result;
+}
+
+#pragma mark ____________________________CAuthenticatorOAuth2
+
+const char* CAuthenticatorOAuth2::cAutomatic = "automatic";
+
+cdstring CAuthenticatorOAuth2::GetInfo(void) const
+{
+	// Never the client secret (rule of section 3): it is in the keyring
+	cdstring info;
+
+	cdstring temp = GetUID();
+	temp.quote();
+	info += temp;
+	info += cSpace;
+
+	temp = mProvider;
+	temp.quote();
+	info += temp;
+	info += cSpace;
+
+	temp = mClientID;
+	temp.quote();
+	info += temp;
+	info += cSpace;
+
+	temp = mTenant;
+	temp.quote();
+	info += temp;
+
+	info += mFuture.GetInfo();
+
+	return info;
+}
+
+bool CAuthenticatorOAuth2::SetInfo(char_stream& txt, NumVersion vers_prefs)
+{
+	cdstring uid;
+	txt.get(uid);
+	SetUID(uid);
+
+	cdstring provider;
+	txt.get(provider);
+	SetProvider(provider);
+
+	txt.get(mClientID);
+	txt.get(mTenant);
+
+	mFuture.SetInfo(txt, vers_prefs);
+
+	return true;
 }
 
 #pragma mark ____________________________CAuthenticatorKerberos

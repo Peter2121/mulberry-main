@@ -26,6 +26,7 @@
 #include "cdstring.h"
 
 class CAuthPlugin;
+class CINETAccount;
 
 class CAuthenticator
 {
@@ -35,7 +36,8 @@ public:
 		eNone = 0,
 		ePlainText,
 		eSSL,
-		ePlugin
+		ePlugin,
+		eOAuth2				// OAUTH2-PLAN.md, task 3.1: descriptor "OAuth2"
 	};
 
 			CAuthenticator(bool letter = false);
@@ -73,6 +75,11 @@ public:
 
 	virtual cdstring GetInfo(void) const;
 	virtual bool SetInfo(char_stream& info, NumVersion vers_prefs);
+
+	// The message of a protocol that cannot use OAuth2 yet (OAUTH2-PLAN.md,
+	// rule "Unfinished paths fail cleanly"): "OAuth2 is not supported for
+	// <the account's protocol> yet..."
+	static cdstring OAuth2NotSupported(const CINETAccount* acct);
 
 private:
 	EAuthenticators	mType;
@@ -172,6 +179,78 @@ private:
 	cdstring 		mPswd;
 	bool 			mSaveUID;
 	bool 			mSavePswd;
+	CFutureItems	mFuture;			// Future preference items
+};
+
+// OAuth2 (OAUTH2-PLAN.md, task 3.1). Derived from CAuthenticatorUserPswd so
+// that code reading the user of any account (GetAuthenticatorUserPswd()->
+// GetUID(), a plain cast) stays safe; but RequiresUserPswd() is false: no
+// password is asked for, kept or stored.
+//
+// Saved in the preferences: the user (e-mail), the provider ID ("automatic"
+// or an ID of the provider files, section 7), the account's own client ID
+// and tenant (empty: the provider file's), then future items. The client
+// secret is never saved there: it lives in memory here, and the keyring
+// (task 3.2) holds it. A Mulberry without OAuth2 reads "OAuth2" as a missing
+// plugin (CAuthenticatorNone), keeps these fields as future items and writes
+// them back unchanged.
+class CAuthenticatorOAuth2 : public CAuthenticatorUserPswd
+{
+public:
+	static const char* cAutomatic;		// The provider ID "automatic"
+
+			CAuthenticatorOAuth2()
+				: mProvider(cAutomatic) {}
+			CAuthenticatorOAuth2(const CAuthenticatorOAuth2& copy)
+				: CAuthenticatorUserPswd(copy), mProvider(copy.mProvider), mClientID(copy.mClientID),
+					mClientSecret(copy.mClientSecret), mTenant(copy.mTenant), mFuture(copy.mFuture) {}
+	virtual	~CAuthenticatorOAuth2() {}
+
+	// The client secret is not compared, like a password: it is not a
+	// preference
+	int operator==(const CAuthenticatorOAuth2& comp) const						// Compare with same type
+		{ return CAuthenticatorUserPswd::operator==(comp) && (mProvider == comp.mProvider) &&
+					(mClientID == comp.mClientID) && (mTenant == comp.mTenant); }
+
+	virtual bool RequiresUserPswd(void) const
+		{ return false; }
+	virtual bool RequiresKerberos(void) const
+		{ return false; }
+
+	const cdstring& GetProvider() const
+		{ return mProvider; }
+	void SetProvider(const cdstring& provider)
+		{ mProvider = provider.empty() ? cdstring(cAutomatic) : provider; }
+	bool IsAutomatic() const
+		{ return mProvider == cAutomatic; }
+
+	const cdstring& GetClientID() const
+		{ return mClientID; }
+	void SetClientID(const cdstring& client_id)
+		{ mClientID = client_id; }
+
+	// In memory only (see above)
+	const cdstring& GetClientSecret() const
+		{ return mClientSecret; }
+	void SetClientSecret(const cdstring& secret)
+		{ mClientSecret = secret; }
+
+	const cdstring& GetTenant() const
+		{ return mTenant; }
+	void SetTenant(const cdstring& tenant)
+		{ mTenant = tenant; }
+
+	virtual cdstring GetUniqueness(void) const									// Get string that defines 'uniqueness' of authenticator
+		{ return mProvider + "\n" + mClientID + "\n" + mTenant + "\n" + GetUID(); }
+
+	virtual cdstring GetInfo(void) const;
+	virtual bool SetInfo(char_stream& info, NumVersion vers_prefs);
+
+private:
+	cdstring		mProvider;
+	cdstring		mClientID;
+	cdstring		mClientSecret;
+	cdstring		mTenant;
 	CFutureItems	mFuture;			// Future preference items
 };
 

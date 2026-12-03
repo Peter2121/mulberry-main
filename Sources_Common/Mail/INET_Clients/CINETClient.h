@@ -272,6 +272,7 @@ protected:
 	virtual void	DoPlainAuthentication();					// Do authentication
 	virtual void	DoExternalAuthentication();					// Do authentication
 	virtual void	DoPluginAuthentication();					// Do authentication
+			void	DoOAuth2Authentication();					// Refused until stage 4 (OAUTH2-PLAN.md)
 
 public:
 	virtual void	Logoff();									// Logoff from server

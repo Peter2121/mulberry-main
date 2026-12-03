@@ -31,6 +31,7 @@
 #include "CStreamFilter.h"
 #include "CStreamUtils.h"
 #include "CStringUtils.h"
+#include "CTaskClasses.h"
 #include "CURL.h"
 
 #include "CHTTPAuthorizationBasic.h"
@@ -714,6 +715,16 @@ CHTTPAuthorization* CWebDAVPrefsClient::GetAuthorization(bool first_time, const 
 
 		case CAuthenticator::eSSL:
 			return NULL;					// Already authenticated via SSL - no additional authorization required
+
+		// Not supported yet (OAUTH2-PLAN.md): fail cleanly, as a cancelled
+		// sign-in, never falling back to a password
+		case CAuthenticator::eOAuth2:
+		{
+			CStopAlertRsrcTxtTask* task = new CStopAlertRsrcTxtTask("Error::INET::NoBadLogon",
+										CAuthenticator::OAuth2NotSupported(GetAccount()));
+			task->Go();
+			return (CHTTPAuthorization*) -1;
+		}
 
 		// These ones do AUTHENTICATE processing via plugin
 		case CAuthenticator::ePlugin:

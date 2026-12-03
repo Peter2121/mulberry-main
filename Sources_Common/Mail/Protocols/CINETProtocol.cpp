@@ -308,8 +308,10 @@ cdstring CINETProtocol::GetURL(bool full) const
 		case CINETAccount::eWebDAVCalendar:
 		case CINETAccount::eCalDAVCalendar:
 		case CINETAccount::eCardDAVAdbk:
-			// Add user id based on auth method
-			if (GetAccount()->GetAuthenticator().RequiresUserPswd())
+			// Add user id based on auth method; OAuth2 has one too (its
+			// authenticator derives from the user/password one)
+			if (GetAccount()->GetAuthenticator().RequiresUserPswd() ||
+				(GetAccount()->GetAuthenticatorType() == CAuthenticator::eOAuth2))
 			{
 				cdstring temp = GetAccount()->GetAuthenticatorUserPswd()->GetUID();
 				temp.EncodeURL();

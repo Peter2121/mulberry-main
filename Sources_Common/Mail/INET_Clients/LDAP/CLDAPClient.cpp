@@ -445,6 +445,18 @@ void CLDAPClient::Lookup(const cdstring& item, CAdbkAddress::EAddressMatch match
 			break;
 		}
 
+		// Not supported yet (OAUTH2-PLAN.md): fail cleanly, never bind
+		// anonymously instead
+		case CAuthenticator::eOAuth2:
+		{
+			CStopAlertRsrcTxtTask* task = new CStopAlertRsrcTxtTask("Error::INET::NoBadLogon",
+										CAuthenticator::OAuth2NotSupported(GetAccount()));
+			task->Go();
+
+			CLOG_LOGTHROW(CINETClient::CINETException, CINETClient::CINETException::err_NoResponse);
+			throw CINETClient::CINETException(CINETClient::CINETException::err_NoResponse);
+		}
+
 		// These are not supported by LDAPv2
 		case CAuthenticator::ePlugin:
 		default:

@@ -280,6 +280,7 @@ void CPrefsAccountAuth::BuildAuthPopup(CINETAccount* account)
 		// SSL Client Certificate is the last menu item; selected after the menu is built
 		break;
 	case CAuthenticator::ePlugin:
+	case CAuthenticator::eOAuth2:
 		set_name = account->GetAuthenticator().GetDescriptor();
 		break;
 	default:;
@@ -301,6 +302,17 @@ void CPrefsAccountAuth::BuildAuthPopup(CINETAccount* account)
 
 		if (*iter == set_name)
 			set_value = index;
+	}
+
+	// Until task 3.2 adds the OAuth2 item and panel (OAUTH2-PLAN.md), an
+	// OAuth2 account keeps its method: without this item OK would turn it
+	// into Anonymous. Its panel is the empty one of Anonymous.
+	if (auth_type == CAuthenticator::eOAuth2)
+	{
+		menu_items += " |";
+		menu_items += set_name;
+		menu_items += " %r";
+		set_value = index++;
 	}
 	menu_items += " %l |Anonymous %r |SSL Client Certificate %r";
 	mAuthPopup->SetMenuItems(menu_items);
