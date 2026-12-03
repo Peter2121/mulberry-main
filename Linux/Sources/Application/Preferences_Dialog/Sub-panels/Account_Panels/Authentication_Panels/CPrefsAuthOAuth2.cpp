@@ -20,12 +20,17 @@
 #include "CErrorDialog.h"
 #include "CINETAccount.h"
 #include "COAuth2AccountClient.h"
+#include "CMulberryApp.h"
 #include "COAuth2Providers.h"
+#include "COAuth2SecretMove.h"
 #include "COAuth2Tokens.h"
+#include "CPreferencesDialog.h"
 #include "CPasswordManager.h"
 #include "CTextField.h"
 
 #include "TPopupMenu.h"
+
+#include "oauth2/Paths.h"
 
 #include <JXStaticText.h>
 #include <JXTextButton.h>
@@ -272,9 +277,77 @@ void CPrefsAuthOAuth2::OnClientSettings()
 		[this](const std::string& provider, const std::string& client_id)
 		{ return InKeyring(provider, client_id); });
 
-	if (CPrefsOAuth2ClientDialog::PoseDialog(client.mProvider, mClient,
-			client.mSecret == COAuth2AccountClient::eSecretKeyring))
+	// Moving the provider files' secret to the keyring (task 3.6)
+	CPrefsOAuth2ClientDialog::SMove move;
+	if (CPasswordManager::SecretsHeld())
+		move.mReason = "The keyring is not changed until the passwords still in the preferences file are moved to it.";
+	else
+		move.mPossible = COAuth2SecretMove::CanMove(COAuth2Providers::Get(), settings,
+			COAuth2Providers::Files().user_file, CPasswordManager::KeyringInUse(), move.mReason);
+	if (move.mPossible && client.mSecret == COAuth2AccountClient::eSecretKeyring)
+	{
+		move.mPossible = false;
+		move.mReason = "The keyring already holds this client's secret.";
+	}
+	const oauth2::Provider* provider = client.mProvider;
+	if (move.mPossible && provider != NULL)
+		move.mAction = [this, provider]() { return MoveClientSecret(*provider); };
+
+	bool moved = false;
+	const bool ok = CPrefsOAuth2ClientDialog::PoseDialog(client.mProvider, mClient,
+		client.mSecret == COAuth2AccountClient::eSecretKeyring, move, moved);
+	if (moved)
+		mInKeyring.clear();		// looked up again
+	if (ok || moved)
 		Refresh();
+}
+
+// Asks, moves, reports; true when the keyring holds the secret afterwards
+bool CPrefsAuthOAuth2::MoveClientSecret(const oauth2::Provider& provider)
+{
+	const std::string name = provider.name.empty() ? provider.id : provider.name;
+	const std::string& user_file = COAuth2Providers::Files().user_file;
+	const std::string key = CPasswordManager::ClientSecretKey(provider.id.c_str(), provider.client_id.c_str()).c_str();
+
+	// The secret belongs to the client: every account using it is concerned
+	unsigned long accounts = 0;
+	if (CPreferencesDialog::sPrefsDlog != NULL && CPreferencesDialog::sPrefsDlog->GetCopyPrefs() != NULL)
+		accounts = CMulberryApp::OAuth2AccountsUsing(*CPreferencesDialog::sPrefsDlog->GetCopyPrefs(), key);
+	std::string users = accounts > 1 ? "the " + std::to_string(accounts) + " accounts using this client" :
+		std::string("every account using this client");
+	std::string text = "Move the secret of the client " + provider.client_id + " of " + name + " from " +
+		oauth2::DisplayPath(user_file) + " to the keyring?\n\n"
+		"The secret belongs to the client, not to this account: " + users +
+		" will all read it from the keyring. This is done at once, not at OK. A copy of the file is saved "
+		"first; in the file, only the secret's value is emptied.";
+	if (CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "Move", "Cancel", NULL, NULL,
+			text.c_str(), 2) != CErrorDialog::eBtn1)
+		return false;
+
+	COAuth2SecretMove::Backend backend;
+	backend.set_secret = [](const std::string& secret_key, const std::string& value)
+	{
+		CPasswordManager* manager = CPasswordManager::GetManager();
+		return manager != NULL && manager->SetSecret(secret_key.c_str(), value.c_str());
+	};
+	backend.get_secret = [](const std::string& secret_key, std::string& value)
+	{
+		CPasswordManager* manager = CPasswordManager::GetManager();
+		cdstring stored;
+		if (manager == NULL || !manager->GetSecret(secret_key.c_str(), stored))
+			return false;
+		value = stored.c_str();
+		if (stored.length())
+			::memset(stored.c_str_mod(), 0, stored.length());
+		return true;
+	};
+	const COAuth2SecretMove::Result result = COAuth2SecretMove::Move(user_file, COAuth2Providers::UserText(),
+		provider.id, provider.client_id, backend);
+	if (result.moved)
+		COAuth2Providers::SetUserText(result.new_text);
+	CErrorDialog::PoseDialogTxt(result.moved ? CErrorDialog::eErrDialog_Note : CErrorDialog::eErrDialog_Caution,
+		"OK", NULL, NULL, NULL, result.message.c_str(), 1, !result.moved);
+	return result.stored;
 }
 
 // The settings shown, not yet saved, are used: the refresh token is stored

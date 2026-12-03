@@ -18,9 +18,26 @@
 
 #include "oauth2/Paths.h"
 
+#include <fstream>
+#include <sstream>
+
 bool COAuth2Providers::sLoaded = false;
 oauth2::ConfigFiles COAuth2Providers::sFiles;
 oauth2::ProviderConfig COAuth2Providers::sConfig;
+std::string COAuth2Providers::sUserText;
+
+bool COAuth2Providers::ReadText(const std::string& path, std::string& text)
+{
+	std::ifstream in(path.c_str(), std::ios::in | std::ios::binary);
+	if (!in)
+		return false;
+	std::ostringstream content;
+	content << in.rdbuf();
+	if (in.bad())
+		return false;
+	text = content.str();
+	return true;
+}
 
 namespace
 {
@@ -107,6 +124,11 @@ std::string COAuth2Providers::Describe(const std::vector<oauth2::PermissionIssue
 
 bool COAuth2Providers::Load(const oauth2::ConfigFiles& files, std::string& error)
 {
+	// Read first: a change made while loading is then seen as a change
+	std::string user_text;
+	if (files.user_file.empty() || !ReadText(files.user_file, user_text))
+		user_text.clear();
+
 	oauth2::ProviderConfig config;
 	oauth2::ConfigError config_error;
 	if (!config.Load(files, config_error))
@@ -116,6 +138,7 @@ bool COAuth2Providers::Load(const oauth2::ConfigFiles& files, std::string& error
 	}
 
 	sFiles = files;
+	sUserText = user_text;
 	sConfig = config;
 	sLoaded = true;
 	return true;

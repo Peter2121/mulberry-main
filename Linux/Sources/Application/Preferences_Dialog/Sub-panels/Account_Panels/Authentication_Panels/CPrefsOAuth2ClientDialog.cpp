@@ -16,6 +16,7 @@
 
 #include "CPrefsOAuth2ClientDialog.h"
 
+#include "CHintArea.h"
 #include "CInputField.h"
 
 #include "oauth2/Provider.h"
@@ -46,25 +47,16 @@ cdstring FieldText(const JXInputField* field)
 } // namespace
 
 CPrefsOAuth2ClientDialog::CPrefsOAuth2ClientDialog(JXDirector* supervisor, const oauth2::Provider* provider,
-	bool secret_stored)
-	: CDialogDirector(supervisor), mProvider(provider), mSecretStored(secret_stored), mClientID(NULL), mClientSecret(NULL), mTenant(NULL),
+	bool secret_stored, const SMove& move)
+	: CDialogDirector(supervisor), mProvider(provider), mSecretStored(secret_stored), mMove(move), mMoved(NULL),
+	  mIntro(NULL), mMoveBtn(NULL), mClientID(NULL), mClientSecret(NULL), mTenant(NULL),
 	  mHint(NULL), mOKBtn(NULL), mCancelBtn(NULL)
 {
 }
 
-void CPrefsOAuth2ClientDialog::OnCreate()
+// What the fields are for, and what empty fields use
+std::string CPrefsOAuth2ClientDialog::IntroText() const
 {
-	const int width = 520;
-	const int height = 330;
-
-	JXWindow* window = new JXWindow(this, width, height, "");
-	assert(window != NULL);
-	SetWindow(window);
-
-	JXUpRect* frame = new JXUpRect(window, JXWidget::kHElastic, JXWidget::kVElastic, 0, 0, width, height);
-	assert(frame != NULL);
-
-	// What the fields are for, and what empty fields use
 	std::string text;
 	if (mProvider != NULL)
 	{
@@ -84,9 +76,24 @@ void CPrefsOAuth2ClientDialog::OnCreate()
 			"using this client.";
 	else
 		text += " A secret is stored in the keyring at OK, for every account using this client.";
-	JXStaticText* message = new JXStaticText(text.c_str(), kTrue, kFalse, NULL, frame,
+	return text;
+}
+
+void CPrefsOAuth2ClientDialog::OnCreate()
+{
+	const int width = 520;
+	const int height = 330;
+
+	JXWindow* window = new JXWindow(this, width, height, "");
+	assert(window != NULL);
+	SetWindow(window);
+
+	JXUpRect* frame = new JXUpRect(window, JXWidget::kHElastic, JXWidget::kVElastic, 0, 0, width, height);
+	assert(frame != NULL);
+
+	mIntro = new JXStaticText(IntroText().c_str(), kTrue, kFalse, NULL, frame,
 		JXWidget::kHElastic, JXWidget::kFixedTop, 15, 10, width - 30, 115);
-	assert(message != NULL);
+	assert(mIntro != NULL);
 
 	int y = 135;
 	JXStaticText* label = new JXStaticText("Client ID:", frame,
@@ -131,6 +138,18 @@ void CPrefsOAuth2ClientDialog::OnCreate()
 		width - 175, height - 35, 70, 25);
 	assert(mCancelBtn != NULL);
 	mCancelBtn->SetShortcuts("^[");
+
+	// The provider files' secret to the keyring (task 3.6): done at once
+	mMoveBtn = new JXTextButton("Move Client Secret to Keyring...", frame, JXWidget::kFixedLeft,
+		JXWidget::kFixedBottom, 15, height - 35, 240, 25);
+	assert(mMoveBtn != NULL);
+	ListenTo(mMoveBtn);
+	if (!mMove.mPossible)
+	{
+		mMoveBtn->Deactivate();
+		if (!mMove.mReason.empty())
+			new CHintArea(mMoveBtn, mMove.mReason.c_str());
+	}
 
 	window->SetTitle("OAuth2 Client");
 	SetButtons(mOKBtn, mCancelBtn);
@@ -188,14 +207,36 @@ void CPrefsOAuth2ClientDialog::Receive(JBroadcaster* sender, const Message& mess
 		Check();
 		return;
 	}
+	if (sender == mMoveBtn && message.Is(JXButton::kPushed))
+	{
+		OnMove();
+		return;
+	}
 	CDialogDirector::Receive(sender, message);
 }
 
-bool CPrefsOAuth2ClientDialog::PoseDialog(const oauth2::Provider* provider, SClient& client, bool secret_stored)
+void CPrefsOAuth2ClientDialog::OnMove()
 {
-	CPrefsOAuth2ClientDialog* dlog = new CPrefsOAuth2ClientDialog(JXGetApplication(), provider, secret_stored);
+	if (!mMove.mAction || !mMove.mAction())
+		return;
+
+	if (mMoved != NULL)
+		*mMoved = true;
+	mSecretStored = true;
+	mIntro->SetText(IntroText().c_str());
+	mMoveBtn->Deactivate();
+	new CHintArea(mMoveBtn, "The keyring holds this client's secret.");
+}
+
+bool CPrefsOAuth2ClientDialog::PoseDialog(const oauth2::Provider* provider, SClient& client, bool secret_stored,
+	const SMove& move, bool& moved)
+{
+	moved = false;
+	CPrefsOAuth2ClientDialog* dlog = new CPrefsOAuth2ClientDialog(JXGetApplication(), provider, secret_stored, move);
+	dlog->mMoved = &moved;
 	dlog->OnCreate();
 	dlog->SetClient(client);
+	// Cancel closes (and deletes) the dialog in DoModal()
 	if (dlog->DoModal(false) == kDialogClosed_OK)
 	{
 		dlog->GetClient(client);

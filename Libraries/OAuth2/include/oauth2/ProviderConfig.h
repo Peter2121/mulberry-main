@@ -56,6 +56,16 @@ ConfigFiles DefaultConfigFiles(const Identity& identity, const std::string& sysc
 // Name of the environment variable that replaces the system file
 std::string SystemConfigVariable(const Identity& identity);
 
+// The text of a provider file with one provider's client_secret emptied
+// (its value becomes ""), every other byte unchanged: comments in
+// "_comment" keys, order, spacing and line ends stay as written.  For a
+// host moving the secret to its keyring.  secret receives the old value.
+// False, with error (name is the file's, for messages), when the text is
+// not a valid provider file (the checks of Load()), or the provider has no
+// non-empty client_secret in it.
+bool ClearClientSecret(const std::string& name, const std::string& text, const std::string& provider_id,
+	std::string& result, std::string& secret, ConfigError& error);
+
 class ProviderConfig
 {
 public:

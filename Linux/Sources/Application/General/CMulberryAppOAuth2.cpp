@@ -197,6 +197,22 @@ bool CMulberryApp::LoadOAuth2Providers(bool keyring)
 	return true;
 }
 
+unsigned long CMulberryApp::OAuth2AccountsUsing(const CPreferences& prefs, const std::string& key)
+{
+	// Read only: the authenticators are not changed
+	std::vector<COAuth2ClientSecrets::Account> accounts;
+	std::vector<CAuthenticatorOAuth2*> authenticators;
+	CollectOAuth2(const_cast<CPreferences&>(prefs), accounts, authenticators);
+	unsigned long count = 0;
+	for (const COAuth2ClientSecrets::Account& account : accounts)
+	{
+		if (COAuth2ClientSecrets::KeyOf(COAuth2Providers::Get(), account.settings) == key)
+			++count;
+	}
+	WipeAccounts(accounts);
+	return count;
+}
+
 std::set<std::string> CMulberryApp::OAuth2ClientKeysInUse(const CPreferences& prefs)
 {
 	// Read only: the authenticators are not changed

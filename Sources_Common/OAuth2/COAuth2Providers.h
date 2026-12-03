@@ -71,10 +71,22 @@ public:
 	static const oauth2::ProviderConfig& Get()
 		{ return sConfig; }
 
+	// The user file's text as Load() read it (empty: no file), so that a
+	// change made to the file meanwhile is not overwritten (task 3.6); and
+	// the text Mulberry wrote to it since
+	static const std::string& UserText()
+		{ return sUserText; }
+	static void SetUserText(const std::string& text)
+		{ sUserText = text; }
+
+	// The whole file; false when it cannot be read (missing included)
+	static bool ReadText(const std::string& path, std::string& text);
+
 private:
 	static bool						sLoaded;
 	static oauth2::ConfigFiles		sFiles;
 	static oauth2::ProviderConfig	sConfig;
+	static std::string				sUserText;
 
 	COAuth2Providers() = delete;
 };

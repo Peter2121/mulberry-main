@@ -27,6 +27,9 @@
 
 #include "cdstring.h"
 
+#include <functional>
+#include <string>
+
 template <class T> class CInputField;
 class JXInputField;
 class JXPasswordInput;
@@ -48,16 +51,31 @@ public:
 		cdstring	mTenant;
 	};
 
-	CPrefsOAuth2ClientDialog(JXDirector* supervisor, const oauth2::Provider* provider, bool secret_stored);
+	// Moving the provider files' client secret to the keyring (task 3.6)
+	struct SMove
+	{
+		bool					mPossible = false;
+		std::string				mReason;		// why not: the disabled button's hint
+		std::function<bool()>	mAction;		// asks, moves, reports; true: the keyring holds the secret now
+	};
+
+	CPrefsOAuth2ClientDialog(JXDirector* supervisor, const oauth2::Provider* provider, bool secret_stored,
+		const SMove& move);
 
 	// provider: the account's provider, NULL when unknown; secret_stored: the
 	// keyring holds the secret of the account's client (task 3.2c).  True
-	// with the new values: OK.
-	static bool PoseDialog(const oauth2::Provider* provider, SClient& client, bool secret_stored);
+	// with the new values: OK.  moved: the secret was moved, whatever the
+	// button closing the dialog (the move is done at once).
+	static bool PoseDialog(const oauth2::Provider* provider, SClient& client, bool secret_stored,
+		const SMove& move, bool& moved);
 
 protected:
 	const oauth2::Provider*			mProvider;
 	bool							mSecretStored;
+	SMove							mMove;
+	bool*							mMoved;		// the caller's: the dialog may be deleted before it returns
+	JXStaticText*					mIntro;
+	JXTextButton*					mMoveBtn;
 	CInputField<JXInputField>*		mClientID;
 	CInputField<JXPasswordInput>*	mClientSecret;
 	CInputField<JXInputField>*		mTenant;
@@ -71,6 +89,8 @@ protected:
 
 	void GetClient(SClient& client) const;
 	void Check();
+	std::string IntroText() const;
+	void OnMove();
 };
 
 #endif

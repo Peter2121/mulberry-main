@@ -94,6 +94,7 @@ protected:
 	bool			InKeyring(const std::string& provider, const std::string& client_id);
 	void			Refresh();
 	void			OnClientSettings();
+	bool			MoveClientSecret(const oauth2::Provider& provider);
 	void			OnSignInNow();
 	void			SignInDone(const COAuth2Manager::Result& result, const std::string& provider,
 						const std::string& user);

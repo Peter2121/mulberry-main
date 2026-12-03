@@ -1612,6 +1612,61 @@ void TestIdToken()
 
 } // namespace
 
+// A host moving a client secret to its keyring (Mulberry's task 3.6): the
+// value emptied, every other byte kept
+void TestClearClientSecret()
+{
+	const std::string text =
+		"{\n"
+		"  \"version\": 1,\r\n"
+		"  \"_comment\": \"my clients\",\n"
+		"  \"providers\": {\n"
+		"    \"google\": {\n"
+		"      \"client_id\":   \"g-client\",\n"
+		"      \"client_secret\":\t\"g\\\"se\\\\cret\\u00e9\"  ,\n"
+		"      \"hosts\": [ \"imap.example.com\" ]\n"
+		"    },\n"
+		"    \"microsoft\": { \"client_id\": \"00000000-0000-0000-0000-000000000000\", \"client_secret\": \"\" }\n"
+		"  }\n"
+		"}\n";
+	std::string result;
+	std::string secret;
+	oauth2::ConfigError error;
+	CHECK(oauth2::ClearClientSecret("user.json", text, "google", result, secret, error));
+	CHECK(secret == "g\"se\\cret\xc3\xa9");
+	const std::string expected =
+		"{\n"
+		"  \"version\": 1,\r\n"
+		"  \"_comment\": \"my clients\",\n"
+		"  \"providers\": {\n"
+		"    \"google\": {\n"
+		"      \"client_id\":   \"g-client\",\n"
+		"      \"client_secret\":\t\"\"  ,\n"
+		"      \"hosts\": [ \"imap.example.com\" ]\n"
+		"    },\n"
+		"    \"microsoft\": { \"client_id\": \"00000000-0000-0000-0000-000000000000\", \"client_secret\": \"\" }\n"
+		"  }\n"
+		"}\n";
+	CHECK(result == expected);
+
+	// The result loads, without the secret
+	oauth2::ProviderConfig config;
+	CHECK(config.LoadTexts("", "", "user.json", result, error));
+
+	// Nothing to clear: an empty secret, no secret, no such provider
+	result = "unchanged";
+	CHECK(!oauth2::ClearClientSecret("user.json", text, "microsoft", result, secret, error));
+	CHECK(error.message.find("no client secret") != std::string::npos && result == "unchanged");
+	CHECK(!oauth2::ClearClientSecret("user.json", text, "yahoo", result, secret, error));
+	CHECK(!oauth2::ClearClientSecret("user.json", expected, "google", result, secret, error));
+
+	// Not a valid provider file: the loader's message
+	CHECK(!oauth2::ClearClientSecret("user.json", "{ \"version\": 1, \"providers\": { \"google\": "
+		"{ \"client_secret\": \"s\", \"color\": \"red\" } } }", "google", result, secret, error));
+	CHECK(error.file == "user.json" && error.line == 1 && error.message.find("color") != std::string::npos);
+	CHECK(!oauth2::ClearClientSecret("user.json", "{ \"version\": 1,", "google", result, secret, error));
+}
+
 int main()
 {
 	TestVersion();
@@ -1640,6 +1695,7 @@ int main()
 	TestIdToken();
 	TestDeviceCode();
 	TestSasl();
+	TestClearClientSecret();
 
 	if (sFailures != 0)
 	{

@@ -72,6 +72,12 @@ files' secret is not used. `Provider::client_id_file` and
 neither file has the key), for the host's preferences to show where a client
 comes from.
 
+A host that moves a client secret to its keyring empties it in the user file
+with `ClearClientSecret()`: the text is checked as `Load()` checks it, and
+only the value of that provider's `client_secret` becomes `""`; every other
+byte (order, spacing, `_comment` keys, line ends) stays as written. Writing
+the file, and keeping a copy, is the host's part.
+
 ### Format
 
 ```json

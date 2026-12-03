@@ -1046,4 +1046,66 @@ const Provider* ProviderConfig::FindByEmail(const std::string& address) const
 	return nullptr;
 }
 
+bool ClearClientSecret(const std::string& name, const std::string& text, const std::string& provider_id,
+	std::string& result, std::string& secret, ConfigError& error)
+{
+	// Valid as a user file (the system file's checks are not needed: a
+	// user file is read alone the same way)
+	ProviderConfig check;
+	if (!check.LoadTexts(std::string(), std::string(), name, text, error))
+		return false;
+
+	Source source;
+	source.name = name;
+	source.text = text;
+	source.root = Json::parse(text, nullptr, false);
+	if (source.root.is_discarded() || !IndexJson(text, source.index))
+	{
+		SetFileError(error, name, "not valid JSON");
+		return false;
+	}
+	const std::string pointer = JsonPointerAppend(JsonPointerAppend(JsonPointerAppend(std::string(),
+		"providers"), provider_id), "client_secret");
+	const Json::json_pointer path(pointer);
+	if (!source.root.contains(path) || !source.root.at(path).is_string() ||
+		source.root.at(path).get<std::string>().empty())
+	{
+		SetFileError(error, name, "the provider \"" + provider_id + "\" has no client secret in this file");
+		return false;
+	}
+	const std::map<std::string, size_t>::const_iterator found = source.index.value_pos.find(pointer);
+	if (found == source.index.value_pos.end() || found->second >= text.size() || text[found->second] != '"')
+	{
+		SetFileError(error, name, "the client secret of \"" + provider_id + "\" was not found in the text");
+		return false;
+	}
+
+	// The string's end: the next quote that no backslash escapes
+	const size_t start = found->second;
+	size_t end = start + 1;
+	while (end < text.size() && text[end] != '"')
+		end += text[end] == '\\' ? 2 : 1;
+	if (end >= text.size())
+	{
+		SetError(error, source, start, "unterminated string");
+		return false;
+	}
+
+	std::string changed = text.substr(0, start) + "\"\"" + text.substr(end + 1);
+
+	// The same document, but for that value
+	Json expected = source.root;
+	expected[path] = "";
+	const Json parsed = Json::parse(changed, nullptr, false);
+	if (parsed.is_discarded() || parsed != expected)
+	{
+		SetFileError(error, name, "internal error: the changed text is not the expected document");
+		return false;
+	}
+
+	secret = source.root.at(path).get<std::string>();
+	result.swap(changed);
+	return true;
+}
+
 } // namespace oauth2

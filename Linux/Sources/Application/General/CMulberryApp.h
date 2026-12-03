@@ -128,6 +128,9 @@ public:
 	// (task 3.2c): the keys in use before it, then stored and removed
 	static std::set<std::string> OAuth2ClientKeysInUse(const CPreferences& prefs);
 	static void ApplyOAuth2ClientSecrets(CPreferences& prefs, const std::set<std::string>& before);
+	// The OAuth2 accounts of the preferences using the client of a client
+	// secret key (task 3.6)
+	static unsigned long OAuth2AccountsUsing(const CPreferences& prefs, const std::string& key);
 	virtual void CloseDown();					// Terminate
 	
 			bool CloseAllDocuments();
