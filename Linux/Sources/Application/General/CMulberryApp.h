@@ -123,6 +123,7 @@ public:
 	void WeakPassphrase(class CPasswordManagerKeyring& manager, unsigned missing);	// Task 2.5c
 	bool MigrateStoredPasswords();				// Passwords in the preferences file: false for Quit (task 2.7)
 	bool LoadOAuth2Providers(bool keyring);		// The OAuth2 provider files: false to exit (task 3.2a)
+	static void InstallOAuth2SignIn();			// The sign-in dialog for the token manager (task 3.4)
 	// The accounts' own OAuth2 client secrets at the preferences dialog's OK
 	// (task 3.2c): the keys in use before it, then stored and removed
 	static std::set<std::string> OAuth2ClientKeysInUse(const CPreferences& prefs);

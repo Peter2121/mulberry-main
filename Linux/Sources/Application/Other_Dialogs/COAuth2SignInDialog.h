@@ -1,0 +1,105 @@
+/*
+    Copyright (c) 2026 Mulberry contributors. All rights reserved.
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+*/
+
+// The OAuth2 sign-in dialog (OAUTH2-PLAN.md, task 3.4): "Signing in to
+// <provider> as <user> in your browser...", with Copy URL, Open Browser
+// Again and Cancel.  The sign-in (COAuth2SignIn) runs on the dialog's own
+// I/O thread in the application's scope; its progress and its end come back
+// on the main thread (ASYNC-HARMONIZATION-PLAN.md, pattern 6.3).  Cancel,
+// Escape and the window's close box request a stop: the dialog closes when
+// the sign-in has ended, so nothing it started outlives it.
+
+#ifndef __COAUTH2SIGNINDIALOG__MULBERRY__
+#define __COAUTH2SIGNINDIALOG__MULBERRY__
+
+#include "CDialogDirector.h"
+
+#include "COAuth2SignIn.h"
+
+#include <memory>
+#include <optional>
+#include <stop_token>
+#include <string>
+
+class JXStaticText;
+class JXTextButton;
+
+namespace mulberry::async
+{
+class IoContext;
+}
+
+class COAuth2SignInDialog : public CDialogDirector
+{
+public:
+	// On the main thread (a modal dialog): true with the token endpoint's
+	// answer, false with error.  stop: the caller's (the application
+	// quitting), which cancels the sign-in like the Cancel button.
+	static bool PoseDialog(const COAuth2Manager::Request& request, std::stop_token stop,
+		oauth2::TokenResponse& response, oauth2::TokenError& error);
+
+	virtual ~COAuth2SignInDialog();
+
+protected:
+	COAuth2SignInDialog(JXDirector* supervisor, const COAuth2Manager::Request& request);
+
+	virtual void OnCreate();
+	virtual void Receive(JBroadcaster* sender, const Message& message);
+	virtual JBoolean OKToDeactivate();
+
+private:
+	struct Outcome
+	{
+		bool					ok = false;
+		oauth2::TokenResponse	response;
+		oauth2::TokenError		error;
+	};
+
+	// A stop request passed on to the sign-in's stop source
+	struct Forward
+	{
+		std::stop_source mSource;
+		void operator()() noexcept
+		{
+			mSource.request_stop();
+		}
+	};
+
+	COAuth2Manager::Request		mRequest;
+	std::string					mProviderName;
+	std::string					mURL;
+	std::stop_source			mStop;
+	std::optional<std::stop_callback<Forward>>	mLink;		// the caller's stop
+	std::unique_ptr<mulberry::async::IoContext>	mIo;
+	std::shared_ptr<COAuth2SignInDialog*>		mSelf;		// NULL once destroyed: for work posted late
+	bool						mDone;
+	bool						mCancelling;
+	Outcome						mOutcome;
+
+	JXStaticText*				mStatus;
+	JXTextButton*				mCopyBtn;
+	JXTextButton*				mBrowserBtn;
+	JXTextButton*				mCancelBtn;
+
+	void Start(std::stop_token stop);
+	void OnProgress(const COAuth2SignIn::Progress& progress);
+	void OnFinished(const Outcome& outcome);
+	void OnCancel();
+	void OnCopyURL();
+	void OnOpenBrowser();
+};
+
+#endif

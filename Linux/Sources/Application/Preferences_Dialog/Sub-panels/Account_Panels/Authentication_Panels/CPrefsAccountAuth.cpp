@@ -160,8 +160,8 @@ void CPrefsAccountAuth::SetData(void* data)
 {
 	CINETAccount* account = (CINETAccount*) data;
 
-	// The OAuth2 panel's Automatic uses the server
-	mOAuth2Panel->SetServer(account->GetServerIP());
+	// The OAuth2 panel's Automatic uses the server, Sign In Now the service
+	mOAuth2Panel->SetAccount(account);
 
 	// Build popup from panel
 	BuildAuthPopup(account);

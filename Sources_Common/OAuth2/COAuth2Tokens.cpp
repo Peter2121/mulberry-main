@@ -16,21 +16,49 @@
 
 #include "COAuth2Tokens.h"
 
+#include "AppScope.h"
+#include "Blocking.h"
+#include "CAppIdentity.h"
 #include "CAuthenticator.h"
 #include "CINETAccount.h"
 #include "COAuth2AccountClient.h"
 #include "COAuth2Providers.h"
 #include "CPasswordManager.h"
+#include "IoContext.h"
+#include "MainLoop.h"
 
+#include <exception>
 #include <memory>
 #include <mutex>
+
+namespace async = mulberry::async;
 
 namespace
 {
 
 std::mutex sLock;
 std::unique_ptr<COAuth2Manager> sManager;
+COAuth2Tokens::SignInHandler sSignIn;
+std::unique_ptr<async::IoContext> sWaits;		// GetAccessTokenAsync()'s waits
 bool sStopped = false;
+
+// The handler of the GUI layer, read when the sign-in starts
+bool SignIn(const COAuth2Manager::Request& request, std::stop_token stop, oauth2::TokenResponse& response,
+	oauth2::TokenError& error)
+{
+	COAuth2Tokens::SignInHandler handler;
+	{
+		std::lock_guard<std::mutex> guard(sLock);
+		handler = sSignIn;
+	}
+	if (!handler)
+	{
+		error.kind = oauth2::TokenError::Kind::Config;
+		error.message = "no sign-in is possible here";
+		return false;
+	}
+	return handler(request, stop, response, error);
+}
 
 // The keyring of the run (CPasswordManager): none before it is chosen, or
 // with --no-keyring the session's memory
@@ -69,7 +97,7 @@ COAuth2Manager* COAuth2Tokens::Manager()
 		backend.get_secret = GetSecret;
 		backend.set_secret = SetSecret;
 		backend.remove_secret = RemoveSecret;
-		// No sign-in until task 3.4: eSignInRequired
+		backend.sign_in = SignIn;
 		sManager.reset(new COAuth2Manager(backend));
 	}
 	return sManager.get();
@@ -78,12 +106,78 @@ COAuth2Manager* COAuth2Tokens::Manager()
 void COAuth2Tokens::Stop()
 {
 	std::unique_ptr<COAuth2Manager> manager;
+	std::unique_ptr<async::IoContext> waits;
 	{
 		std::lock_guard<std::mutex> guard(sLock);
 		sStopped = true;
 		manager.swap(sManager);
+		waits.swap(sWaits);
+		sSignIn = SignInHandler();
 	}
-	manager.reset();		// outside the lock: it waits for its work
+	// Outside the lock: the manager waits for its work; the waits were in
+	// the application's scope, joined by Shutdown()
+	manager.reset();
+	waits.reset();
+}
+
+void COAuth2Tokens::SetSignInHandler(SignInHandler handler)
+{
+	std::lock_guard<std::mutex> guard(sLock);
+	sSignIn = std::move(handler);
+}
+
+COAuth2SignIn::Settings COAuth2Tokens::SignInSettings()
+{
+	COAuth2SignIn::Settings settings;
+	settings.app_name = CAppIdentity::Get().name;
+	settings.timeout = 300;
+	return settings;
+}
+
+bool COAuth2Tokens::GetAccessTokenAsync(const COAuth2Manager::Request& request, bool interactive,
+	std::stop_token stop, std::function<void(const COAuth2Manager::Result& result)> done)
+{
+	COAuth2Manager* manager = Manager();
+	async::IoContext* io = NULL;
+	{
+		std::lock_guard<std::mutex> guard(sLock);
+		if (manager != NULL && !sWaits)
+			sWaits.reset(new async::IoContext("oauth2 waits"));
+		io = sWaits.get();
+	}
+	if (manager == NULL || io == NULL)
+		return false;
+
+	typedef COAuth2Manager::Result Result;
+	auto wait = mx::starts_on(io->GetScheduler(), async::Blocking(
+		[manager, request, interactive, stop](std::stop_token scope_stop)
+		{
+			// Either stop ends the wait: the caller's, or the application's
+			std::stop_source both;
+			std::stop_callback caller(stop, [&both]() { both.request_stop(); });
+			std::stop_callback application(scope_stop, [&both]() { both.request_stop(); });
+			return manager->GetAccessToken(request, interactive, both.get_token());
+		}))
+		| mx::upon_error([](std::exception_ptr) noexcept
+		{
+			Result result;
+			result.message = "Internal error in the OAuth2 token manager.";
+			return result;
+		})
+		| mx::continues_on(async::Main().GetScheduler())
+		| mx::then([done](Result result) noexcept
+		{
+			try
+			{
+				done(result);
+			}
+			catch (...)
+			{
+				async::ReportException(std::current_exception());
+			}
+		});
+	mx::spawn(std::move(wait), async::AppScope().get_token());
+	return true;
 }
 
 std::vector<std::string> COAuth2Tokens::ScopeGroups(const CINETAccount* acct)

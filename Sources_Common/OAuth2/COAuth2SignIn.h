@@ -1,0 +1,95 @@
+/*
+    Copyright (c) 2026 Mulberry contributors. All rights reserved.
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+*/
+
+// The OAuth2 sign-in in the browser (OAUTH2-PLAN.md, task 3.4), without GUI:
+// the steps of the core library in order, as oauth2-tool's login does them.
+//
+// 1. the client ID's form is checked offline (Microsoft: a UUID);
+// 2. the loopback listener is opened (the redirect URI and its port);
+// 3. the client registration is checked with the provider (ProbeClient), so
+//    a wrong client ID or secret is reported here, not as a provider's
+//    error page in the browser;
+// 4. the authorization URL (PKCE, state, login_hint: the account's user) is
+//    given to the progress function, and the browser is opened;
+// 5. the browser's redirect is waited for (time limit, stop token);
+// 6. the code is exchanged for the tokens.
+//
+// Run() blocks for the whole sign-in (minutes): an I/O thread calls it.  The
+// error is a TokenError, as the token manager reports it
+// (COAuth2Manager::Backend::sign_in): its message is one readable line.
+
+#ifndef __COAUTH2SIGNIN__MULBERRY__
+#define __COAUTH2SIGNIN__MULBERRY__
+
+#include "COAuth2Manager.h"
+
+#include "oauth2/Browser.h"
+
+#include <functional>
+#include <stop_token>
+#include <string>
+#include <vector>
+
+class COAuth2SignIn
+{
+public:
+	enum EStep
+	{
+		eChecking,		// the client registration is checked with the provider
+		eWaiting,		// the URL is known, the browser opened (or not): waiting for it
+		eExchanging		// the browser came back: the code is exchanged
+	};
+
+	struct Progress
+	{
+		EStep		step = eChecking;
+		std::string	url;				// eWaiting: the authorization URL
+		bool		browser_opened = false;	// eWaiting
+		std::string	browser_message;	// eWaiting, not opened: what was tried
+		long		timeout = 0;		// eWaiting: seconds
+	};
+
+	// Called on the sign-in's thread
+	typedef std::function<void(const Progress& progress)> ProgressFunction;
+
+	struct Settings
+	{
+		std::string				app_name;		// on the browser's last page
+		long					timeout = 300;	// seconds, for the browser
+		oauth2::HttpSettings	http;			// the stop token is Run()'s
+
+		// The core's functions; tests replace them
+		std::function<oauth2::BrowserLaunch(const std::string& url)>	browser;
+		std::function<bool(const oauth2::Provider& provider, const std::vector<std::string>& scopes,
+			const std::string& redirect_uri, const oauth2::HttpSettings& settings,
+			oauth2::TokenError& error)>									probe;
+		std::function<bool(const oauth2::TokenEndpoint& endpoint, const std::string& code,
+			const std::string& code_verifier, const std::string& redirect_uri,
+			const oauth2::HttpSettings& settings, oauth2::TokenResponse& response,
+			oauth2::TokenError& error)>									exchange;
+	};
+
+	// True with the token endpoint's answer; false with error (kind
+	// Cancelled for a stop)
+	static bool Run(const COAuth2Manager::Request& request, const Settings& settings,
+		const ProgressFunction& progress, std::stop_token stop, oauth2::TokenResponse& response,
+		oauth2::TokenError& error);
+
+	// "5 minutes", "1 minute", "30 seconds"
+	static std::string Duration(long seconds);
+};
+
+#endif

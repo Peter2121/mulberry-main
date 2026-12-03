@@ -33,10 +33,13 @@
 #include "cdstring.h"
 
 #include <map>
+#include <memory>
+#include <stop_token>
 #include <string>
 #include <utility>
 #include <vector>
 
+class CINETAccount;
 class CTextInputField;
 class JXStaticText;
 class JXTextButton;
@@ -49,7 +52,9 @@ public:
 							 const JCoordinate x, const JCoordinate y,
 							 const JCoordinate w, const JCoordinate h)
 		: CPrefsAuthPanel(enclosure, hSizing, vSizing, x, y, w, h),
-		  mUser(NULL), mProviderPopup(NULL), mChosen(NULL), mClientInfo(NULL), mClientBtn(NULL) {}
+		  mUser(NULL), mProviderPopup(NULL), mChosen(NULL), mClientInfo(NULL), mClientBtn(NULL), mSignInBtn(NULL),
+		  mSelf(std::make_shared<CPrefsAuthOAuth2*>(this)), mEnabled(true), mSigningIn(false) {}
+	virtual ~CPrefsAuthOAuth2();
 
 	virtual void OnCreate();
 
@@ -57,8 +62,9 @@ public:
 	virtual void	UpdateAuth(CAuthenticator* auth);
 	virtual void	UpdateItems(bool enable);
 
-	// The account's server, for Automatic: before SetAuth()
-	void			SetServer(const cdstring& server);
+	// The account's server, for Automatic, and its service, for the scopes
+	// of Sign In Now: before SetAuth()
+	void			SetAccount(const CINETAccount* account);
 
 protected:
 	CTextInputField*	mUser;
@@ -66,11 +72,19 @@ protected:
 	JXStaticText*		mChosen;
 	JXStaticText*		mClientInfo;
 	JXTextButton*		mClientBtn;
+	JXTextButton*		mSignInBtn;
 
 	cdstring			mServer;
+	std::vector<std::string>			mGroups;	// scope groups of the account's service
 	std::vector<std::pair<std::string, std::string> >	mChoices;	// (ID, title) of the popup
 	CPrefsOAuth2ClientDialog::SClient	mClient;	// the account's own
 	std::map<std::string, bool>			mInKeyring;	// client secret keys looked up (task 3.2c)
+
+	// Sign In Now (task 3.4)
+	std::shared_ptr<CPrefsAuthOAuth2*>	mSelf;		// NULL once destroyed: for the answer coming late
+	std::stop_source					mSignInStop;
+	bool								mEnabled;
+	bool								mSigningIn;
 
 	virtual void Receive(JBroadcaster* sender, const Message& message);
 
@@ -80,6 +94,10 @@ protected:
 	bool			InKeyring(const std::string& provider, const std::string& client_id);
 	void			Refresh();
 	void			OnClientSettings();
+	void			OnSignInNow();
+	void			SignInDone(const COAuth2Manager::Result& result, const std::string& provider,
+						const std::string& user);
+	void			UpdateSignInButton();
 };
 
 #endif

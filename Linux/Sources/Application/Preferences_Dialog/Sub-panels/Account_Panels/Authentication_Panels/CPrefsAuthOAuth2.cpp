@@ -17,8 +17,11 @@
 #include "CPrefsAuthOAuth2.h"
 
 #include "CAuthenticator.h"
+#include "CErrorDialog.h"
+#include "CINETAccount.h"
 #include "COAuth2AccountClient.h"
 #include "COAuth2Providers.h"
+#include "COAuth2Tokens.h"
 #include "CPasswordManager.h"
 #include "CTextField.h"
 
@@ -80,16 +83,31 @@ void CPrefsAuthOAuth2::OnCreate()
 		JXWidget::kFixedLeft, JXWidget::kFixedTop, 10,168, 150,25);
 	assert(mClientBtn != NULL);
 
+	// The sign-in in the browser, without connecting to the account's
+	// server (task 3.4)
+	mSignInBtn = new JXTextButton("Sign In Now", this,
+		JXWidget::kFixedLeft, JXWidget::kFixedTop, 170,168, 150,25);
+	assert(mSignInBtn != NULL);
+
 	BuildProviderPopup(COAuth2AccountClient::cAutomatic);
 
 	ListenTo(mUser);
 	ListenTo(mProviderPopup);
 	ListenTo(mClientBtn);
+	ListenTo(mSignInBtn);
 }
 
-void CPrefsAuthOAuth2::SetServer(const cdstring& server)
+CPrefsAuthOAuth2::~CPrefsAuthOAuth2()
 {
-	mServer = server;
+	// A sign-in still waited for: its answer is no longer wanted
+	*mSelf = NULL;
+	mSignInStop.request_stop();
+}
+
+void CPrefsAuthOAuth2::SetAccount(const CINETAccount* account)
+{
+	mServer = account->GetServerIP();
+	mGroups = COAuth2Tokens::ScopeGroups(account);
 }
 
 void CPrefsAuthOAuth2::SetAuth(CAuthenticator* auth)
@@ -128,6 +146,7 @@ void CPrefsAuthOAuth2::UpdateAuth(CAuthenticator* auth)
 
 void CPrefsAuthOAuth2::UpdateItems(bool enable)
 {
+	mEnabled = enable;
 	if (enable)
 	{
 		mUser->Activate();
@@ -140,6 +159,15 @@ void CPrefsAuthOAuth2::UpdateItems(bool enable)
 		mProviderPopup->Deactivate();
 		mClientBtn->Deactivate();
 	}
+	UpdateSignInButton();
+}
+
+void CPrefsAuthOAuth2::UpdateSignInButton()
+{
+	if (mEnabled && !mSigningIn)
+		mSignInBtn->Activate();
+	else
+		mSignInBtn->Deactivate();
 }
 
 void CPrefsAuthOAuth2::Receive(JBroadcaster* sender, const Message& message)
@@ -153,6 +181,11 @@ void CPrefsAuthOAuth2::Receive(JBroadcaster* sender, const Message& message)
 	if (sender == mClientBtn && message.Is(JXButton::kPushed))
 	{
 		OnClientSettings();
+		return;
+	}
+	if (sender == mSignInBtn && message.Is(JXButton::kPushed))
+	{
+		OnSignInNow();
 		return;
 	}
 	CPrefsAuthPanel::Receive(sender, message);
@@ -242,4 +275,80 @@ void CPrefsAuthOAuth2::OnClientSettings()
 	if (CPrefsOAuth2ClientDialog::PoseDialog(client.mProvider, mClient,
 			client.mSecret == COAuth2AccountClient::eSecretKeyring))
 		Refresh();
+}
+
+// The settings shown, not yet saved, are used: the refresh token is stored
+// at once (it belongs to the provider and the user, not to the preferences)
+void CPrefsAuthOAuth2::OnSignInNow()
+{
+	if (mSigningIn)
+		return;
+
+	COAuth2AccountClient::Settings settings;
+	GetSettings(settings);
+	if (settings.user.empty())
+	{
+		CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "OK", NULL, NULL, NULL,
+			"Enter the account's e-mail address first.", 1);
+		return;
+	}
+
+	const COAuth2AccountClient::SecretLookup keyring = [](const std::string& provider, const std::string& client_id,
+		std::string& secret)
+	{
+		CPasswordManager* manager = CPasswordManager::GetManager();
+		cdstring stored;
+		if (manager == NULL || !manager->GetSecret(CPasswordManager::ClientSecretKey(provider.c_str(),
+				client_id.c_str()), stored))
+			return false;
+		secret = stored.c_str();
+		if (stored.length())
+			::memset(stored.c_str_mod(), 0, stored.length());
+		return true;
+	};
+	COAuth2Manager::Request request;
+	std::string error;
+	if (!COAuth2AccountClient::MakeRequest(COAuth2Providers::Get(), settings, mClient.mClientSecret.c_str(), keyring,
+			mGroups, request, error))
+	{
+		CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "OK", NULL, NULL, NULL, error.c_str(), 1);
+		return;
+	}
+
+	const std::string provider = request.provider.name.empty() ? request.provider.id : request.provider.name;
+	const std::string user = request.user;
+	const std::shared_ptr<CPrefsAuthOAuth2*> self = mSelf;
+	mSignInStop = std::stop_source();
+	if (!COAuth2Tokens::GetAccessTokenAsync(request, true, mSignInStop.get_token(),
+			[self, provider, user](const COAuth2Manager::Result& result)
+			{
+				if (*self != NULL)
+					(*self)->SignInDone(result, provider, user);
+			}))
+		return;
+	mSigningIn = true;
+	UpdateSignInButton();
+}
+
+void CPrefsAuthOAuth2::SignInDone(const COAuth2Manager::Result& result, const std::string& provider,
+	const std::string& user)
+{
+	mSigningIn = false;
+	UpdateSignInButton();
+
+	switch (result.status)
+	{
+	case COAuth2Manager::eOK:
+	{
+		const std::string text = "Signed in to " + provider + " as " + user + ".";
+		CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Note, "OK", NULL, NULL, NULL, text.c_str(), 1, false);
+		break;
+	}
+	case COAuth2Manager::eCancelled:
+		break;
+	default:
+		CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "OK", NULL, NULL, NULL,
+			result.message.c_str(), 1);
+		break;
+	}
 }

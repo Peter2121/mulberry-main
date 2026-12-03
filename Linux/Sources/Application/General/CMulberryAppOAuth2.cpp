@@ -29,9 +29,13 @@
 #include "CErrorDialog.h"
 #include "COAuth2ClientSecrets.h"
 #include "COAuth2Providers.h"
+#include "COAuth2SignInDialog.h"
+#include "COAuth2Tokens.h"
 #include "CPasswordManagerKeyring.h"
 #include "CPreferences.h"
 #include "CSecretStore.h"
+
+#include "MainLoop.h"
 
 #include "oauth2/Paths.h"
 
@@ -124,6 +128,31 @@ void WipeAccounts(std::vector<COAuth2ClientSecrets::Account>& accounts)
 }
 
 } // namespace
+
+// The token manager asks for a sign-in on its own thread: the dialog is
+// shown on the main thread, which that thread waits for (pattern 6.2; the
+// main thread never waits for the manager, rule R5)
+void CMulberryApp::InstallOAuth2SignIn()
+{
+	COAuth2Tokens::SetSignInHandler([](const COAuth2Manager::Request& request, std::stop_token stop,
+		oauth2::TokenResponse& response, oauth2::TokenError& error)
+	{
+		auto answer = mx::this_thread::sync_wait(mx::schedule(mulberry::async::Main().GetScheduler())
+			| mx::then([&request, &stop, &response, &error]()
+			{
+				return COAuth2SignInDialog::PoseDialog(request, stop, response, error);
+			}));
+		if (!answer)
+		{
+			// The main loop finished: the application is quitting
+			error = oauth2::TokenError();
+			error.kind = oauth2::TokenError::Kind::Cancelled;
+			error.message = "cancelled";
+			return false;
+		}
+		return std::get<0>(*answer);
+	});
+}
 
 bool CMulberryApp::LoadOAuth2Providers(bool keyring)
 {

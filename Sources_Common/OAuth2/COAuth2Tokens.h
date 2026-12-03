@@ -28,7 +28,10 @@
 #define __COAUTH2TOKENS__MULBERRY__
 
 #include "COAuth2Manager.h"
+#include "COAuth2SignIn.h"
 
+#include <functional>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -43,6 +46,24 @@ public:
 	// At quit, after mulberry::async::Shutdown(): what runs is stopped and
 	// waited for
 	static void Stop();
+
+	// The sign-in in the browser (task 3.4), given by the GUI layer at start
+	// (rule R6): called on a manager's thread, never the main thread.
+	// Without it a sign-in fails ("no sign-in is possible here").
+	typedef std::function<bool(const COAuth2Manager::Request& request, std::stop_token stop,
+		oauth2::TokenResponse& response, oauth2::TokenError& error)> SignInHandler;
+	static void SetSignInHandler(SignInHandler handler);
+
+	// The settings of a sign-in: the application's name on the browser's
+	// last page, 5 minutes for the browser
+	static COAuth2SignIn::Settings SignInSettings();
+
+	// GetAccessToken() for the main thread (the preferences' Sign In Now):
+	// waits on an I/O thread, then calls done on the main thread, unless the
+	// application quits first.  stop ends the wait (eCancelled).  False when
+	// nothing was started (the application is quitting): done is not called.
+	static bool GetAccessTokenAsync(const COAuth2Manager::Request& request, bool interactive,
+		std::stop_token stop, std::function<void(const COAuth2Manager::Result& result)> done);
 
 	// The scope groups of the account's service: "mail", "calendar" or
 	// "contacts"

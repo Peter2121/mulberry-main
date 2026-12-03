@@ -1,0 +1,167 @@
+/*
+    Copyright (c) 2026 Mulberry contributors. All rights reserved.
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+*/
+
+#include "COAuth2SignIn.h"
+
+#include "oauth2/Authorization.h"
+#include "oauth2/Listener.h"
+#include "oauth2/Pkce.h"
+#include "oauth2/Random.h"
+
+namespace
+{
+
+typedef oauth2::TokenError::Kind Kind;
+
+bool Fail(oauth2::TokenError& error, Kind kind, const std::string& message)
+{
+	error = oauth2::TokenError();
+	error.kind = kind;
+	error.message = message;
+	return false;
+}
+
+bool Cancelled(oauth2::TokenError& error)
+{
+	return Fail(error, Kind::Cancelled, "cancelled");
+}
+
+} // namespace
+
+std::string COAuth2SignIn::Duration(long seconds)
+{
+	if (seconds >= 60 && seconds % 60 == 0)
+		return std::to_string(seconds / 60) + (seconds == 60 ? " minute" : " minutes");
+	return std::to_string(seconds) + (seconds == 1 ? " second" : " seconds");
+}
+
+bool COAuth2SignIn::Run(const COAuth2Manager::Request& request, const Settings& settings,
+	const ProgressFunction& progress, std::stop_token stop, oauth2::TokenResponse& response,
+	oauth2::TokenError& error)
+{
+	const oauth2::Provider& provider = request.provider;
+	oauth2::HttpSettings http = settings.http;
+	http.stop = stop;
+
+	// 1. The client ID, offline
+	if (provider.client_id.empty())
+		return Fail(error, Kind::Config, "no client ID");
+	std::string form_error;
+	if (!oauth2::CheckClientIdFormat(provider, form_error))
+		return Fail(error, Kind::Config, form_error);
+
+	// 2. The listener: its port is in the redirect URI
+	oauth2::LoopbackListener listener;
+	std::string listen_error;
+	if (!listener.Open(provider.redirect, listen_error, http.log))
+		return Fail(error, Kind::Config, "cannot wait for the browser: " + listen_error);
+	const std::string redirect_uri = listener.RedirectUri();		// kept: Wait() forgets it
+
+	// 3. The registration, with the provider
+	if (progress)
+	{
+		Progress step;
+		step.step = eChecking;
+		progress(step);
+	}
+	oauth2::TokenError probe_error;
+	const bool registered = settings.probe ?
+		settings.probe(provider, request.scopes, redirect_uri, http, probe_error) :
+		oauth2::ProbeClient(provider, request.scopes, redirect_uri, http, probe_error);
+	if (stop.stop_requested())
+		return Cancelled(error);
+	if (!registered)
+	{
+		// An OAuth2 error here is always a refused client; Microsoft's
+		// "unknown client" (AADSTS700016...) is not an invalid_client, but
+		// is reported as the client's problem all the same (the original
+		// error stays in the message)
+		error = probe_error;
+		if (error.kind == Kind::OAuth && !error.IsClientProblem())
+			error.error = "invalid_client";
+		return false;
+	}
+
+	// 4. The URL, the browser
+	const oauth2::Pkce pkce = oauth2::MakePkce();
+	const std::string state = oauth2::MakeState();
+	oauth2::AuthorizationRequest authorization;
+	authorization.scopes = request.scopes;
+	authorization.redirect_uri = redirect_uri;
+	authorization.state = state;
+	if (provider.pkce)
+		authorization.code_challenge = pkce.challenge;
+	authorization.login_hint = request.user;
+	const std::string url = oauth2::BuildAuthorizationUrl(provider, authorization);
+
+	const oauth2::BrowserLaunch launch = settings.browser ? settings.browser(url) : oauth2::OpenBrowser(url, http.log);
+	if (progress)
+	{
+		Progress step;
+		step.step = eWaiting;
+		step.url = url;
+		step.browser_opened = launch.opened;
+		step.browser_message = launch.message;
+		step.timeout = settings.timeout;
+		progress(step);
+	}
+
+	// 5. The browser's answer
+	oauth2::ListenerSettings wait;
+	wait.app_name = settings.app_name;
+	wait.timeout = settings.timeout;
+	wait.stop = stop;
+	wait.log = http.log;
+	const oauth2::RedirectResult redirect = listener.Wait(state, wait);
+	switch (redirect.outcome)
+	{
+	case oauth2::RedirectResult::Outcome::Code:
+		break;
+	case oauth2::RedirectResult::Outcome::Error:
+		error = oauth2::TokenError();
+		error.kind = Kind::OAuth;
+		error.error = redirect.error;
+		error.description = redirect.error_description;
+		error.uri = redirect.error_uri;
+		error.message = "the provider did not sign you in: " + redirect.error +
+			(redirect.error_description.empty() ? std::string() : ": " + redirect.error_description);
+		return false;
+	case oauth2::RedirectResult::Outcome::Timeout:
+		return Fail(error, Kind::Timeout, "no answer from the browser within " + Duration(settings.timeout));
+	case oauth2::RedirectResult::Outcome::Cancelled:
+		return Cancelled(error);
+	default:
+		return Fail(error, Kind::Protocol, redirect.message);
+	}
+	if (stop.stop_requested())
+		return Cancelled(error);
+
+	// 6. The tokens
+	if (progress)
+	{
+		Progress step;
+		step.step = eExchanging;
+		progress(step);
+	}
+	const oauth2::TokenEndpoint endpoint = oauth2::TokenEndpointOf(provider);
+	const std::string verifier = provider.pkce ? pkce.verifier : std::string();
+	const bool exchanged = settings.exchange ?
+		settings.exchange(endpoint, redirect.code, verifier, redirect_uri, http, response, error) :
+		oauth2::ExchangeCode(endpoint, redirect.code, verifier, redirect_uri, http, response, error);
+	if (!exchanged && error.kind == Kind::OAuth && error.RequiresSignIn())
+		error.message = "the code from the browser was refused: " + error.message;
+	return exchanged;
+}

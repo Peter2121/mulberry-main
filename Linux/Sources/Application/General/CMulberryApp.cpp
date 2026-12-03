@@ -740,6 +740,7 @@ void CMulberryApp::OpenUp(bool first_time)
 		Quit();
 		return;
 	}
+	InstallOAuth2SignIn();
 
 	// The secret store, once per run (OAUTH2-PLAN.md, tasks 2.5 and 2.8):
 	// --no-keyring opens no keyring (secrets in memory for this session);

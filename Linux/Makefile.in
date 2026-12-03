@@ -50,6 +50,8 @@ OBJS = \
 	../Sources_Common/OAuth2/COAuth2AccountClient$O \
 	../Sources_Common/OAuth2/COAuth2ClientSecrets$O \
 	../Sources_Common/OAuth2/COAuth2Manager$O \
+	../Sources_Common/OAuth2/COAuth2SignIn$O \
+	Sources/Application/Other_Dialogs/COAuth2SignInDialog$O \
 	../Sources_Common/OAuth2/COAuth2Tokens$O \
 	Sources/Application/General/CSplashScreen$O \
 	Sources/Application/General/CAboutDialog$O \
@@ -995,7 +997,8 @@ uninstall:
 clean:
 	-rm -rf $(OBJS) $(PROGRAM) $(KEYRING_TEST) $(KEYRING_TOOL) $(SECRET_SERVICE_TEST) $(SECRET_SERVICE_TOOL) \
 		$(STORE_CHOICE_TEST) $(MX_TEST) $(ASYNC_TEST) $(OAUTH2_PROVIDERS_TEST) \
-		$(OAUTH2_ACCOUNT_CLIENT_TEST) $(OAUTH2_CLIENT_SECRETS_TEST) $(OAUTH2_MANAGER_TEST) *~
+		$(OAUTH2_ACCOUNT_CLIENT_TEST) $(OAUTH2_CLIENT_SECRETS_TEST) $(OAUTH2_MANAGER_TEST) \
+		$(OAUTH2_SIGN_IN_TEST) *~
 
 #
 # Tests of the keyring file (CKeyringFile, OAUTH2-PLAN.md task 2.3): built
@@ -1169,8 +1172,25 @@ $(OAUTH2_MANAGER_TEST): $(OAUTH2_MANAGER_SOURCES) ../Sources_Common/OAuth2/COAut
 check-oauth2-manager: $(OAUTH2_MANAGER_TEST)
 	./$(OAUTH2_MANAGER_TEST)
 
+#
+# The OAuth2 sign-in in the browser (COAuth2SignIn, task 3.4): the steps,
+# the browser's answers, errors and cancellation, with the real loopback
+# listener, a fake browser, client check and code exchange; no GUI
+#
+OAUTH2_SIGN_IN_TEST = oauth2-sign-in-test$E
+OAUTH2_SIGN_IN_SOURCES = ../Sources_Common/OAuth2/Tests/COAuth2SignInTest.cpp \
+	../Sources_Common/OAuth2/COAuth2SignIn.cpp
+
+$(OAUTH2_SIGN_IN_TEST): $(OAUTH2_SIGN_IN_SOURCES) ../Sources_Common/OAuth2/COAuth2SignIn.h \
+		../Sources_Common/OAuth2/COAuth2Manager.h @OAUTH2_LIBS@
+	$(CXX) @CXXFLAGS@ -Wall -Wextra -I../Sources_Common/OAuth2 @OAUTH2_CPPFLAGS@ \
+		-o $@ $(OAUTH2_SIGN_IN_SOURCES) @OAUTH2_LIBS@ @OAUTH2_SYS_LIBS@ -lpthread @OAUTH2_TOOL_LIBS@
+
+check-oauth2-sign-in: $(OAUTH2_SIGN_IN_TEST)
+	./$(OAUTH2_SIGN_IN_TEST)
+
 check: check-keyring check-store-choice check-secret-service check-mx-execution check-async check-oauth2-providers \
-	check-oauth2-account-client check-oauth2-client-secrets check-oauth2-manager
+	check-oauth2-account-client check-oauth2-client-secrets check-oauth2-manager check-oauth2-sign-in
 
 distclean:
 	-$(MAKE) clean
