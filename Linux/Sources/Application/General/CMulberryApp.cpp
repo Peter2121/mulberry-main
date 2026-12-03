@@ -110,6 +110,7 @@
 CMulberryApp* CMulberryApp::sApp = NULL;
 CMulberryMDIServer*	CMulberryApp::sMDIServer = NULL;
 bool CMulberryApp::mQuitting = false;
+int CMulberryApp::sExitStatus = 0;
 
 extern cdstring openpreffile;
 extern cdstrvect openurls;
@@ -723,6 +724,17 @@ void CMulberryApp::OpenUp(bool first_time)
 	// Initialize libsodium for keyring encryption
 	if (sodium_init() < 0)
 		CLOG_LOGTHROW(CGeneralException, -1L);
+
+	// The OAuth2 provider files, once per run, before the keyring and any
+	// account (OAUTH2-PLAN.md, section 7, task 3.2a): their permissions,
+	// and the keyring file's, are checked first; an invalid file ends the
+	// application here
+	if (!LoadOAuth2Providers(!no_keyring))
+	{
+		sExitStatus = 1;
+		Quit();
+		return;
+	}
 
 	// The secret store, once per run (OAUTH2-PLAN.md, tasks 2.5 and 2.8):
 	// --no-keyring opens no keyring (secrets in memory for this session);

@@ -144,7 +144,8 @@ int main(int argc, char* argv[])
 		cout << "Nonstandard exception caught. Hrm. " << std::endl;
 	}
 
-	return 0;
+	// Non-zero when the application could not start (task 3.2a)
+	return CMulberryApp::sExitStatus;
 }
 
 void ParseTextOptions(const int argc, char* argv[])

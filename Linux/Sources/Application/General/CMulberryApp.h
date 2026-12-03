@@ -61,6 +61,7 @@ public:
 	static CMulberryApp*		sApp;			// This application
 	static CMulberryMDIServer*	sMDIServer;		// MDI server
 	static bool					mQuitting;
+	static int					sExitStatus;	// Of the process: non-zero when it cannot start (task 3.2a)
 
 	CMulberryApp(int *argc, char* argv[]);
 	virtual ~CMulberryApp();
@@ -118,6 +119,7 @@ public:
 	bool OpenKeyringFile();						// The keyring file's passphrase: false for Quit
 	void WeakPassphrase(class CPasswordManagerKeyring& manager, unsigned missing);	// Task 2.5c
 	bool MigrateStoredPasswords();				// Passwords in the preferences file: false for Quit (task 2.7)
+	bool LoadOAuth2Providers(bool keyring);		// The OAuth2 provider files: false to exit (task 3.2a)
 	virtual void CloseDown();					// Terminate
 	
 			bool CloseAllDocuments();

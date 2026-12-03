@@ -46,6 +46,9 @@ public:
 	// Whether the keyring file exists, without a manager (task 2.5)
 	static bool KeyringFileExists();
 
+	// The keyring file (its permissions are checked at start, task 3.2a)
+	static cdstring KeyringPath();
+
 	// A new, empty keyring file with this passphrase, made the active
 	// manager (task 2.5).  False when one is active already, the file
 	// exists, or it cannot be written.
@@ -73,8 +76,6 @@ protected:
 
 private:
 	std::unique_ptr<CKeyringStore>	mStore;
-
-	static cdstring KeyringPath();
 
 	CPasswordManagerKeyring();
 	virtual ~CPasswordManagerKeyring();
