@@ -25,7 +25,8 @@
 // - the client ID: the account's own, else the provider files' (the user
 //   file over the system file);
 // - the secret belongs to a (provider, client ID): the account's own when
-//   one was typed, else the keyring's, else the provider files' when the
+//   one was typed (stored in the keyring at the dialog's OK), else the
+//   keyring's, else the provider files' when the
 //   files' client is the one in use, else none (a public client).
 
 #ifndef __COAUTH2ACCOUNTCLIENT__MULBERRY__
@@ -71,7 +72,7 @@ public:
 	enum ESecret
 	{
 		eSecretNone,				// a public client
-		eSecretOwn,					// typed for the account
+		eSecretOwn,					// typed for the account, stored at OK (task 3.2c)
 		eSecretKeyring,				// stored for (provider, client ID)
 		eSecretFile
 	};
@@ -113,8 +114,10 @@ public:
 
 	// The client and its secret, a sentence or two ("Client from
 	// ~/.config/...; secret in that file."); system_file is the file
-	// expected when there is none (eNoConfiguration)
-	std::string ClientText(const Settings& settings, const std::string& system_file) const;
+	// expected when there is none (eNoConfiguration); session_only: the
+	// secrets are kept in memory, not in a keyring
+	std::string ClientText(const Settings& settings, const std::string& system_file,
+		bool session_only = false) const;
 };
 
 #endif

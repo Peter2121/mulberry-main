@@ -45,8 +45,9 @@ cdstring FieldText(const JXInputField* field)
 
 } // namespace
 
-CPrefsOAuth2ClientDialog::CPrefsOAuth2ClientDialog(JXDirector* supervisor, const oauth2::Provider* provider)
-	: CDialogDirector(supervisor), mProvider(provider), mClientID(NULL), mClientSecret(NULL), mTenant(NULL),
+CPrefsOAuth2ClientDialog::CPrefsOAuth2ClientDialog(JXDirector* supervisor, const oauth2::Provider* provider,
+	bool secret_stored)
+	: CDialogDirector(supervisor), mProvider(provider), mSecretStored(secret_stored), mClientID(NULL), mClientSecret(NULL), mTenant(NULL),
 	  mHint(NULL), mOKBtn(NULL), mCancelBtn(NULL)
 {
 }
@@ -54,7 +55,7 @@ CPrefsOAuth2ClientDialog::CPrefsOAuth2ClientDialog(JXDirector* supervisor, const
 void CPrefsOAuth2ClientDialog::OnCreate()
 {
 	const int width = 520;
-	const int height = 300;
+	const int height = 330;
 
 	JXWindow* window = new JXWindow(this, width, height, "");
 	assert(window != NULL);
@@ -78,11 +79,16 @@ void CPrefsOAuth2ClientDialog::OnCreate()
 	else
 		text = "Fill these in only when this account has its own client registration with its provider. "
 			"Empty fields use the provider files.";
+	if (mSecretStored)
+		text += " The keyring holds this client's secret: type one only to replace it, for every account "
+			"using this client.";
+	else
+		text += " A secret is stored in the keyring at OK, for every account using this client.";
 	JXStaticText* message = new JXStaticText(text.c_str(), kTrue, kFalse, NULL, frame,
-		JXWidget::kHElastic, JXWidget::kFixedTop, 15, 10, width - 30, 85);
+		JXWidget::kHElastic, JXWidget::kFixedTop, 15, 10, width - 30, 115);
 	assert(message != NULL);
 
-	int y = 105;
+	int y = 135;
 	JXStaticText* label = new JXStaticText("Client ID:", frame,
 		JXWidget::kFixedLeft, JXWidget::kFixedTop, 15, y + 2, 95, 20);
 	assert(label != NULL);
@@ -185,9 +191,9 @@ void CPrefsOAuth2ClientDialog::Receive(JBroadcaster* sender, const Message& mess
 	CDialogDirector::Receive(sender, message);
 }
 
-bool CPrefsOAuth2ClientDialog::PoseDialog(const oauth2::Provider* provider, SClient& client)
+bool CPrefsOAuth2ClientDialog::PoseDialog(const oauth2::Provider* provider, SClient& client, bool secret_stored)
 {
-	CPrefsOAuth2ClientDialog* dlog = new CPrefsOAuth2ClientDialog(JXGetApplication(), provider);
+	CPrefsOAuth2ClientDialog* dlog = new CPrefsOAuth2ClientDialog(JXGetApplication(), provider, secret_stored);
 	dlog->OnCreate();
 	dlog->SetClient(client);
 	if (dlog->DoModal(false) == kDialogClosed_OK)

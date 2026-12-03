@@ -48,14 +48,16 @@ public:
 		cdstring	mTenant;
 	};
 
-	CPrefsOAuth2ClientDialog(JXDirector* supervisor, const oauth2::Provider* provider);
+	CPrefsOAuth2ClientDialog(JXDirector* supervisor, const oauth2::Provider* provider, bool secret_stored);
 
-	// provider: the account's provider, NULL when unknown.  True with the
-	// new values: OK.
-	static bool PoseDialog(const oauth2::Provider* provider, SClient& client);
+	// provider: the account's provider, NULL when unknown; secret_stored: the
+	// keyring holds the secret of the account's client (task 3.2c).  True
+	// with the new values: OK.
+	static bool PoseDialog(const oauth2::Provider* provider, SClient& client, bool secret_stored);
 
 protected:
 	const oauth2::Provider*			mProvider;
+	bool							mSecretStored;
 	CInputField<JXInputField>*		mClientID;
 	CInputField<JXPasswordInput>*	mClientSecret;
 	CInputField<JXInputField>*		mTenant;

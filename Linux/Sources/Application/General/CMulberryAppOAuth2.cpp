@@ -18,13 +18,20 @@
 // 3.2a): the dialogs around COAuth2Providers.  Permission findings are
 // warnings (Fix Permissions, Continue); an invalid file stops the
 // application.  Everything shown is also written on standard error.
+//
+// The accounts' own client secrets at the preferences dialog's OK (task
+// 3.2c): COAuth2ClientSecrets decides, the password manager stores.
 
 #include "CMulberryApp.h"
 
 #include "CAppIdentity.h"
+#include "CAuthenticator.h"
 #include "CErrorDialog.h"
+#include "COAuth2ClientSecrets.h"
 #include "COAuth2Providers.h"
 #include "CPasswordManagerKeyring.h"
+#include "CPreferences.h"
+#include "CSecretStore.h"
 
 #include "oauth2/Paths.h"
 
@@ -74,6 +81,48 @@ bool ShowFindings(const std::vector<oauth2::PermissionIssue>& issues, const std:
 		text.c_str(), fixable ? 2 : 1) == CErrorDialog::eBtn1 && fixable;
 }
 
+// The OAuth2 accounts of a list, with their authenticators
+template <class T> void CollectOAuth2(const std::vector<T*>& list, std::vector<COAuth2ClientSecrets::Account>& accounts,
+	std::vector<CAuthenticatorOAuth2*>& authenticators)
+{
+	for (T* acct : list)
+	{
+		if (acct == NULL || acct->GetAuthenticatorType() != CAuthenticator::eOAuth2)
+			continue;
+		CAuthenticatorOAuth2* oauth2 = dynamic_cast<CAuthenticatorOAuth2*>(acct->GetAuthenticator().GetAuthenticator());
+		if (oauth2 == NULL)
+			continue;
+
+		COAuth2ClientSecrets::Account account;
+		account.name = std::string(acct->GetName().c_str()) + " (" + acct->GetServerTypeString() + ")";
+		account.settings.provider = oauth2->GetProvider().c_str();
+		account.settings.client_id = oauth2->GetClientID().c_str();
+		account.settings.tenant = oauth2->GetTenant().c_str();
+		account.settings.server = acct->GetServerIP().c_str();
+		account.settings.user = oauth2->GetUID().c_str();
+		account.typed_secret = oauth2->GetClientSecret().c_str();
+		accounts.push_back(account);
+		authenticators.push_back(oauth2);
+	}
+}
+
+void CollectOAuth2(CPreferences& prefs, std::vector<COAuth2ClientSecrets::Account>& accounts,
+	std::vector<CAuthenticatorOAuth2*>& authenticators)
+{
+	CollectOAuth2(prefs.mMailAccounts.GetValue(), accounts, authenticators);
+	CollectOAuth2(prefs.mSMTPAccounts.GetValue(), accounts, authenticators);
+	CollectOAuth2(prefs.mRemoteAccounts.GetValue(), accounts, authenticators);
+	CollectOAuth2(prefs.mSIEVEAccounts.GetValue(), accounts, authenticators);
+	CollectOAuth2(prefs.mAddressAccounts.GetValue(), accounts, authenticators);
+	CollectOAuth2(prefs.mCalendarAccounts.GetValue(), accounts, authenticators);
+}
+
+void WipeAccounts(std::vector<COAuth2ClientSecrets::Account>& accounts)
+{
+	for (COAuth2ClientSecrets::Account& account : accounts)
+		CSecretStore::Wipe(account.typed_secret);
+}
+
 } // namespace
 
 bool CMulberryApp::LoadOAuth2Providers(bool keyring)
@@ -117,4 +166,64 @@ bool CMulberryApp::LoadOAuth2Providers(bool keyring)
 	}
 
 	return true;
+}
+
+std::set<std::string> CMulberryApp::OAuth2ClientKeysInUse(const CPreferences& prefs)
+{
+	// Read only: the authenticators are not changed
+	std::vector<COAuth2ClientSecrets::Account> accounts;
+	std::vector<CAuthenticatorOAuth2*> authenticators;
+	CollectOAuth2(const_cast<CPreferences&>(prefs), accounts, authenticators);
+	const std::set<std::string> keys = COAuth2ClientSecrets::KeysInUse(COAuth2Providers::Get(), accounts);
+	WipeAccounts(accounts);
+	return keys;
+}
+
+void CMulberryApp::ApplyOAuth2ClientSecrets(CPreferences& prefs, const std::set<std::string>& before)
+{
+	std::vector<COAuth2ClientSecrets::Account> accounts;
+	std::vector<CAuthenticatorOAuth2*> authenticators;
+	CollectOAuth2(prefs, accounts, authenticators);
+	COAuth2ClientSecrets::Plan plan = COAuth2ClientSecrets::Decide(COAuth2Providers::Get(), before, accounts);
+	WipeAccounts(accounts);
+
+	CPasswordManager* manager = CPasswordManager::GetManager();
+	std::vector<std::string> problems = plan.refused;
+
+	// Stored: the accounts then forget their copy; not stored: they keep it
+	// (the panel says it is not stored yet), and the user is told
+	for (COAuth2ClientSecrets::Store& entry : plan.store)
+	{
+		if (manager != NULL && manager->SetSecret(entry.key.c_str(), entry.secret.c_str()))
+		{
+			for (size_t index : entry.accounts)
+				authenticators[index]->SetClientSecret(cdstring::null_str);
+		}
+		else
+		{
+			std::string names;
+			for (size_t index : entry.accounts)
+				names += (names.empty() ? "" : ", ") + accounts[index].name;
+			problems.push_back(names + ": the client secret could not be stored in the keyring" +
+				(CPasswordManager::SecretsHeld() ?
+					" (it is not changed until the passwords of the preferences file are moved to it)" : "") + ".");
+		}
+		CSecretStore::Wipe(entry.secret);
+	}
+
+	// No longer used by any account
+	for (const std::string& key : plan.remove)
+	{
+		if (manager == NULL || !manager->RemoveSecret(key.c_str()))
+			std::fprintf(stderr, "%s: warning: the unused client secret %s could not be removed from the keyring\n",
+				CAppIdentity::Get().name.c_str(), key.c_str());
+	}
+
+	if (!problems.empty())
+	{
+		std::string text = "OAuth2 client secrets:";
+		for (const std::string& problem : problems)
+			text += "\n\n" + problem;
+		CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "OK", NULL, NULL, NULL, text.c_str(), 1);
+	}
 }

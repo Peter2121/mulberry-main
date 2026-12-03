@@ -1793,12 +1793,23 @@ bool CMulberryApp::DoPreferences()
 				}
 			}
 			
+			// The OAuth2 client secrets in use before (task 3.2c); none when
+			// another preferences file was loaded: its secrets are not the
+			// old file's
+			std::set<std::string> oauth2_before;
+			if (!dlog->GetLoadedNewPrefs())
+				oauth2_before = OAuth2ClientKeysInUse(*CPreferences::sPrefs);
+
 			// Now force update of prefs
 			dlog->UpdatePrefs();
 
 			// Passwords no longer kept in the keyring are removed now (task 2.6)
 			if (CPasswordManager::GetManager() != NULL)
 				CPasswordManager::GetManager()->ForgetPasswords(*CPreferences::sPrefs);
+
+			// Client secrets typed in the dialog stored, unused ones removed
+			// (task 3.2c); never on Cancel
+			ApplyOAuth2ClientSecrets(*CPreferences::sPrefs, oauth2_before);
 
 			// Force colour change if required
 			UpdateSelectionColour();

@@ -164,6 +164,7 @@ int main(int argc, char* argv[])
 	CHECK(asked == "google:g-client");
 	CHECK(client.mSecret == Client::eSecretKeyring);
 	CHECK(Contains(client.ClientText(settings, cSystemFile), "; secret in the keyring."));
+	CHECK(Contains(client.ClientText(settings, cSystemFile, true), "; secret kept for this session only."));
 
 	// --- Microsoft chosen, the user file's client without a secret
 	settings = Account("microsoft", "outlook.office365.com", "a@outlook.com");
@@ -184,7 +185,7 @@ int main(int argc, char* argv[])
 	settings.own_secret = true;
 	client = Client::Describe(config, settings);
 	CHECK(client.mSecret == Client::eSecretOwn);
-	CHECK(client.ClientText(settings, cSystemFile) == "This account's own client; secret entered for this account.");
+	CHECK(client.ClientText(settings, cSystemFile) == "This account's own client; new secret, stored in the keyring at OK.");
 
 	// The own client ID equal to the files': the files' secret applies
 	settings.client_id = "g-client";

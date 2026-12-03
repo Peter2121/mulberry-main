@@ -48,6 +48,7 @@ OBJS = \
 	../Sources_Common/Application/General/CAppIdentity$O \
 	../Sources_Common/OAuth2/COAuth2Providers$O \
 	../Sources_Common/OAuth2/COAuth2AccountClient$O \
+	../Sources_Common/OAuth2/COAuth2ClientSecrets$O \
 	Sources/Application/General/CSplashScreen$O \
 	Sources/Application/General/CAboutDialog$O \
 	Sources/Application/General/CPeriodicCheck$O \
@@ -992,7 +993,7 @@ uninstall:
 clean:
 	-rm -rf $(OBJS) $(PROGRAM) $(KEYRING_TEST) $(KEYRING_TOOL) $(SECRET_SERVICE_TEST) $(SECRET_SERVICE_TOOL) \
 		$(STORE_CHOICE_TEST) $(MX_TEST) $(ASYNC_TEST) $(OAUTH2_PROVIDERS_TEST) \
-		$(OAUTH2_ACCOUNT_CLIENT_TEST) *~
+		$(OAUTH2_ACCOUNT_CLIENT_TEST) $(OAUTH2_CLIENT_SECRETS_TEST) *~
 
 #
 # Tests of the keyring file (CKeyringFile, OAUTH2-PLAN.md task 2.3): built
@@ -1132,8 +1133,25 @@ $(OAUTH2_ACCOUNT_CLIENT_TEST): $(OAUTH2_ACCOUNT_CLIENT_SOURCES) ../Sources_Commo
 check-oauth2-account-client: $(OAUTH2_ACCOUNT_CLIENT_TEST)
 	./$(OAUTH2_ACCOUNT_CLIENT_TEST) ../Libraries/OAuth2/data/oauth2-providers.conf.json
 
+#
+# The accounts' own client secrets in the keyring (COAuth2ClientSecrets,
+# task 3.2c): what OK stores, refuses and removes; no keyring, no GUI
+#
+OAUTH2_CLIENT_SECRETS_TEST = oauth2-client-secrets-test$E
+OAUTH2_CLIENT_SECRETS_SOURCES = ../Sources_Common/OAuth2/Tests/COAuth2ClientSecretsTest.cpp \
+	../Sources_Common/OAuth2/COAuth2ClientSecrets.cpp ../Sources_Common/OAuth2/COAuth2AccountClient.cpp \
+	../Sources_Common/Mail/Control/CSecretStore.cpp
+
+$(OAUTH2_CLIENT_SECRETS_TEST): $(OAUTH2_CLIENT_SECRETS_SOURCES) ../Sources_Common/OAuth2/COAuth2ClientSecrets.h \
+		../Sources_Common/OAuth2/COAuth2AccountClient.h @OAUTH2_LIBS@
+	$(CXX) @CXXFLAGS@ -Wall -I../Sources_Common/OAuth2 -I../Sources_Common/Mail/Control @OAUTH2_CPPFLAGS@ \
+		-o $@ $(OAUTH2_CLIENT_SECRETS_SOURCES) @OAUTH2_LIBS@ @OAUTH2_SYS_LIBS@ @OAUTH2_TOOL_LIBS@
+
+check-oauth2-client-secrets: $(OAUTH2_CLIENT_SECRETS_TEST)
+	./$(OAUTH2_CLIENT_SECRETS_TEST) ../Libraries/OAuth2/data/oauth2-providers.conf.json
+
 check: check-keyring check-store-choice check-secret-service check-mx-execution check-async check-oauth2-providers \
-	check-oauth2-account-client
+	check-oauth2-account-client check-oauth2-client-secrets
 
 distclean:
 	-$(MAKE) clean

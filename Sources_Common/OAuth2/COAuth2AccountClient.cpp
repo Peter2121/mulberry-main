@@ -138,7 +138,8 @@ std::string COAuth2AccountClient::ProviderText() const
 	return "-> none found";
 }
 
-std::string COAuth2AccountClient::ClientText(const Settings& settings, const std::string& system_file) const
+std::string COAuth2AccountClient::ClientText(const Settings& settings, const std::string& system_file,
+	bool session_only) const
 {
 	switch (mProviderState)
 	{
@@ -185,10 +186,10 @@ std::string COAuth2AccountClient::ClientText(const Settings& settings, const std
 		text += "; no secret (public client).";
 		break;
 	case eSecretOwn:
-		text += "; secret entered for this account.";
+		text += session_only ? "; new secret, kept for this session at OK." : "; new secret, stored in the keyring at OK.";
 		break;
 	case eSecretKeyring:
-		text += "; secret in the keyring.";
+		text += session_only ? "; secret kept for this session only." : "; secret in the keyring.";
 		break;
 	case eSecretFile:
 		if (mSecretFile == mClientFile)

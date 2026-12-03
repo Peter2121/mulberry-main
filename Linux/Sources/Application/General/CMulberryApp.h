@@ -24,6 +24,9 @@
 
 #include <JString.h>
 #include <JFontStyle.h>
+
+#include <set>
+#include <string>
 #include "CMainMenu.h"
 
 #include "cdmutex.h"
@@ -120,6 +123,10 @@ public:
 	void WeakPassphrase(class CPasswordManagerKeyring& manager, unsigned missing);	// Task 2.5c
 	bool MigrateStoredPasswords();				// Passwords in the preferences file: false for Quit (task 2.7)
 	bool LoadOAuth2Providers(bool keyring);		// The OAuth2 provider files: false to exit (task 3.2a)
+	// The accounts' own OAuth2 client secrets at the preferences dialog's OK
+	// (task 3.2c): the keys in use before it, then stored and removed
+	static std::set<std::string> OAuth2ClientKeysInUse(const CPreferences& prefs);
+	static void ApplyOAuth2ClientSecrets(CPreferences& prefs, const std::set<std::string>& before);
 	virtual void CloseDown();					// Terminate
 	
 			bool CloseAllDocuments();

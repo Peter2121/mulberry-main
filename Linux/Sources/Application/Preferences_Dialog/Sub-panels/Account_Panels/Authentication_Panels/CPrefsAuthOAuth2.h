@@ -26,11 +26,13 @@
 
 #include "CPrefsAuthPanel.h"
 
+#include "COAuth2AccountClient.h"
 #include "CPrefsOAuth2ClientDialog.h"
 
 #include "HPopupMenu.h"
 #include "cdstring.h"
 
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -68,11 +70,14 @@ protected:
 	cdstring			mServer;
 	std::vector<std::pair<std::string, std::string> >	mChoices;	// (ID, title) of the popup
 	CPrefsOAuth2ClientDialog::SClient	mClient;	// the account's own
+	std::map<std::string, bool>			mInKeyring;	// client secret keys looked up (task 3.2c)
 
 	virtual void Receive(JBroadcaster* sender, const Message& message);
 
 	void			BuildProviderPopup(const std::string& chosen);
 	std::string		CurrentProvider() const;
+	void			GetSettings(COAuth2AccountClient::Settings& settings) const;
+	bool			InKeyring(const std::string& provider, const std::string& client_id);
 	void			Refresh();
 	void			OnClientSettings();
 };

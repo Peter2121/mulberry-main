@@ -19,6 +19,7 @@
 #include "CAuthenticator.h"
 #include "COAuth2AccountClient.h"
 #include "COAuth2Providers.h"
+#include "CPasswordManager.h"
 #include "CTextField.h"
 
 #include "TPopupMenu.h"
@@ -27,6 +28,7 @@
 #include <JXTextButton.h>
 
 #include <cassert>
+#include <cstring>
 
 namespace
 {
@@ -105,6 +107,7 @@ void CPrefsAuthOAuth2::SetAuth(CAuthenticator* auth)
 	mClient.mClientID = oauth2->GetClientID();
 	mClient.mClientSecret = oauth2->GetClientSecret();
 	mClient.mTenant = oauth2->GetTenant();
+	mInKeyring.clear();		// looked up again: OK may have stored or removed some
 	Refresh();
 }
 
@@ -184,9 +187,8 @@ std::string CPrefsAuthOAuth2::CurrentProvider() const
 	return COAuth2AccountClient::cAutomatic;
 }
 
-void CPrefsAuthOAuth2::Refresh()
+void CPrefsAuthOAuth2::GetSettings(COAuth2AccountClient::Settings& settings) const
 {
-	COAuth2AccountClient::Settings settings;
 	settings.provider = CurrentProvider();
 	settings.client_id = mClient.mClientID.c_str();
 	settings.tenant = mClient.mTenant.c_str();
@@ -195,18 +197,49 @@ void CPrefsAuthOAuth2::Refresh()
 	cdstring user(mUser->GetText());
 	user.trimspace();
 	settings.user = user.c_str();
+}
 
-	const COAuth2AccountClient client = COAuth2AccountClient::Describe(COAuth2Providers::Get(), settings);
+// Whether the keyring holds the client's secret: looked up once per key
+// while the panel shows the account (the system keyring is a D-Bus call)
+bool CPrefsAuthOAuth2::InKeyring(const std::string& provider, const std::string& client_id)
+{
+	const cdstring key = CPasswordManager::ClientSecretKey(provider.c_str(), client_id.c_str());
+	const std::map<std::string, bool>::const_iterator found = mInKeyring.find(key.c_str());
+	if (found != mInKeyring.end())
+		return found->second;
+
+	cdstring secret;
+	CPasswordManager* manager = CPasswordManager::GetManager();
+	const bool stored = !key.empty() && manager != NULL && manager->GetSecret(key, secret);
+	if (secret.length())
+		::memset(secret.c_str_mod(), 0, secret.length());
+	mInKeyring[key.c_str()] = stored;
+	return stored;
+}
+
+void CPrefsAuthOAuth2::Refresh()
+{
+	COAuth2AccountClient::Settings settings;
+	GetSettings(settings);
+	const COAuth2AccountClient client = COAuth2AccountClient::Describe(COAuth2Providers::Get(), settings,
+		[this](const std::string& provider, const std::string& client_id)
+		{ return InKeyring(provider, client_id); });
 	mChosen->SetText(client.ProviderText().c_str());
-	mClientInfo->SetText(client.ClientText(settings, COAuth2Providers::Files().system_file).c_str());
+	mClientInfo->SetText(client.ClientText(settings, COAuth2Providers::Files().system_file,
+		!CPasswordManager::KeyringInUse()).c_str());
 }
 
 void CPrefsAuthOAuth2::OnClientSettings()
 {
-	cdstring user(mUser->GetText());
-	user.trimspace();
-	const oauth2::Provider* provider = COAuth2AccountClient::Resolve(COAuth2Providers::Get(),
-		CurrentProvider(), mServer.c_str(), user.c_str());
-	if (CPrefsOAuth2ClientDialog::PoseDialog(provider, mClient))
+	// Whether a secret of the client is stored already (no secret typed)
+	COAuth2AccountClient::Settings settings;
+	GetSettings(settings);
+	settings.own_secret = false;
+	const COAuth2AccountClient client = COAuth2AccountClient::Describe(COAuth2Providers::Get(), settings,
+		[this](const std::string& provider, const std::string& client_id)
+		{ return InKeyring(provider, client_id); });
+
+	if (CPrefsOAuth2ClientDialog::PoseDialog(client.mProvider, mClient,
+			client.mSecret == COAuth2AccountClient::eSecretKeyring))
 		Refresh();
 }
