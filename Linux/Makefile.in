@@ -49,6 +49,8 @@ OBJS = \
 	../Sources_Common/OAuth2/COAuth2Providers$O \
 	../Sources_Common/OAuth2/COAuth2AccountClient$O \
 	../Sources_Common/OAuth2/COAuth2ClientSecrets$O \
+	../Sources_Common/OAuth2/COAuth2Manager$O \
+	../Sources_Common/OAuth2/COAuth2Tokens$O \
 	Sources/Application/General/CSplashScreen$O \
 	Sources/Application/General/CAboutDialog$O \
 	Sources/Application/General/CPeriodicCheck$O \
@@ -993,7 +995,7 @@ uninstall:
 clean:
 	-rm -rf $(OBJS) $(PROGRAM) $(KEYRING_TEST) $(KEYRING_TOOL) $(SECRET_SERVICE_TEST) $(SECRET_SERVICE_TOOL) \
 		$(STORE_CHOICE_TEST) $(MX_TEST) $(ASYNC_TEST) $(OAUTH2_PROVIDERS_TEST) \
-		$(OAUTH2_ACCOUNT_CLIENT_TEST) $(OAUTH2_CLIENT_SECRETS_TEST) *~
+		$(OAUTH2_ACCOUNT_CLIENT_TEST) $(OAUTH2_CLIENT_SECRETS_TEST) $(OAUTH2_MANAGER_TEST) *~
 
 #
 # Tests of the keyring file (CKeyringFile, OAUTH2-PLAN.md task 2.3): built
@@ -1126,7 +1128,8 @@ OAUTH2_ACCOUNT_CLIENT_TEST = oauth2-account-client-test$E
 OAUTH2_ACCOUNT_CLIENT_SOURCES = ../Sources_Common/OAuth2/Tests/COAuth2AccountClientTest.cpp \
 	../Sources_Common/OAuth2/COAuth2AccountClient.cpp
 
-$(OAUTH2_ACCOUNT_CLIENT_TEST): $(OAUTH2_ACCOUNT_CLIENT_SOURCES) ../Sources_Common/OAuth2/COAuth2AccountClient.h @OAUTH2_LIBS@
+$(OAUTH2_ACCOUNT_CLIENT_TEST): $(OAUTH2_ACCOUNT_CLIENT_SOURCES) ../Sources_Common/OAuth2/COAuth2AccountClient.h \
+		../Sources_Common/OAuth2/COAuth2Manager.h @OAUTH2_LIBS@
 	$(CXX) @CXXFLAGS@ -Wall -I../Sources_Common/OAuth2 @OAUTH2_CPPFLAGS@ -o $@ $(OAUTH2_ACCOUNT_CLIENT_SOURCES) \
 		@OAUTH2_LIBS@ @OAUTH2_SYS_LIBS@ @OAUTH2_TOOL_LIBS@
 
@@ -1150,8 +1153,24 @@ $(OAUTH2_CLIENT_SECRETS_TEST): $(OAUTH2_CLIENT_SECRETS_SOURCES) ../Sources_Commo
 check-oauth2-client-secrets: $(OAUTH2_CLIENT_SECRETS_TEST)
 	./$(OAUTH2_CLIENT_SECRETS_TEST) ../Libraries/OAuth2/data/oauth2-providers.conf.json
 
+#
+# The OAuth2 token manager (COAuth2Manager, task 3.3): one refresh for many
+# callers, the refresh token's keyring entry, expiry, rotation, errors and
+# cancellation, with a fake keyring and token endpoint; no network, no GUI
+#
+OAUTH2_MANAGER_TEST = oauth2-manager-test$E
+OAUTH2_MANAGER_SOURCES = ../Sources_Common/OAuth2/Tests/COAuth2ManagerTest.cpp \
+	../Sources_Common/OAuth2/COAuth2Manager.cpp ../Sources_Common/Mail/Control/CSecretStore.cpp $(ASYNC_SOURCES)
+
+$(OAUTH2_MANAGER_TEST): $(OAUTH2_MANAGER_SOURCES) ../Sources_Common/OAuth2/COAuth2Manager.h $(ASYNC_HEADERS) @OAUTH2_LIBS@
+	$(CXX) @CXXFLAGS@ -Wall -Wextra -I../Sources_Common/OAuth2 -I../Sources_Common/Mail/Control $(MX_CPPFLAGS) \
+		@OAUTH2_CPPFLAGS@ -o $@ $(OAUTH2_MANAGER_SOURCES) @OAUTH2_LIBS@ @OAUTH2_SYS_LIBS@ -lpthread @OAUTH2_TOOL_LIBS@
+
+check-oauth2-manager: $(OAUTH2_MANAGER_TEST)
+	./$(OAUTH2_MANAGER_TEST)
+
 check: check-keyring check-store-choice check-secret-service check-mx-execution check-async check-oauth2-providers \
-	check-oauth2-account-client check-oauth2-client-secrets
+	check-oauth2-account-client check-oauth2-client-secrets check-oauth2-manager
 
 distclean:
 	-$(MAKE) clean

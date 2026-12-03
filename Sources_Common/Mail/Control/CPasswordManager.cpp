@@ -136,6 +136,7 @@ bool CPasswordManager::GetSecret(const cdstring& key, cdstring& secret)
 	if (store == NULL)
 		return false;
 	std::string value;
+	std::unique_lock<std::mutex> lock = LockStore();
 	if (!store->Get(ToStd(key), value))
 		return false;
 	secret.assign(value.c_str(), value.length());
@@ -149,6 +150,7 @@ bool CPasswordManager::SetSecret(const cdstring& key, const cdstring& secret)
 	if (store == NULL || sHoldSecrets)
 		return false;
 	std::string value = ToStd(secret);
+	std::unique_lock<std::mutex> lock = LockStore();
 	const bool stored = store->Set(ToStd(key), value);
 	CSecretStore::Wipe(value);
 	return stored;
@@ -157,7 +159,10 @@ bool CPasswordManager::SetSecret(const cdstring& key, const cdstring& secret)
 bool CPasswordManager::RemoveSecret(const cdstring& key)
 {
 	CSecretStore* store = GetStore();
-	return store != NULL && !sHoldSecrets && store->Remove(ToStd(key));
+	if (store == NULL || sHoldSecrets)
+		return false;
+	std::unique_lock<std::mutex> lock = LockStore();
+	return store->Remove(ToStd(key));
 }
 
 cdstring CPasswordManager::RefreshTokenKey(const cdstring& provider, const cdstring& user)

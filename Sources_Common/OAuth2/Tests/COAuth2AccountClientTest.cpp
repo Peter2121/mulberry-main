@@ -232,6 +232,57 @@ int main(int argc, char* argv[])
 	CHECK(client.ClientText(settings, cSystemFile) == "Client from " + std::string(cSystemFile) +
 		"; secret in ~/.config/mulberry/oauth2-providers.conf.json.");
 
+	// --- The token manager's request (task 3.3)
+	COAuth2Manager::Request request;
+	std::string request_error;
+	std::string looked_up;
+	const Client::SecretLookup keyring = [&looked_up](const std::string& provider, const std::string& client_id,
+		std::string& secret)
+	{
+		looked_up = provider + ":" + client_id;
+		if (client_id != "own-client")
+			return false;
+		secret = "keyring-secret";
+		return true;
+	};
+	const std::vector<std::string> mail = { "mail" };
+
+	// The files' client and secret; the scopes of the service
+	settings = Account("automatic", "imap.gmail.com", "a@gmail.com");
+	CHECK(Client::MakeRequest(config, settings, "", keyring, mail, request, request_error));
+	CHECK(looked_up == "google:g-client");
+	CHECK(request.provider.id == "google" && request.user == "a@gmail.com");
+	CHECK(request.provider.client_id == "g-client" && request.provider.client_secret == "g-secret");
+	CHECK(request.scopes == std::vector<std::string>({ "openid", "email", "https://mail.google.com/" }));
+
+	// The account's own client: the keyring's secret, never the files'
+	settings.client_id = "own-client";
+	CHECK(Client::MakeRequest(config, settings, "", keyring, mail, request, request_error));
+	CHECK(request.provider.client_id == "own-client" && request.provider.client_secret == "keyring-secret");
+	CHECK(Client::MakeRequest(config, settings, "", Client::SecretLookup(), mail, request, request_error));
+	CHECK(request.provider.client_id == "own-client" && request.provider.client_secret.empty());
+
+	// A secret typed and not yet stored comes first
+	looked_up.clear();
+	CHECK(Client::MakeRequest(config, settings, "typed", keyring, mail, request, request_error));
+	CHECK(request.provider.client_secret == "typed" && looked_up.empty());
+
+	// Microsoft: the account's tenant in the token endpoint
+	settings = Account("microsoft", "outlook.office365.com", "a@example.com");
+	settings.tenant = "contoso.example";
+	CHECK(Client::MakeRequest(config, settings, "", keyring, mail, request, request_error));
+	CHECK(oauth2::TokenEndpointOf(request.provider).url ==
+		"https://login.microsoftonline.com/contoso.example/oauth2/v2.0/token");
+	CHECK(request.scopes.size() == 7 && request.scopes[0] == "offline_access");
+
+	// No provider, no client ID: the panel's message
+	settings = Account("automatic", "mail.example.org", "a@example.org");
+	CHECK(!Client::MakeRequest(config, settings, "", keyring, mail, request, request_error));
+	CHECK(request_error == "No provider lists the server mail.example.org or the domain example.org: choose one.");
+	settings = Account("yahoo", "imap.mail.yahoo.com", "a@yahoo.com");
+	CHECK(!Client::MakeRequest(config, settings, "", keyring, mail, request, request_error));
+	CHECK(Contains(request_error, "No client ID"));
+
 	if (sFailures)
 	{
 		std::fprintf(stderr, "oauth2-account-client-test: %d of %d checks failed\n", sFailures, sChecks);

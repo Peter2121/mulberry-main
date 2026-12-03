@@ -129,6 +129,34 @@ COAuth2AccountClient COAuth2AccountClient::Describe(const oauth2::ProviderConfig
 	return result;
 }
 
+bool COAuth2AccountClient::MakeRequest(const oauth2::ProviderConfig& config, const Settings& settings,
+	const std::string& typed_secret, const SecretLookup& keyring, const std::vector<std::string>& groups,
+	COAuth2Manager::Request& request, std::string& error)
+{
+	const COAuth2AccountClient client = Describe(config, settings);
+	if (client.mProviderState != eProviderFound || client.mClient == eClientNone)
+	{
+		error = client.ClientText(settings, config.SystemFile());
+		return false;
+	}
+
+	oauth2::AccountSettings account;
+	account.client_id = settings.client_id;
+	account.tenant = settings.tenant;
+	account.client_secret = typed_secret;
+	if (account.client_secret.empty() && keyring)
+	{
+		std::string stored;
+		if (keyring(client.mProvider->id, client.mClientID, stored))
+			account.client_secret = stored;
+	}
+
+	request.provider = oauth2::WithAccountSettings(*client.mProvider, account);
+	request.user = settings.user;
+	request.scopes = request.provider.ScopesFor(groups);
+	return true;
+}
+
 std::string COAuth2AccountClient::ProviderText() const
 {
 	if (!mAutomatic)

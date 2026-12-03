@@ -32,6 +32,8 @@
 
 #include "cdstring.h"
 
+#include <mutex>
+
 class CINETAccount;
 class CPreferences;
 class CSecretStore;
@@ -125,6 +127,30 @@ protected:
 	{
 		return NULL;
 	}
+
+	// One call at a time in the store (task 3.3): the keyring file and the
+	// memory store are reached from the protocol threads (mail check, SMTP
+	// sending) and the OAuth2 token manager's threads besides the main
+	// thread, and have no lock of their own.  The system keyring serialises
+	// its calls itself while keeping the user interface alive
+	// (CThreadedSecretServiceStore): a lock here would freeze the user
+	// interface behind another thread's keyring prompt, and turn a call made
+	// while it waits into a deadlock, so it is not locked here.
+	virtual bool StoreSerialisesCalls() const
+	{
+		return false;
+	}
+
+	// Locked unless the store serialises its calls; held while the store is
+	// used
+	std::unique_lock<std::mutex> LockStore() const
+	{
+		return StoreSerialisesCalls() ? std::unique_lock<std::mutex>(mStoreLock, std::defer_lock) :
+			std::unique_lock<std::mutex>(mStoreLock);
+	}
+
+private:
+	mutable std::mutex mStoreLock;
 };
 
 

@@ -32,6 +32,8 @@
 #ifndef __COAUTH2ACCOUNTCLIENT__MULBERRY__
 #define __COAUTH2ACCOUNTCLIENT__MULBERRY__
 
+#include "COAuth2Manager.h"
+
 #include "oauth2/ProviderConfig.h"
 
 #include <functional>
@@ -98,6 +100,20 @@ public:
 
 	static COAuth2AccountClient Describe(const oauth2::ProviderConfig& config, const Settings& settings,
 		const KeyringLookup& keyring = KeyringLookup());
+
+	// The keyring's secret for (provider ID, client ID); false: none
+	typedef std::function<bool(const std::string&, const std::string&, std::string&)> SecretLookup;
+
+	// What the token manager needs for the account (task 3.3): the provider
+	// with the account's client ID and tenant applied, the client secret
+	// (the one typed for the account and not yet stored, else the
+	// keyring's, else the provider files' for their own client), and the
+	// scopes of the groups (the account's service).  False, with
+	// ClientText()'s message, when the provider or the client ID is not
+	// found.
+	static bool MakeRequest(const oauth2::ProviderConfig& config, const Settings& settings,
+		const std::string& typed_secret, const SecretLookup& keyring, const std::vector<std::string>& groups,
+		COAuth2Manager::Request& request, std::string& error);
 
 	EProvider			mProviderState = eNoConfiguration;
 	const oauth2::Provider* mProvider = nullptr;	// in the configuration, when found

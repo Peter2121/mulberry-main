@@ -76,6 +76,7 @@ bool CPasswordManagerKeyring::CreateKeyring(const cdstring& passphrase)
 cdstring CPasswordManagerKeyring::Description() const
 {
 	cdstring name = CAppIdentity::Get().name.c_str();
+	std::unique_lock<std::mutex> lock = LockStore();
 	if (mStore->GetState() != CKeyringStore::eOpen)
 		name += " (locked)";
 	return name;
@@ -83,12 +84,14 @@ cdstring CPasswordManagerKeyring::Description() const
 
 bool CPasswordManagerKeyring::KeyringExists() const
 {
+	std::unique_lock<std::mutex> lock = LockStore();
 	return mStore->FileExists();
 }
 
 bool CPasswordManagerKeyring::SetPassphrase(const cdstring& passphrase)
 {
 	std::string text(passphrase.c_str());
+	std::unique_lock<std::mutex> lock = LockStore();
 	const bool opened = mStore->Open(text);
 	CKeyringFile::Wipe(text);
 	return opened;
@@ -97,6 +100,7 @@ bool CPasswordManagerKeyring::SetPassphrase(const cdstring& passphrase)
 bool CPasswordManagerKeyring::ChangePassphrase(const cdstring& passphrase)
 {
 	std::string text(passphrase.c_str());
+	std::unique_lock<std::mutex> lock = LockStore();
 	const bool changed = mStore->ChangePassphrase(text);
 	CKeyringFile::Wipe(text);
 	return changed;
@@ -104,5 +108,6 @@ bool CPasswordManagerKeyring::ChangePassphrase(const cdstring& passphrase)
 
 bool CPasswordManagerKeyring::IsLocked() const
 {
+	std::unique_lock<std::mutex> lock = LockStore();
 	return mStore->GetState() == CKeyringStore::eLocked;
 }

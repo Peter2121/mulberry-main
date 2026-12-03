@@ -1,0 +1,375 @@
+/*
+    Copyright (c) 2026 Mulberry contributors. All rights reserved.
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+*/
+
+#include "COAuth2Manager.h"
+
+#include "Blocking.h"
+#include "CSecretStore.h"
+#include "IoContext.h"
+#include "MainThread.h"
+#include "MxExecution.h"
+
+#include <exception>
+#include <utility>
+
+namespace async = mulberry::async;
+
+// The refresh (or sign-in) in progress for an entry, and its result for the
+// callers waiting for it
+struct COAuth2Manager::Pending
+{
+	bool			done = false;
+	bool			interactive = false;
+	std::string		scopes_key;
+	Result			result;
+};
+
+// One (provider, user).  Its fields are read and written under mLock; only
+// the entry's I/O thread calls the keyring and the token endpoint for it.
+struct COAuth2Manager::Entry
+{
+	std::string								key;		// secretkeys::RefreshToken()
+	bool									loaded = false;	// the keyring was read
+	std::string								refresh_token;
+	std::map<std::string, oauth2::Tokens>	access;		// by scopes key
+	std::shared_ptr<Pending>				pending;
+	std::unique_ptr<async::IoContext>		io;			// created with the first request
+};
+
+struct COAuth2Manager::Scope
+{
+	mx::counting_scope scope;
+};
+
+namespace
+{
+
+std::string ScopesKey(const std::vector<std::string>& scopes)
+{
+	std::string key;
+	for (const std::string& scope : scopes)
+		key += (key.empty() ? "" : " ") + scope;
+	return key;
+}
+
+std::string ProviderName(const oauth2::Provider& provider)
+{
+	return provider.name.empty() ? provider.id : provider.name;
+}
+
+COAuth2Manager::Result Failure(COAuth2Manager::EStatus status, const std::string& message,
+	const oauth2::TokenError& error = oauth2::TokenError())
+{
+	COAuth2Manager::Result result;
+	result.status = status;
+	result.error = error;
+	result.message = message;
+	return result;
+}
+
+// A failed token request, as a result
+COAuth2Manager::Result FromError(const COAuth2Manager::Request& request, const oauth2::TokenError& error,
+	const char* what)
+{
+	const std::string provider = ProviderName(request.provider);
+	const std::string detail = error.message.empty() ? std::string(oauth2::KindName(error.kind)) : error.message;
+	if (error.kind == oauth2::TokenError::Kind::Cancelled)
+		return Failure(COAuth2Manager::eCancelled, std::string(what) + " to " + provider + " was cancelled.", error);
+	if (error.IsClientProblem())
+		return Failure(COAuth2Manager::eClientProblem, provider + " refused the OAuth2 client of " + request.user +
+			": " + detail, error);
+	if (error.RequiresSignIn())
+		return Failure(COAuth2Manager::eSignInRequired, provider + " refused the sign-in of " + request.user +
+			": sign in again (" + detail + ").", error);
+	return Failure(COAuth2Manager::eFailed, std::string(what) + " to " + provider + " for " + request.user +
+		" failed: " + detail, error);
+}
+
+} // namespace
+
+COAuth2Manager::COAuth2Manager(Backend backend)
+	: mBackend(std::move(backend)), mScope(new Scope)
+{
+}
+
+COAuth2Manager::~COAuth2Manager()
+{
+	{
+		std::lock_guard<std::mutex> guard(mLock);
+		mClosing = true;
+	}
+	mDone.notify_all();
+
+	// The callers waiting return "cancelled"
+	{
+		std::unique_lock<std::mutex> lock(mLock);
+		mDone.wait(lock, [this] { return mCallers == 0; });
+	}
+
+	// What runs sees its stop token (the HTTP request ends as cancelled);
+	// then the I/O threads are joined with the entries
+	mScope->scope.request_stop();
+	mx::this_thread::sync_wait(mScope->scope.join());
+	mEntries.clear();
+}
+
+std::time_t COAuth2Manager::Now() const
+{
+	return mBackend.now ? mBackend.now() : std::time(nullptr);
+}
+
+unsigned long COAuth2Manager::GetRequestCount() const
+{
+	std::lock_guard<std::mutex> guard(mLock);
+	return mRequests;
+}
+
+COAuth2Manager::Result COAuth2Manager::GetAccessToken(const Request& request, bool interactive, std::stop_token stop)
+{
+	// The main thread would wait for itself when a sign-in needs the user
+	// interface (rule R5)
+	if (async::InMainThread())
+		return Failure(eFailed, "Internal error: an OAuth2 access token was asked for on the main thread.");
+	if (request.provider.id.empty() || request.user.empty())
+		return Failure(eFailed, "Internal error: an OAuth2 access token was asked for without a provider or a user.");
+
+	const std::string key = secretkeys::RefreshToken(request.provider.id, request.user);
+	const std::string scopes_key = ScopesKey(request.scopes);
+
+	std::unique_lock<std::mutex> lock(mLock);
+	struct Caller
+	{
+		COAuth2Manager& mManager;
+		explicit Caller(COAuth2Manager& manager) : mManager(manager) { ++mManager.mCallers; }
+		~Caller() { --mManager.mCallers; mManager.mDone.notify_all(); }		// mLock held
+	} caller(*this);
+	while (true)
+	{
+		if (mClosing)
+			return Failure(eCancelled, "Cancelled: the application is quitting.");
+
+		std::unique_ptr<Entry>& slot = mEntries[key];
+		if (!slot)
+		{
+			slot.reset(new Entry);
+			slot->key = key;
+		}
+		Entry& entry = *slot;
+
+		// A token in memory, not about to expire
+		std::map<std::string, oauth2::Tokens>::const_iterator found = entry.access.find(scopes_key);
+		if (found != entry.access.end() && !found->second.NeedsRefresh(Now(), cRefreshMargin))
+		{
+			Result result;
+			result.status = eOK;
+			result.access_token = found->second.access_token;
+			return result;
+		}
+
+		// Join the refresh in progress, or start one
+		std::shared_ptr<Pending> pending = entry.pending;
+		if (!pending)
+		{
+			pending = std::make_shared<Pending>();
+			pending->interactive = interactive;
+			pending->scopes_key = scopes_key;
+			entry.pending = pending;
+			if (!entry.io)
+				entry.io.reset(new async::IoContext("oauth2 " + request.provider.id));
+			++mRequests;
+
+			auto work = mx::starts_on(entry.io->GetScheduler(), async::Blocking(
+				[this, &entry, request, interactive, pending](std::stop_token work_stop) noexcept
+				{
+					Result result;
+					try
+					{
+						result = Obtain(entry, request, interactive, work_stop);
+					}
+					catch (const std::exception& e)
+					{
+						result = Failure(eFailed, std::string("Internal error in the OAuth2 token manager: ") + e.what());
+					}
+					catch (...)
+					{
+						result = Failure(eFailed, "Internal error in the OAuth2 token manager.");
+					}
+					std::lock_guard<std::mutex> guard(mLock);
+					pending->result = std::move(result);
+					pending->done = true;
+					if (entry.pending == pending)
+						entry.pending.reset();
+					mDone.notify_all();
+				}))
+				| mx::upon_error([](std::exception_ptr) noexcept {});
+			mx::spawn(std::move(work), mScope->scope.get_token());
+		}
+
+		if (!mDone.wait(lock, stop, [this, &pending] { return pending->done || mClosing; }))
+			return Failure(eCancelled, "Cancelled.");
+		if (!pending->done)
+			return Failure(eCancelled, "Cancelled: the application is quitting.");
+
+		const Result& result = pending->result;
+
+		// A sign-in is needed, but the one that finished could not ask for
+		// it: this caller may
+		if (result.status == eSignInRequired && interactive && !pending->interactive)
+			continue;
+
+		// The refresh made for these scopes, or a failure that a refresh for
+		// other scopes would meet too
+		if (pending->scopes_key == scopes_key || result.status != eOK)
+			return result;
+
+		// Done for other scopes: the refresh token is now known, the token in
+		// memory is looked at again
+	}
+}
+
+COAuth2Manager::Result COAuth2Manager::Obtain(Entry& entry, const Request& request, bool interactive,
+	std::stop_token stop)
+{
+	const std::string scopes_key = ScopesKey(request.scopes);
+
+	// The refresh token, from the keyring the first time
+	std::string refresh_token;
+	bool loaded = false;
+	{
+		std::lock_guard<std::mutex> guard(mLock);
+		refresh_token = entry.refresh_token;
+		loaded = entry.loaded;
+	}
+	if (!loaded)
+	{
+		std::string stored;
+		if (mBackend.get_secret && mBackend.get_secret(entry.key, stored))
+			refresh_token = stored;
+		std::lock_guard<std::mutex> guard(mLock);
+		entry.refresh_token = refresh_token;
+		entry.loaded = true;
+	}
+
+	if (refresh_token.empty())
+	{
+		if (interactive)
+			return SignIn(entry, request, scopes_key, stop);
+		return Failure(eSignInRequired, request.user + " is not signed in to " + ProviderName(request.provider) + ".");
+	}
+
+	oauth2::HttpSettings settings = mBackend.http;
+	settings.stop = stop;
+	oauth2::TokenResponse response;
+	oauth2::TokenError error;
+	const oauth2::TokenEndpoint endpoint = oauth2::TokenEndpointOf(request.provider);
+	const bool refreshed = mBackend.refresh ?
+		mBackend.refresh(endpoint, refresh_token, request.scopes, settings, response, error) :
+		oauth2::RefreshToken(endpoint, refresh_token, request.scopes, settings, response, error);
+	if (refreshed)
+	{
+		Keep(entry, scopes_key, response);
+		Result result;
+		result.status = eOK;
+		result.access_token = response.access_token;
+		return result;
+	}
+
+	// Expired, revoked or already used: forgotten, here and in the keyring
+	if (error.RequiresSignIn())
+	{
+		{
+			std::lock_guard<std::mutex> guard(mLock);
+			if (entry.refresh_token == refresh_token)
+			{
+				entry.refresh_token.clear();
+				entry.access.clear();
+			}
+		}
+		if (mBackend.remove_secret)
+			mBackend.remove_secret(entry.key);
+		if (interactive)
+			return SignIn(entry, request, scopes_key, stop);
+	}
+	return FromError(request, error, "The token request");
+}
+
+COAuth2Manager::Result COAuth2Manager::SignIn(Entry& entry, const Request& request, const std::string& scopes_key,
+	std::stop_token stop)
+{
+	if (!mBackend.sign_in)
+		return Failure(eSignInRequired, request.user + " is not signed in to " + ProviderName(request.provider) + ".");
+
+	oauth2::TokenResponse response;
+	oauth2::TokenError error;
+	if (!mBackend.sign_in(request, stop, response, error))
+	{
+		Result result = FromError(request, error, "The sign-in");
+		if (result.status == eSignInRequired)		// the code refused: the sign-in failed
+			result.status = eFailed;
+		return result;
+	}
+	Keep(entry, scopes_key, response);
+	Result result;
+	result.status = eOK;
+	result.access_token = response.access_token;
+	return result;
+}
+
+void COAuth2Manager::Keep(Entry& entry, const std::string& scopes_key, const oauth2::TokenResponse& response)
+{
+	oauth2::Tokens tokens;
+	bool rotated = false;
+	{
+		std::lock_guard<std::mutex> guard(mLock);
+		tokens.refresh_token = entry.refresh_token;
+		rotated = oauth2::UpdateTokens(tokens, response);
+		entry.refresh_token = tokens.refresh_token;
+		entry.loaded = true;
+		tokens.refresh_token.clear();		// kept once, in the entry
+		entry.access[scopes_key] = tokens;
+	}
+
+	// A new refresh token replaces the old one in the keyring; when it cannot
+	// be stored (no keyring, the migration declined) it is kept in memory
+	// for the session
+	if (rotated && mBackend.set_secret)
+	{
+		std::string refresh_token;
+		{
+			std::lock_guard<std::mutex> guard(mLock);
+			refresh_token = entry.refresh_token;
+		}
+		mBackend.set_secret(entry.key, refresh_token);
+	}
+}
+
+void COAuth2Manager::InvalidateAccessToken(const std::string& provider, const std::string& user,
+	const std::string& access_token)
+{
+	std::lock_guard<std::mutex> guard(mLock);
+	std::map<std::string, std::unique_ptr<Entry>>::iterator found =
+		mEntries.find(secretkeys::RefreshToken(provider, user));
+	if (found == mEntries.end())
+		return;
+	std::map<std::string, oauth2::Tokens>& access = found->second->access;
+	for (std::map<std::string, oauth2::Tokens>::iterator it = access.begin(); it != access.end(); )
+	{
+		if (it->second.access_token == access_token)
+			it = access.erase(it);
+		else
+			++it;
+	}
+}

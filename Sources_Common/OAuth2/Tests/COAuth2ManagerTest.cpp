@@ -1,0 +1,408 @@
+/*
+    Copyright (c) 2026 Mulberry contributors. All rights reserved.
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+*/
+
+// Tests of COAuth2Manager (OAUTH2-PLAN.md, task 3.3): one refresh for many
+// callers, the keyring entry of the refresh token, expiry, rotation, the
+// errors, cancellation.  The keyring, the token endpoint, the sign-in and
+// the clock are fakes: no network, no keyring, no GUI.  This program's main
+// thread plays Mulberry's main thread; the callers are other threads.
+
+#include "COAuth2Manager.h"
+
+#include "MainThread.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace std::chrono_literals;
+
+namespace
+{
+
+int sChecks = 0;
+int sFailures = 0;
+std::mutex sCheckLock;
+
+void Check(bool ok, const char* what, int line)
+{
+	std::lock_guard<std::mutex> guard(sCheckLock);
+	++sChecks;
+	if (!ok)
+	{
+		++sFailures;
+		std::fprintf(stderr, "FAILED line %d: %s\n", line, what);
+	}
+}
+
+#define CHECK(x) Check((x), #x, __LINE__)
+
+const char* cKey = "oauth2:google:a@gmail.com";
+
+// The fakes, shared by the manager's threads and the test
+struct Fakes
+{
+	std::mutex							lock;
+	std::map<std::string, std::string>	keyring;
+	int									reads = 0;
+	int									writes = 0;
+	int									removes = 0;
+	std::atomic<int>					refreshes{0};
+	std::atomic<int>					sign_ins{0};
+	std::atomic<std::time_t>			now{1000};
+	std::atomic<int>					delay_ms{0};		// each refresh takes this long
+	std::atomic<bool>					hold{false};		// refreshes wait while true (or until stopped)
+	std::atomic<bool>					saw_stop{false};
+	std::string							last_refresh_token;	// sent by the last refresh
+	std::vector<std::string>			last_scopes;
+	std::string							error;			// the next refreshes fail with it ("invalid_grant"...)
+	std::string							rotate_to;		// the next refresh returns this refresh token
+	int									issued = 0;		// access tokens issued
+};
+
+COAuth2Manager::Backend MakeBackend(Fakes& fakes, bool with_sign_in)
+{
+	COAuth2Manager::Backend backend;
+	backend.get_secret = [&fakes](const std::string& key, std::string& value)
+	{
+		std::lock_guard<std::mutex> guard(fakes.lock);
+		++fakes.reads;
+		std::map<std::string, std::string>::const_iterator found = fakes.keyring.find(key);
+		if (found == fakes.keyring.end())
+			return false;
+		value = found->second;
+		return true;
+	};
+	backend.set_secret = [&fakes](const std::string& key, const std::string& value)
+	{
+		std::lock_guard<std::mutex> guard(fakes.lock);
+		++fakes.writes;
+		fakes.keyring[key] = value;
+		return true;
+	};
+	backend.remove_secret = [&fakes](const std::string& key)
+	{
+		std::lock_guard<std::mutex> guard(fakes.lock);
+		++fakes.removes;
+		fakes.keyring.erase(key);
+		return true;
+	};
+	backend.refresh = [&fakes](const oauth2::TokenEndpoint& endpoint, const std::string& refresh_token,
+		const std::vector<std::string>& scopes, const oauth2::HttpSettings& settings,
+		oauth2::TokenResponse& response, oauth2::TokenError& error)
+	{
+		++fakes.refreshes;
+		for (int waited = 0; waited < fakes.delay_ms || fakes.hold; waited += 5)
+		{
+			if (settings.stop.stop_requested())
+			{
+				fakes.saw_stop = true;
+				error.kind = oauth2::TokenError::Kind::Cancelled;
+				error.message = "cancelled";
+				return false;
+			}
+			std::this_thread::sleep_for(5ms);
+		}
+		std::lock_guard<std::mutex> guard(fakes.lock);
+		fakes.last_refresh_token = refresh_token;
+		fakes.last_scopes = scopes;
+		if (endpoint.client_id != "g-client")
+		{
+			error.kind = oauth2::TokenError::Kind::Config;
+			error.message = "wrong client";
+			return false;
+		}
+		if (!fakes.error.empty())
+		{
+			error.kind = oauth2::TokenError::Kind::OAuth;
+			error.error = fakes.error;
+			error.message = fakes.error + ": refused";
+			return false;
+		}
+		response.access_token = "access-" + std::to_string(++fakes.issued);
+		response.token_type = "Bearer";
+		response.expires_in = 3600;
+		response.received_at = fakes.now;
+		response.refresh_token = fakes.rotate_to;
+		fakes.rotate_to.clear();
+		return true;
+	};
+	if (with_sign_in)
+	{
+		backend.sign_in = [&fakes](const COAuth2Manager::Request&, std::stop_token,
+			oauth2::TokenResponse& response, oauth2::TokenError&)
+		{
+			++fakes.sign_ins;
+			std::lock_guard<std::mutex> guard(fakes.lock);
+			response.access_token = "signed-in-" + std::to_string(++fakes.issued);
+			response.expires_in = 3600;
+			response.received_at = fakes.now;
+			response.refresh_token = "refresh-from-sign-in";
+			return true;
+		};
+	}
+	backend.now = [&fakes]() { return fakes.now.load(); };
+	return backend;
+}
+
+COAuth2Manager::Request MakeRequest(const std::string& user = "a@gmail.com",
+	const std::vector<std::string>& scopes = { "https://mail.google.com/" })
+{
+	COAuth2Manager::Request request;
+	request.provider.id = "google";
+	request.provider.name = "Google";
+	request.provider.token_endpoint = "https://oauth2.example.test/token";
+	request.provider.client_id = "g-client";
+	request.user = user;
+	request.scopes = scopes;
+	return request;
+}
+
+// GetAccessToken() on another thread (callers are never the main thread)
+COAuth2Manager::Result Ask(COAuth2Manager& manager, const COAuth2Manager::Request& request,
+	bool interactive = false, std::stop_token stop = std::stop_token())
+{
+	COAuth2Manager::Result result;
+	std::jthread caller([&]() { result = manager.GetAccessToken(request, interactive, stop); });
+	caller.join();
+	return result;
+}
+
+std::string Stored(Fakes& fakes, const std::string& key = cKey)
+{
+	std::lock_guard<std::mutex> guard(fakes.lock);
+	std::map<std::string, std::string>::const_iterator found = fakes.keyring.find(key);
+	return found == fakes.keyring.end() ? std::string() : found->second;
+}
+
+// Many callers at once: one refresh, the same token for all; then the token
+// in memory until 2 minutes before its expiry
+void TestOneRefresh()
+{
+	Fakes fakes;
+	fakes.keyring[cKey] = "refresh-1";
+	fakes.delay_ms = 300;
+	COAuth2Manager manager(MakeBackend(fakes, false));
+
+	const int cCallers = 8;
+	std::vector<COAuth2Manager::Result> results(cCallers);
+	{
+		std::vector<std::jthread> callers;
+		for (int i = 0; i < cCallers; ++i)
+			callers.emplace_back([&manager, &results, i]()
+			{
+				// Two spellings of the user: one entry (providers ignore the case)
+				results[i] = manager.GetAccessToken(MakeRequest(i % 2 ? "A@Gmail.com" : "a@gmail.com"), false);
+			});
+	}
+	CHECK(fakes.refreshes == 1);
+	CHECK(manager.GetRequestCount() == 1);
+	CHECK(fakes.reads == 1);
+	CHECK(fakes.last_refresh_token == "refresh-1");
+	int same = 0;
+	for (const COAuth2Manager::Result& result : results)
+		same += result.status == COAuth2Manager::eOK && result.access_token == "access-1" ? 1 : 0;
+	CHECK(same == cCallers);
+	CHECK(fakes.writes == 0);		// no rotation: the keyring is not written
+
+	// In memory: no new request
+	fakes.delay_ms = 0;
+	CHECK(Ask(manager, MakeRequest()).access_token == "access-1");
+	fakes.now = 1000 + 3600 - COAuth2Manager::cRefreshMargin - 1;
+	CHECK(Ask(manager, MakeRequest()).access_token == "access-1");
+	CHECK(fakes.refreshes == 1);
+
+	// 2 minutes before the expiry: refreshed
+	fakes.now = 1000 + 3600 - COAuth2Manager::cRefreshMargin;
+	CHECK(Ask(manager, MakeRequest()).access_token == "access-2");
+	CHECK(fakes.refreshes == 2 && fakes.reads == 1);
+
+	// Other scopes (another service): their own access token, the same
+	// refresh token
+	const std::vector<std::string> calendar = { "https://www.googleapis.com/auth/calendar" };
+	COAuth2Manager::Result result = Ask(manager, MakeRequest("a@gmail.com", calendar));
+	CHECK(result.status == COAuth2Manager::eOK && result.access_token == "access-3");
+	CHECK(fakes.last_scopes == calendar && fakes.last_refresh_token == "refresh-1");
+	CHECK(Ask(manager, MakeRequest()).access_token == "access-2");
+	CHECK(fakes.refreshes == 3);
+
+	// The server refused the token: forgotten, the next call refreshes; a
+	// token that is no longer the one in memory changes nothing
+	manager.InvalidateAccessToken("google", "A@GMAIL.COM", "access-1");
+	CHECK(Ask(manager, MakeRequest()).access_token == "access-2");
+	manager.InvalidateAccessToken("google", "a@gmail.com", "access-2");
+	CHECK(Ask(manager, MakeRequest()).access_token == "access-4");
+	CHECK(fakes.refreshes == 4);
+
+	// Another user: another entry, its own keyring entry
+	result = Ask(manager, MakeRequest("b@gmail.com"));
+	CHECK(result.status == COAuth2Manager::eSignInRequired);
+	CHECK(result.message == "b@gmail.com is not signed in to Google.");
+	CHECK(fakes.reads == 2 && fakes.refreshes == 4);
+}
+
+// A new refresh token replaces the old one, in memory and in the keyring
+void TestRotation()
+{
+	Fakes fakes;
+	fakes.keyring[cKey] = "refresh-1";
+	fakes.rotate_to = "refresh-2";
+	COAuth2Manager manager(MakeBackend(fakes, false));
+	CHECK(Ask(manager, MakeRequest()).status == COAuth2Manager::eOK);
+	CHECK(Stored(fakes) == "refresh-2" && fakes.writes == 1);
+
+	fakes.now = 1000 + 3600;
+	CHECK(Ask(manager, MakeRequest()).status == COAuth2Manager::eOK);
+	CHECK(fakes.last_refresh_token == "refresh-2");
+	CHECK(fakes.writes == 1 && fakes.reads == 1);
+}
+
+// The errors: a refused refresh token is removed; a refused client keeps it
+void TestErrors()
+{
+	Fakes fakes;
+	fakes.keyring[cKey] = "refresh-1";
+	fakes.error = "invalid_client";
+	COAuth2Manager manager(MakeBackend(fakes, false));
+	COAuth2Manager::Result result = Ask(manager, MakeRequest());
+	CHECK(result.status == COAuth2Manager::eClientProblem);
+	CHECK(result.message == "Google refused the OAuth2 client of a@gmail.com: invalid_client: refused");
+	CHECK(Stored(fakes) == "refresh-1" && fakes.removes == 0);
+
+	// A failure is not kept: the next call asks again
+	fakes.error = "temporarily_unavailable";
+	result = Ask(manager, MakeRequest());
+	CHECK(result.status == COAuth2Manager::eFailed && fakes.refreshes == 2);
+	CHECK(result.message == "The token request to Google for a@gmail.com failed: temporarily_unavailable: refused");
+
+	// Expired or revoked: removed from the keyring, then no request until a
+	// sign-in
+	fakes.error = "invalid_grant";
+	result = Ask(manager, MakeRequest());
+	CHECK(result.status == COAuth2Manager::eSignInRequired);
+	CHECK(result.message == "Google refused the sign-in of a@gmail.com: sign in again (invalid_grant: refused).");
+	CHECK(Stored(fakes).empty() && fakes.removes == 1);
+	result = Ask(manager, MakeRequest());
+	CHECK(result.status == COAuth2Manager::eSignInRequired && fakes.refreshes == 3 && fakes.reads == 1);
+
+	// A sign-in asked for, but none available yet (task 3.4)
+	result = Ask(manager, MakeRequest(), true);
+	CHECK(result.status == COAuth2Manager::eSignInRequired);
+
+	// Called on the main thread: refused at once
+	result = manager.GetAccessToken(MakeRequest(), false);
+	CHECK(result.status == COAuth2Manager::eFailed && fakes.refreshes == 3);
+}
+
+// The sign-in, only for an interactive caller; its refresh token stored
+void TestSignIn()
+{
+	Fakes fakes;
+	fakes.keyring[cKey] = "refresh-1";
+	fakes.error = "invalid_grant";
+	COAuth2Manager manager(MakeBackend(fakes, true));
+	CHECK(Ask(manager, MakeRequest()).status == COAuth2Manager::eSignInRequired);
+	CHECK(fakes.sign_ins == 0);
+
+	fakes.error.clear();
+	COAuth2Manager::Result result = Ask(manager, MakeRequest(), true);
+	CHECK(result.status == COAuth2Manager::eOK && result.access_token == "signed-in-1");
+	CHECK(fakes.sign_ins == 1 && Stored(fakes) == "refresh-from-sign-in");
+
+	// Then refreshed with it, without a sign-in
+	fakes.now = 1000 + 3600;
+	result = Ask(manager, MakeRequest(), true);
+	CHECK(result.status == COAuth2Manager::eOK && result.access_token == "access-2");
+	CHECK(fakes.last_refresh_token == "refresh-from-sign-in" && fakes.sign_ins == 1);
+}
+
+// A caller's stop ends its wait only; the manager's end stops the refresh
+void TestCancel()
+{
+	Fakes fakes;
+	fakes.keyring[cKey] = "refresh-1";
+	fakes.hold = true;
+	std::unique_ptr<COAuth2Manager> manager(new COAuth2Manager(MakeBackend(fakes, false)));
+
+	std::stop_source stop;
+	COAuth2Manager::Result first;
+	COAuth2Manager::Result second;
+	{
+		std::jthread one([&]() { first = manager->GetAccessToken(MakeRequest(), false, stop.get_token()); });
+		std::jthread two([&]() { second = manager->GetAccessToken(MakeRequest(), false); });
+		for (int i = 0; i < 400 && fakes.refreshes == 0; ++i)
+			std::this_thread::sleep_for(5ms);
+		std::this_thread::sleep_for(50ms);
+		const auto start = std::chrono::steady_clock::now();
+		stop.request_stop();
+		one.join();
+		CHECK(std::chrono::steady_clock::now() - start < 1s);
+		CHECK(first.status == COAuth2Manager::eCancelled);
+		fakes.hold = false;
+	}
+	CHECK(second.status == COAuth2Manager::eOK && second.access_token == "access-1");
+	CHECK(fakes.refreshes == 1 && !fakes.saw_stop);
+
+	// The manager destroyed during a refresh: the refresh sees the stop, the
+	// caller gets "cancelled"
+	fakes.hold = true;
+	fakes.now = 1000 + 3600;
+	COAuth2Manager::Result third;
+	{
+		std::jthread caller([&]() { third = manager->GetAccessToken(MakeRequest(), false); });
+		for (int i = 0; i < 400 && fakes.refreshes == 1; ++i)
+			std::this_thread::sleep_for(5ms);
+		std::this_thread::sleep_for(50ms);
+		const auto start = std::chrono::steady_clock::now();
+		// The caller must not outlive the manager: it returns once the
+		// refresh is stopped, before the destructor finishes
+		std::jthread destroy([&manager]() { manager.reset(); });
+		caller.join();
+		destroy.join();
+		CHECK(std::chrono::steady_clock::now() - start < 1s);
+	}
+	CHECK(third.status == COAuth2Manager::eCancelled);
+	CHECK(fakes.saw_stop);
+}
+
+} // namespace
+
+int main()
+{
+	// As Mulberry does at start: otherwise the first thread using the main
+	// loop would be taken for the main thread
+	mulberry::async::AttachMainThread();
+
+	TestOneRefresh();
+	TestRotation();
+	TestErrors();
+	TestSignIn();
+	TestCancel();
+
+	if (sFailures)
+	{
+		std::fprintf(stderr, "oauth2-manager-test: %d of %d checks failed\n", sFailures, sChecks);
+		return 1;
+	}
+	std::printf("oauth2-manager-test: all %d checks passed\n", sChecks);
+	return 0;
+}

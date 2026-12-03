@@ -68,6 +68,13 @@ protected:
 		return mStore.get();
 	}
 
+	// CThreadedSecretServiceStore: one call at a time, the user interface
+	// kept alive while waiting
+	virtual bool StoreSerialisesCalls() const
+	{
+		return true;
+	}
+
 private:
 	std::unique_ptr<CThreadedSecretServiceStore>	mStore;
 	CBusyContext									mBusy;

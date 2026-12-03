@@ -50,6 +50,7 @@
 #include "CMboxProtocol.h"
 #include "CMulberryHelp.h"
 #include "CMulberryMDIServer.h"
+#include "COAuth2Tokens.h"
 #include "COptionsProtocol.h"
 #include "CAppIdentity.h"
 #include "MainThread.h"
@@ -638,6 +639,10 @@ JBoolean CMulberryApp::Close()
 	// Work for the main thread or the application's scope: stopped and
 	// waited for (task H2)
 	mulberry::async::Shutdown();
+
+	// The OAuth2 token manager (task 3.3): a refresh still running is
+	// stopped (a sign-in waiting for the main thread sees it finished)
+	COAuth2Tokens::Stop();
 
 	return JXApplication::Close();
 }
