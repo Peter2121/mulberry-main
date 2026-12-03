@@ -28,6 +28,9 @@
 class CAuthPlugin;
 class CINETAccount;
 
+// The descriptor of eOAuth2, "OAuth2": also the Method popup's item
+extern const char* cOAuth2Descriptor;
+
 class CAuthenticator
 {
 public:

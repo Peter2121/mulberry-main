@@ -49,6 +49,15 @@ bool IsUuid(const std::string& text)
 
 } // namespace
 
+bool Provider::UsesTenant() const
+{
+	static const char* const cPlaceholder = "{tenant}";
+	return authorization_endpoint.find(cPlaceholder) != std::string::npos ||
+		token_endpoint.find(cPlaceholder) != std::string::npos ||
+		device_authorization_endpoint.find(cPlaceholder) != std::string::npos ||
+		revocation_endpoint.find(cPlaceholder) != std::string::npos;
+}
+
 std::string Provider::ResolveEndpoint(const std::string& endpoint) const
 {
 	static const std::string cPlaceholder = "{tenant}";
@@ -85,10 +94,19 @@ std::vector<std::string> Provider::ScopesFor(const std::vector<std::string>& gro
 Provider WithAccountSettings(const Provider& provider, const AccountSettings& settings)
 {
 	Provider result = provider;
-	if (!settings.client_id.empty())
+	if (!settings.client_id.empty() && settings.client_id != provider.client_id)
+	{
+		// Another client: the files' secret is not its secret
 		result.client_id = settings.client_id;
+		result.client_id_file.clear();
+		result.client_secret.clear();
+		result.client_secret_file.clear();
+	}
 	if (!settings.client_secret.empty())
+	{
 		result.client_secret = settings.client_secret;
+		result.client_secret_file.clear();
+	}
 	if (!settings.tenant.empty())
 		result.tenant = settings.tenant;
 	return result;

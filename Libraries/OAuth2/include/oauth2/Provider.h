@@ -80,6 +80,13 @@ struct Provider
 	std::string client_secret;
 	std::string tenant;
 
+	// The file (its name as given to the loader) whose client_id and
+	// client_secret are in effect, the user's or the system's; empty when
+	// neither file has the key.  Shown by the host's preferences ("from
+	// ~/.config/...").
+	std::string client_id_file;
+	std::string client_secret_file;
+
 	// Form of every client ID of the provider, checked offline; "uuid":
 	// xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (Microsoft); empty: any
 	std::string client_id_format;
@@ -92,6 +99,9 @@ struct Provider
 
 	bool SupportsDeviceCode() const { return !device_authorization_endpoint.empty(); }
 
+	// Whether an endpoint contains "{tenant}" (Microsoft)
+	bool UsesTenant() const;
+
 	// The endpoint with "{tenant}" replaced
 	std::string ResolveEndpoint(const std::string& endpoint) const;
 
@@ -101,7 +111,9 @@ struct Provider
 };
 
 // Level 3 of the configuration: the account's own settings.  Empty fields
-// keep the provider's value.
+// keep the provider's value.  A secret belongs to a client: with a client ID
+// other than the provider's, the provider's secret is dropped (the client
+// is then public unless the account has its own secret).
 struct AccountSettings
 {
 	std::string client_id;

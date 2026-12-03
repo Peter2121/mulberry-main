@@ -126,7 +126,7 @@ void CPrefsAccount::OnCreate()
 
     JXEngravedRect* obj2 =
         new JXEngravedRect(this,
-                    JXWidget::kHElastic, JXWidget::kVElastic, 10,30, 380,345);
+                    JXWidget::kHElastic, JXWidget::kVElastic, 10,30, 480,425);
     assert( obj2 != NULL );
 
     JXStaticText* obj3 =
@@ -146,7 +146,7 @@ void CPrefsAccount::OnCreate()
 
     mServerType =
         new JXStaticText("", obj2,
-                    JXWidget::kHElastic, JXWidget::kVElastic, 70,20, 255,20);
+                    JXWidget::kHElastic, JXWidget::kVElastic, 70,20, 355,20);
     assert( mServerType != NULL );
     mServerType->SetBorderWidth(kJXDefaultBorderWidth);
 
@@ -157,31 +157,31 @@ void CPrefsAccount::OnCreate()
 
     mServerIP =
         new CTextInputField(obj2,
-                    JXWidget::kHElastic, JXWidget::kVElastic, 70,45, 255,20);
+                    JXWidget::kHElastic, JXWidget::kVElastic, 70,45, 355,20);
     assert( mServerIP != NULL );
 
     mMatchUIDPswd =
         new JXTextCheckbox("Match User ID and Password", this,
-                    JXWidget::kHElastic, JXWidget::kVElastic, 20,375, 195,20);
+                    JXWidget::kHElastic, JXWidget::kVElastic, 20,455, 195,20);
     assert( mMatchUIDPswd != NULL );
 
     mPanels =
         new JXCardFile( obj2,
-                    JXWidget::kHElastic, JXWidget::kVElastic, 10,75, 360,260);
+                    JXWidget::kHElastic, JXWidget::kVElastic, 10,75, 460,340);
     assert( mPanels != NULL );
 
 // end JXLayout1
 
 	// Create tab panels
-	AddPanel(new CPrefsMailAccount(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 360, 260));
-	AddPanel(new CPrefsPOP3Account(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 360, 260));
-	AddPanel(new CPrefsLocalAccount(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 360, 260));
-	AddPanel(new CPrefsSMTPAccount(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 360, 260));
-	AddPanel(new CPrefsRemoteAccount(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 360, 260));
-	AddPanel(new CPrefsAdbkAccount(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 360, 260));
-	AddPanel(new CPrefsLDAPAccount(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 360, 260));
-	AddPanel(new CPrefsSIEVEAccount(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 360, 260));
-	AddPanel(new CPrefsRemoteCalendarAccount(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 360, 260));
+	AddPanel(new CPrefsMailAccount(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 460, 340));
+	AddPanel(new CPrefsPOP3Account(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 460, 340));
+	AddPanel(new CPrefsLocalAccount(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 460, 340));
+	AddPanel(new CPrefsSMTPAccount(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 460, 340));
+	AddPanel(new CPrefsRemoteAccount(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 460, 340));
+	AddPanel(new CPrefsAdbkAccount(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 460, 340));
+	AddPanel(new CPrefsLDAPAccount(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 460, 340));
+	AddPanel(new CPrefsSIEVEAccount(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 460, 340));
+	AddPanel(new CPrefsRemoteCalendarAccount(mPanels, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 460, 340));
 
 	// Set to intial panel
 	mPanels->ShowCard(1);

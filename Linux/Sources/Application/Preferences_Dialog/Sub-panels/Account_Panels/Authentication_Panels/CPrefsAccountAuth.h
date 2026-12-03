@@ -27,6 +27,7 @@
 #include "HPopupMenu.h"
 
 // Classes
+class CPrefsAuthOAuth2;
 class CPrefsAuthPanel;
 class CINETAccount;
 class JXCardFile;
@@ -41,7 +42,7 @@ public:
 							 const HSizingOption hSizing, const VSizingOption vSizing,
 							 const JCoordinate x, const JCoordinate y,
 							 const JCoordinate w, const JCoordinate h)
-		: CTabPanel(enclosure, hSizing, vSizing, x, y, w, h) { mAuthPopup = NULL; mAuthSubPanel = NULL; mTLSPopupTitle = NULL; mTLSPopup = NULL; mUseTLSClientCert = NULL; mTLSClientCert = NULL; mCurrentPanel = NULL; }
+		: CTabPanel(enclosure, hSizing, vSizing, x, y, w, h) { mAuthPopup = NULL; mAuthSubPanel = NULL; mTLSPopupTitle = NULL; mTLSPopup = NULL; mUseTLSClientCert = NULL; mTLSClientCert = NULL; mCurrentPanel = NULL; mOAuth2Panel = NULL; }
 
 	virtual void OnCreate();
 
@@ -61,6 +62,7 @@ protected:
 // end JXLayout1
 	cdstring			mAuthType;
 	CPrefsAuthPanel*	mCurrentPanel;
+	CPrefsAuthOAuth2*	mOAuth2Panel;		// the fourth card
 
 	cdstrvect			mCertSubjects;
 	cdstrvect			mCertFingerprints;
@@ -70,6 +72,7 @@ protected:
 			void AddPanel(CPrefsAuthPanel* panel);
 			void SetAuthPanel(const cdstring& auth_type);		// Set auth panel
 			void BuildAuthPopup(CINETAccount* account);
+	static	bool SupportsOAuth2(const CINETAccount* account);
 			void InitTLSPopup(CINETAccount* account);
 			void BuildCertPopup();
 			void OnAuthPopup();

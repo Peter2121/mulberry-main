@@ -453,6 +453,39 @@ void TestShippedFile()
 		CHECK(p.ResolveEndpoint(p.authorization_endpoint) ==
 			"https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/authorize");
 	}
+
+	// A secret belongs to its client: the files' secret is not used with
+	// the account's own client ID
+	{
+		oauth2::Provider files;
+		files.id = "example";
+		files.client_id = "files-id";
+		files.client_id_file = "user.json";
+		files.client_secret = "files-secret";
+		files.client_secret_file = "user.json";
+
+		oauth2::AccountSettings settings;
+		settings.client_id = "own-id";
+		oauth2::Provider p = oauth2::WithAccountSettings(files, settings);
+		CHECK(p.client_id == "own-id" && p.client_id_file.empty());
+		CHECK(p.client_secret.empty() && p.client_secret_file.empty());
+
+		settings.client_secret = "own-secret";
+		p = oauth2::WithAccountSettings(files, settings);
+		CHECK(p.client_id == "own-id" && p.client_secret == "own-secret" && p.client_secret_file.empty());
+
+		// The same client ID typed in the account: still the files' client
+		settings.client_id = "files-id";
+		settings.client_secret.clear();
+		p = oauth2::WithAccountSettings(files, settings);
+		CHECK(p.client_secret == "files-secret" && p.client_secret_file == "user.json");
+
+		// An own secret for the files' client
+		settings.client_id.clear();
+		settings.client_secret = "own-secret";
+		p = oauth2::WithAccountSettings(files, settings);
+		CHECK(p.client_id == "files-id" && p.client_secret == "own-secret");
+	}
 }
 
 // client_id_format and client_check (task 1.6)
@@ -510,6 +543,23 @@ void TestMerge()
 	CHECK(p && p->name == "Example" && p->token_endpoint == "https://auth.example.com/token");
 	CHECK(p && p->hosts.size() == 2 && p->scopes.size() == 2 && p->pkce);
 	CHECK(p && p->sasl == std::vector<std::string>({ "XOAUTH2" }));
+	CHECK(p && p->client_id_file == "user.json" && p->client_secret_file == "user.json");
+	CHECK(p && !p->UsesTenant());
+
+	// Where the client comes from: the file that last set each key
+	CHECK(config.LoadTexts("system.json", R"({"version": 1, "providers": {"example": {
+	    "name": "Example", "authorization_endpoint": "https://auth.example.com/{tenant}/authorize",
+	    "token_endpoint": "https://auth.example.com/token", "scopes": {"mail": ["mail"]},
+	    "redirect": "http://127.0.0.1", "tenant": "common",
+	    "client_id": "sys", "client_secret": "" }}})", "user.json",
+		R"({"version": 1, "providers": {"example": {"client_id": "abc"}}})", error));
+	p = config.Find("example");
+	CHECK(p && p->client_id == "abc" && p->client_id_file == "user.json");
+	CHECK(p && p->client_secret.empty() && p->client_secret_file == "system.json");
+	CHECK(p && p->UsesTenant());
+	CHECK(config.LoadTexts("system.json", cSystem, "", "", error));
+	p = config.Find("example");
+	CHECK(p && p->client_id_file.empty() && p->client_secret_file.empty());
 
 	// Objects merge key by key; arrays are replaced whole
 	CHECK(config.LoadTexts("system.json", cSystem, "user.json",

@@ -30,6 +30,7 @@
 #include "CPrefsAuthPlainText.h"
 #include "CPrefsAuthKerberos.h"
 #include "CPrefsAuthAnonymous.h"
+#include "CPrefsAuthOAuth2.h"
 
 #include "TPopupMenu.h"
 
@@ -51,12 +52,12 @@ void CPrefsAccountAuth::OnCreate()
 
     JXDownRect* obj1 =
         new JXDownRect(this,
-                    JXWidget::kHElastic, JXWidget::kVElastic, 10,173, 340,52);
+                    JXWidget::kHElastic, JXWidget::kVElastic, 10,253, 440,52);
     assert( obj1 != NULL );
 
     JXDownRect* obj2 =
         new JXDownRect(this,
-                    JXWidget::kHElastic, JXWidget::kVElastic, 10,15, 340,142);
+                    JXWidget::kHElastic, JXWidget::kVElastic, 10,15, 440,222);
     assert( obj2 != NULL );
 
     JXStaticText* obj3 =
@@ -71,17 +72,17 @@ void CPrefsAccountAuth::OnCreate()
 
     mAuthSubPanel =
         new JXCardFile(obj2,
-                    JXWidget::kHElastic, JXWidget::kVElastic, 5,15, 330,120);
+                    JXWidget::kHElastic, JXWidget::kVElastic, 5,15, 430,200);
     assert( mAuthSubPanel != NULL );
 
     mTLSPopupTitle =
         new JXStaticText("Secure:", this,
-                    JXWidget::kHElastic, JXWidget::kVElastic, 20,165, 55,20);
+                    JXWidget::kHElastic, JXWidget::kVElastic, 20,245, 55,20);
     assert( mTLSPopupTitle != NULL );
 
     mTLSPopup =
         new HPopupMenu("",this,
-                    JXWidget::kHElastic, JXWidget::kVElastic, 75,162, 180,20);
+                    JXWidget::kHElastic, JXWidget::kVElastic, 75,242, 180,20);
     assert( mTLSPopup != NULL );
 
     mUseTLSClientCert =
@@ -99,9 +100,11 @@ void CPrefsAccountAuth::OnCreate()
 	BuildCertPopup();
 
 	// Initialise the panels
-	AddPanel(new CPrefsAuthPlainText(mAuthSubPanel, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 330, 120));
-	AddPanel(new CPrefsAuthKerberos(mAuthSubPanel, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 330, 120));
-	AddPanel(new CPrefsAuthAnonymous(mAuthSubPanel, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 330, 120));
+	AddPanel(new CPrefsAuthPlainText(mAuthSubPanel, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 430, 200));
+	AddPanel(new CPrefsAuthKerberos(mAuthSubPanel, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 430, 200));
+	AddPanel(new CPrefsAuthAnonymous(mAuthSubPanel, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 430, 200));
+	mOAuth2Panel = new CPrefsAuthOAuth2(mAuthSubPanel, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 430, 200);
+	AddPanel(mOAuth2Panel);
 
 	// Start listening
 	ListenTo(mAuthPopup);
@@ -157,11 +160,26 @@ void CPrefsAccountAuth::SetData(void* data)
 {
 	CINETAccount* account = (CINETAccount*) data;
 
+	// The OAuth2 panel's Automatic uses the server
+	mOAuth2Panel->SetServer(account->GetServerIP());
+
 	// Build popup from panel
 	BuildAuthPopup(account);
 
 	if (mCurrentPanel)
 		mCurrentPanel->SetAuth(account->GetAuthenticator().GetAuthenticator());
+
+	// Another method: the OAuth2 panel starts empty for this account (not
+	// with the previous account's values), its user taken from a user ID
+	if (account->GetAuthenticatorType() != CAuthenticator::eOAuth2)
+	{
+		CAuthenticatorOAuth2 fresh;
+		const CAuthenticatorUserPswd* user_pswd =
+			dynamic_cast<const CAuthenticatorUserPswd*>(account->GetAuthenticator().GetAuthenticator());
+		if (user_pswd != NULL)
+			fresh.SetUID(user_pswd->GetUID());
+		mOAuth2Panel->SetAuth(&fresh);
+	}
 
 	InitTLSPopup(account);
 	// Map 5-value enum to 3-item popup:
@@ -234,6 +252,18 @@ bool CPrefsAccountAuth::UpdateData(void* data)
 // Set auth panel
 void CPrefsAccountAuth::SetAuthPanel(const cdstring& auth_type)
 {
+	// OAuth2 (OAUTH2-PLAN.md, task 3.2b): not a plugin
+	if (auth_type == cOAuth2Descriptor)
+	{
+		if (mAuthType != auth_type)
+		{
+			mAuthType = auth_type;
+			mAuthSubPanel->ShowCard(4);
+			mCurrentPanel = static_cast<CPrefsAuthPanel*>(mAuthSubPanel->GetCurrentCard());
+		}
+		return;
+	}
+
 	// Find matching auth plugin
 	CAuthPlugin* plugin = CPluginManager::sPluginManager.GetAuthPlugin(auth_type);
 
@@ -259,6 +289,23 @@ void CPrefsAccountAuth::SetAuthPanel(const cdstring& auth_type)
 		mAuthType = auth_type;
 		mAuthSubPanel->ShowCard(panel);
 		mCurrentPanel = static_cast<CPrefsAuthPanel*>(mAuthSubPanel->GetCurrentCard());
+	}
+}
+
+// The account types offering OAuth2 (OAUTH2-PLAN.md, task 3.2b)
+bool CPrefsAccountAuth::SupportsOAuth2(const CINETAccount* account)
+{
+	switch(account->GetServerType())
+	{
+	case CINETAccount::eIMAP:
+	case CINETAccount::ePOP3:
+	case CINETAccount::eSMTP:
+	case CINETAccount::eManageSIEVE:
+	case CINETAccount::eCalDAVCalendar:
+	case CINETAccount::eCardDAVAdbk:
+		return true;
+	default:
+		return false;
 	}
 }
 
@@ -304,15 +351,17 @@ void CPrefsAccountAuth::BuildAuthPopup(CINETAccount* account)
 			set_value = index;
 	}
 
-	// Until task 3.2 adds the OAuth2 item and panel (OAUTH2-PLAN.md), an
-	// OAuth2 account keeps its method: without this item OK would turn it
-	// into Anonymous. Its panel is the empty one of Anonymous.
-	if (auth_type == CAuthenticator::eOAuth2)
+	// OAuth2 (OAUTH2-PLAN.md, task 3.2b) for the protocols that will use
+	// it; also for any account that already has it (hand-edited), so OK
+	// does not turn it into Anonymous
+	if (SupportsOAuth2(account) || auth_type == CAuthenticator::eOAuth2)
 	{
 		menu_items += " |";
-		menu_items += set_name;
+		menu_items += cOAuth2Descriptor;
 		menu_items += " %r";
-		set_value = index++;
+		if (auth_type == CAuthenticator::eOAuth2)
+			set_value = index;
+		index++;
 	}
 	menu_items += " %l |Anonymous %r |SSL Client Certificate %r";
 	mAuthPopup->SetMenuItems(menu_items);

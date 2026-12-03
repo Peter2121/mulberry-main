@@ -1,0 +1,80 @@
+/*
+    Copyright (c) 2026 Mulberry contributors. All rights reserved.
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+*/
+
+// The OAuth2 authentication panel (OAUTH2-PLAN.md, task 3.2b): the user
+// (e-mail address), the provider (Automatic or one of the provider files),
+// which provider Automatic chose, and where the client and its secret come
+// from.  The account's own client (ID, secret, tenant) is set in the
+// Client Settings... dialog (CPrefsOAuth2ClientDialog).  The panel is
+// 430x200: the preferences window was enlarged for it.
+
+#ifndef __CPREFSAUTHOAUTH2__MULBERRY__
+#define __CPREFSAUTHOAUTH2__MULBERRY__
+
+#include "CPrefsAuthPanel.h"
+
+#include "CPrefsOAuth2ClientDialog.h"
+
+#include "HPopupMenu.h"
+#include "cdstring.h"
+
+#include <string>
+#include <utility>
+#include <vector>
+
+class CTextInputField;
+class JXStaticText;
+class JXTextButton;
+
+class CPrefsAuthOAuth2 : public CPrefsAuthPanel
+{
+public:
+	CPrefsAuthOAuth2(JXContainer* enclosure,
+							 const HSizingOption hSizing, const VSizingOption vSizing,
+							 const JCoordinate x, const JCoordinate y,
+							 const JCoordinate w, const JCoordinate h)
+		: CPrefsAuthPanel(enclosure, hSizing, vSizing, x, y, w, h),
+		  mUser(NULL), mProviderPopup(NULL), mChosen(NULL), mClientInfo(NULL), mClientBtn(NULL) {}
+
+	virtual void OnCreate();
+
+	virtual void	SetAuth(CAuthenticator* auth);
+	virtual void	UpdateAuth(CAuthenticator* auth);
+	virtual void	UpdateItems(bool enable);
+
+	// The account's server, for Automatic: before SetAuth()
+	void			SetServer(const cdstring& server);
+
+protected:
+	CTextInputField*	mUser;
+	HPopupMenu*			mProviderPopup;
+	JXStaticText*		mChosen;
+	JXStaticText*		mClientInfo;
+	JXTextButton*		mClientBtn;
+
+	cdstring			mServer;
+	std::vector<std::pair<std::string, std::string> >	mChoices;	// (ID, title) of the popup
+	CPrefsOAuth2ClientDialog::SClient	mClient;	// the account's own
+
+	virtual void Receive(JBroadcaster* sender, const Message& message);
+
+	void			BuildProviderPopup(const std::string& chosen);
+	std::string		CurrentProvider() const;
+	void			Refresh();
+	void			OnClientSettings();
+};
+
+#endif

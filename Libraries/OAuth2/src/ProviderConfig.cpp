@@ -776,6 +776,14 @@ Provider ToProvider(const Merged& merged)
 	p.tenant = o.value("tenant", std::string());
 	p.client_id_format = o.value("client_id_format", std::string());
 	p.client_check = o.value("client_check", std::string(cClientCheckToken));
+
+	// Where the client comes from
+	const auto idOrigin = merged.key_origin.find("client_id");
+	if (idOrigin != merged.key_origin.end() && idOrigin->second)
+		p.client_id_file = idOrigin->second->name;
+	const auto secretOrigin = merged.key_origin.find("client_secret");
+	if (secretOrigin != merged.key_origin.end() && secretOrigin->second)
+		p.client_secret_file = secretOrigin->second->name;
 	return p;
 }
 
@@ -814,11 +822,7 @@ bool CheckMerged(const std::vector<Merged>& merged, ConfigError& error)
 			}
 		}
 		const Provider p = ToProvider(m);
-		const bool usesTenant = p.authorization_endpoint.find("{tenant}") != std::string::npos ||
-			p.token_endpoint.find("{tenant}") != std::string::npos ||
-			p.device_authorization_endpoint.find("{tenant}") != std::string::npos ||
-			p.revocation_endpoint.find("{tenant}") != std::string::npos;
-		if (usesTenant && p.tenant.empty())
+		if (p.UsesTenant() && p.tenant.empty())
 		{
 			SetMergedError(error, m, "", "provider \"" + m.id +
 				"\" has endpoints with {tenant} but no \"tenant\"");

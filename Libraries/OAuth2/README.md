@@ -65,7 +65,12 @@ Two files, the second overriding the first (`OAUTH2-PLAN.md`, section 7):
    (`$XDG_CONFIG_HOME/<id>/…` when that variable is set).
 
 Then each account's own client ID, secret and tenant override both
-(`WithAccountSettings()`).
+(`WithAccountSettings()`). A secret belongs to its client: with an
+account client ID (or `oauth2-tool --client-id`) other than the files', the
+files' secret is not used. `Provider::client_id_file` and
+`client_secret_file` name the file whose value is in effect (empty when
+neither file has the key), for the host's preferences to show where a client
+comes from.
 
 ### Format
 

@@ -47,6 +47,7 @@ OBJS = \
 	../Sources_Common/Application/General/CSafetySave$O \
 	../Sources_Common/Application/General/CAppIdentity$O \
 	../Sources_Common/OAuth2/COAuth2Providers$O \
+	../Sources_Common/OAuth2/COAuth2AccountClient$O \
 	Sources/Application/General/CSplashScreen$O \
 	Sources/Application/General/CAboutDialog$O \
 	Sources/Application/General/CPeriodicCheck$O \
@@ -117,6 +118,8 @@ OBJS = \
 	Sources/Application/Preferences_Dialog/Sub-panels/Account_Panels/Authentication_Panels/CPrefsAuthPlainText$O \
 	Sources/Application/Preferences_Dialog/Sub-panels/Account_Panels/Authentication_Panels/CPrefsAuthKerberos$O \
 	Sources/Application/Preferences_Dialog/Sub-panels/Account_Panels/Authentication_Panels/CPrefsAuthAnonymous$O \
+	Sources/Application/Preferences_Dialog/Sub-panels/Account_Panels/Authentication_Panels/CPrefsAuthOAuth2$O \
+	Sources/Application/Preferences_Dialog/Sub-panels/Account_Panels/Authentication_Panels/CPrefsOAuth2ClientDialog$O \
 	Sources/Application/Preferences_Dialog/Sub-panels/Account_Panels/IMAP_Account_Panels/CPrefsMailAccount$O \
 	Sources/Application/Preferences_Dialog/Sub-panels/Account_Panels/IMAP_Account_Panels/CPrefsAccountIMAP$O \
 	Sources/Application/Preferences_Dialog/Sub-panels/Account_Panels/IMAP_Account_Panels/CPrefsAccountExtras$O \
@@ -988,7 +991,8 @@ uninstall:
 
 clean:
 	-rm -rf $(OBJS) $(PROGRAM) $(KEYRING_TEST) $(KEYRING_TOOL) $(SECRET_SERVICE_TEST) $(SECRET_SERVICE_TOOL) \
-		$(STORE_CHOICE_TEST) $(MX_TEST) $(ASYNC_TEST) $(OAUTH2_PROVIDERS_TEST) *~
+		$(STORE_CHOICE_TEST) $(MX_TEST) $(ASYNC_TEST) $(OAUTH2_PROVIDERS_TEST) \
+		$(OAUTH2_ACCOUNT_CLIENT_TEST) *~
 
 #
 # Tests of the keyring file (CKeyringFile, OAUTH2-PLAN.md task 2.3): built
@@ -1113,7 +1117,23 @@ $(OAUTH2_PROVIDERS_TEST): $(OAUTH2_PROVIDERS_SOURCES) ../Sources_Common/OAuth2/C
 check-oauth2-providers: $(OAUTH2_PROVIDERS_TEST)
 	./$(OAUTH2_PROVIDERS_TEST) ../Libraries/OAuth2/data/oauth2-providers.conf.json
 
-check: check-keyring check-store-choice check-secret-service check-mx-execution check-async check-oauth2-providers
+#
+# An account's OAuth2 client (COAuth2AccountClient, task 3.2b): the provider
+# "Automatic" chooses, where the client and its secret come from; no GUI
+#
+OAUTH2_ACCOUNT_CLIENT_TEST = oauth2-account-client-test$E
+OAUTH2_ACCOUNT_CLIENT_SOURCES = ../Sources_Common/OAuth2/Tests/COAuth2AccountClientTest.cpp \
+	../Sources_Common/OAuth2/COAuth2AccountClient.cpp
+
+$(OAUTH2_ACCOUNT_CLIENT_TEST): $(OAUTH2_ACCOUNT_CLIENT_SOURCES) ../Sources_Common/OAuth2/COAuth2AccountClient.h @OAUTH2_LIBS@
+	$(CXX) @CXXFLAGS@ -Wall -I../Sources_Common/OAuth2 @OAUTH2_CPPFLAGS@ -o $@ $(OAUTH2_ACCOUNT_CLIENT_SOURCES) \
+		@OAUTH2_LIBS@ @OAUTH2_SYS_LIBS@ @OAUTH2_TOOL_LIBS@
+
+check-oauth2-account-client: $(OAUTH2_ACCOUNT_CLIENT_TEST)
+	./$(OAUTH2_ACCOUNT_CLIENT_TEST) ../Libraries/OAuth2/data/oauth2-providers.conf.json
+
+check: check-keyring check-store-choice check-secret-service check-mx-execution check-async check-oauth2-providers \
+	check-oauth2-account-client
 
 distclean:
 	-$(MAKE) clean

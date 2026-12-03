@@ -32,7 +32,7 @@ void CPrefsAccountPanel::OnCreate()
 {
     mTabs =
         new CTabController(this,
-                    JXWidget::kHElastic, JXWidget::kVElastic, 0, 0, 360, 260);
+                    JXWidget::kHElastic, JXWidget::kVElastic, 0, 0, GetBoundsWidth(), GetBoundsHeight());
     assert( mTabs != NULL );
 
 	// Create tab sub-panels

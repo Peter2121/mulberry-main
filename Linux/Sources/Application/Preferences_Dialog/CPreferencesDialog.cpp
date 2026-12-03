@@ -112,13 +112,13 @@ void CPreferencesDialog::OnCreate()
 {
 // begin JXLayout
 
-    JXWindow* window = new JXWindow(this, 650,430, "");
+    JXWindow* window = new JXWindow(this, 750,510, "");
     assert( window != NULL );
     SetWindow(window);
 
     CResizeNotifier* container =
         new CResizeNotifier(window,
-                    JXWidget::kHElastic, JXWidget::kVElastic, 0,0, 650,430);
+                    JXWidget::kHElastic, JXWidget::kVElastic, 0,0, 750,510);
     assert( container != NULL );
 
     mPrefsButtonsGroup =
@@ -194,17 +194,17 @@ void CPreferencesDialog::OnCreate()
 
     JXRadioGroup* obj1 =
         new JXRadioGroup(container,
-                    JXWidget::kFixedRight, JXWidget::kFixedTop, 115,10, 410,410);
+                    JXWidget::kFixedRight, JXWidget::kFixedTop, 115,10, 510,490);
     assert( obj1 != NULL );
 
     mCards =
         new JXCardFile(obj1,
-                    JXWidget::kHElastic, JXWidget::kVElastic, 5,5, 400,400);
+                    JXWidget::kHElastic, JXWidget::kVElastic, 5,5, 500,480);
     assert( mCards != NULL );
 
     mPrefsGroup =
         new JXSecondaryRadioGroup(container,
-                    JXWidget::kFixedRight, JXWidget::kFixedTop, 530,60, 110,50);
+                    JXWidget::kFixedRight, JXWidget::kFixedTop, 630,60, 110,50);
     assert( mPrefsGroup != NULL );
 
     mPrefsSimpleBtn =
@@ -219,12 +219,12 @@ void CPreferencesDialog::OnCreate()
 
     mStorageGroup =
         new JXSecondaryRadioGroup(container,
-                    JXWidget::kFixedRight, JXWidget::kFixedTop, 530,150, 110,150);
+                    JXWidget::kFixedRight, JXWidget::kFixedTop, 630,150, 110,150);
     assert( mStorageGroup != NULL );
 
     JXStaticText* obj2 =
         new JXStaticText("Storage", container,
-                    JXWidget::kFixedRight, JXWidget::kFixedTop, 535,140, 55,20);
+                    JXWidget::kFixedRight, JXWidget::kFixedTop, 635,140, 55,20);
     assert( obj2 != NULL );
 
     mPrefsLocalCaption =
@@ -264,13 +264,13 @@ void CPreferencesDialog::OnCreate()
 
     mOkBtn =
         new JXTextButton("OK", container,
-                    JXWidget::kFixedRight, JXWidget::kFixedBottom, 545,380, 80,25);
+                    JXWidget::kFixedRight, JXWidget::kFixedBottom, 645,460, 80,25);
     assert( mOkBtn != NULL );
     mOkBtn->SetShortcuts("^M");
 
     mCancelBtn =
         new JXTextButton("Cancel", container,
-                    JXWidget::kFixedRight, JXWidget::kFixedBottom, 545,340, 80,25);
+                    JXWidget::kFixedRight, JXWidget::kFixedBottom, 645,420, 80,25);
     assert( mCancelBtn != NULL );
     mCancelBtn->SetShortcuts("^[");
 
@@ -297,7 +297,8 @@ void CPreferencesDialog::OnCreate()
 	mPanelNames.push_back(cPanelNames[0]);
 
 	// Accounts
-	AddPanel(new CPrefsAccount(mCards, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 400, 400));
+	// Larger than the other panels: room for the OAuth2 panel (OAUTH2-PLAN.md, task 3.2b)
+	AddPanel(new CPrefsAccount(mCards, JXWidget::kFixedLeft, JXWidget::kFixedTop, 0, 0, 500, 480));
 	mPanelNames.push_back(cPanelNames[1]);
 
 	// Alerts
