@@ -26,6 +26,8 @@
 //    given to the progress function, and the browser is opened;
 // 5. the browser's redirect is waited for (time limit, stop token);
 // 6. the code is exchanged for the tokens.
+// 7. (task 3.5) the caller checks the account signed in (CheckAccount()):
+//    the user may have chosen another account in the browser.
 //
 // Run() blocks for the whole sign-in (minutes): an I/O thread calls it.  The
 // error is a TokenError, as the token manager reports it
@@ -69,6 +71,7 @@ public:
 	{
 		std::string				app_name;		// on the browser's last page
 		long					timeout = 300;	// seconds, for the browser
+		bool					select_account = false;	// the provider shows its account chooser
 		oauth2::HttpSettings	http;			// the stop token is Run()'s
 
 		// The core's functions; tests replace them
@@ -90,6 +93,29 @@ public:
 
 	// "5 minutes", "1 minute", "30 seconds"
 	static std::string Duration(long seconds);
+
+	// The "prompt" that makes the provider show its account chooser: the
+	// provider's own prompt values with "select_account" added (Google:
+	// "select_account consent", Microsoft: "select_account")
+	static std::string SelectAccountPrompt(const oauth2::Provider& provider);
+
+	// The account signed in (task 3.5): the ID token's e-mail address (or
+	// Microsoft's preferred_username), compared with the account's user
+	// without regard to case
+	struct AccountCheck
+	{
+		enum EResult
+		{
+			eSame,
+			eDifferent,		// message: "You signed in to <provider> as <address>; this account is <user>."
+			eUnknown		// no ID token, unreadable, or without an address: not checked; message says why
+		};
+		EResult		result = eUnknown;
+		std::string	address;	// signed in as; empty when unknown
+		std::string	message;
+		std::string	note;		// for the log, also when eSame: an ID token issued to another client
+	};
+	static AccountCheck CheckAccount(const COAuth2Manager::Request& request, const oauth2::TokenResponse& response);
 };
 
 #endif

@@ -17,6 +17,7 @@
 #include "COAuth2SignIn.h"
 
 #include "oauth2/Authorization.h"
+#include "oauth2/IdToken.h"
 #include "oauth2/Listener.h"
 #include "oauth2/Pkce.h"
 #include "oauth2/Random.h"
@@ -46,6 +47,83 @@ std::string COAuth2SignIn::Duration(long seconds)
 	if (seconds >= 60 && seconds % 60 == 0)
 		return std::to_string(seconds / 60) + (seconds == 60 ? " minute" : " minutes");
 	return std::to_string(seconds) + (seconds == 1 ? " second" : " seconds");
+}
+
+std::string COAuth2SignIn::SelectAccountPrompt(const oauth2::Provider& provider)
+{
+	std::string prompt = "select_account";
+	const std::map<std::string, std::string>::const_iterator found = provider.authorization_params.find("prompt");
+	if (found == provider.authorization_params.end())
+		return prompt;
+	// Space-separated values (OpenID Connect): select_account once
+	std::string::size_type start = 0;
+	const std::string& values = found->second;
+	while (start < values.size())
+	{
+		std::string::size_type end = values.find(' ', start);
+		if (end == std::string::npos)
+			end = values.size();
+		const std::string value = values.substr(start, end - start);
+		if (!value.empty() && value != "select_account")
+			prompt += " " + value;
+		start = end + 1;
+	}
+	return prompt;
+}
+
+namespace
+{
+
+std::string LowerAscii(const std::string& text)
+{
+	std::string lower = text;
+	for (char& c : lower)
+	{
+		if (c >= 'A' && c <= 'Z')
+			c = c - 'A' + 'a';
+	}
+	return lower;
+}
+
+} // namespace
+
+COAuth2SignIn::AccountCheck COAuth2SignIn::CheckAccount(const COAuth2Manager::Request& request,
+	const oauth2::TokenResponse& response)
+{
+	AccountCheck check;
+	const oauth2::Provider& provider = request.provider;
+	const std::string provider_name = provider.name.empty() ? provider.id : provider.name;
+	const std::string unchecked = ": the account signed in is not checked against " + request.user + ".";
+
+	if (response.id_token.empty())
+	{
+		check.message = provider_name + " gave no ID token" + unchecked;
+		return check;
+	}
+	oauth2::IdTokenClaims claims;
+	std::string error;
+	if (!oauth2::ParseIdToken(response.id_token, claims, error))
+	{
+		check.message = provider_name + "'s ID token is unreadable (" + error + ")" + unchecked;
+		return check;
+	}
+	if (!claims.HasAudience(provider.client_id))
+		check.note = provider_name + "'s ID token was issued to another client than " + provider.client_id + ".";
+	check.address = claims.Address();
+	if (check.address.empty())
+	{
+		check.message = provider_name + "'s ID token has no e-mail address" + unchecked;
+		return check;
+	}
+	if (LowerAscii(check.address) == LowerAscii(request.user))
+	{
+		check.result = AccountCheck::eSame;
+		return check;
+	}
+	check.result = AccountCheck::eDifferent;
+	check.message = "You signed in to " + provider_name + " as " + check.address + "; this account is " +
+		request.user + ".";
+	return check;
 }
 
 bool COAuth2SignIn::Run(const COAuth2Manager::Request& request, const Settings& settings,
@@ -105,6 +183,8 @@ bool COAuth2SignIn::Run(const COAuth2Manager::Request& request, const Settings& 
 	if (provider.pkce)
 		authorization.code_challenge = pkce.challenge;
 	authorization.login_hint = request.user;
+	if (settings.select_account)
+		authorization.overrides.emplace_back("prompt", SelectAccountPrompt(provider));
 	const std::string url = oauth2::BuildAuthorizationUrl(provider, authorization);
 
 	const oauth2::BrowserLaunch launch = settings.browser ? settings.browser(url) : oauth2::OpenBrowser(url, http.log);

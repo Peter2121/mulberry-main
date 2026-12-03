@@ -16,7 +16,9 @@
 
 #include "COAuth2SignInDialog.h"
 
+#include "CAppIdentity.h"
 #include "CClipboard.h"
+#include "CErrorDialog.h"
 #include "COAuth2Tokens.h"
 
 #include "AppScope.h"
@@ -31,6 +33,7 @@
 #include <jXGlobals.h>
 
 #include <cassert>
+#include <cstdio>
 #include <exception>
 
 namespace async = mulberry::async;
@@ -129,9 +132,14 @@ void COAuth2SignInDialog::Start(std::stop_token stop)
 {
 	mLink.emplace(stop, Forward{mStop});
 	mIo.reset(new async::IoContext("oauth2 sign-in"));
+	Begin(false);
+}
 
+void COAuth2SignInDialog::Begin(bool select_account)
+{
 	const COAuth2Manager::Request request = mRequest;
-	const COAuth2SignIn::Settings settings = COAuth2Tokens::SignInSettings();
+	COAuth2SignIn::Settings settings = COAuth2Tokens::SignInSettings();
+	settings.select_account = select_account;
 	const std::shared_ptr<COAuth2SignInDialog*> self = mSelf;
 	const std::stop_source cancel = mStop;
 
@@ -212,9 +220,64 @@ void COAuth2SignInDialog::OnProgress(const COAuth2SignIn::Progress& progress)
 
 void COAuth2SignInDialog::OnFinished(const Outcome& outcome)
 {
-	mOutcome = outcome;
+	Outcome result = outcome;
+	if (mCancelling)
+	{
+		// Cancel wins over tokens that came meanwhile
+		result = Outcome();
+		result.error.kind = oauth2::TokenError::Kind::Cancelled;
+		result.error.message = "cancelled";
+	}
+	else if (result.ok && !AccountAccepted(result))
+		return;		// signing in again
+
+	mOutcome = result;
 	mDone = true;
 	EndDialog(kDialogClosed_OK);
+}
+
+// The account signed in (task 3.5).  False when the sign-in starts again;
+// else outcome is the one to return (a refused account: cancelled)
+bool COAuth2SignInDialog::AccountAccepted(Outcome& outcome)
+{
+	const COAuth2SignIn::AccountCheck check = COAuth2SignIn::CheckAccount(mRequest, outcome.response);
+	const std::string app = CAppIdentity::Get().name;
+	if (!check.note.empty())
+		std::fprintf(stderr, "%s: warning: %s\n", app.c_str(), check.note.c_str());
+
+	switch (check.result)
+	{
+	case COAuth2SignIn::AccountCheck::eSame:
+		return true;
+	case COAuth2SignIn::AccountCheck::eUnknown:
+		std::fprintf(stderr, "%s: note: %s\n", app.c_str(), check.message.c_str());
+		return true;
+	case COAuth2SignIn::AccountCheck::eDifferent:
+		break;
+	}
+
+	const std::string text = check.message + "\n\nSign in again and choose " + mRequest.user +
+		" in the browser, cancel, or use the sign-in as " + check.address + " for this account anyway.";
+	switch (CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "Sign In Again", "Cancel", "Use Anyway",
+		NULL, text.c_str(), 2))
+	{
+	case CErrorDialog::eBtn1:
+		// The same dialog, the provider's account chooser this time
+		mURL.clear();
+		mCopyBtn->Deactivate();
+		mBrowserBtn->Deactivate();
+		mStatus->SetText("");
+		Begin(true);
+		return false;
+	case CErrorDialog::eBtn3:
+		return true;
+	default:
+		// Nothing kept: the tokens of another account are dropped
+		outcome = Outcome();
+		outcome.error.kind = oauth2::TokenError::Kind::Cancelled;
+		outcome.error.message = "the sign-in as " + check.address + " was not used";
+		return true;
+	}
 }
 
 void COAuth2SignInDialog::OnCancel()

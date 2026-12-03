@@ -18,7 +18,10 @@
 // <provider> as <user> in your browser...", with Copy URL, Open Browser
 // Again and Cancel.  The sign-in (COAuth2SignIn) runs on the dialog's own
 // I/O thread in the application's scope; its progress and its end come back
-// on the main thread (ASYNC-HARMONIZATION-PLAN.md, pattern 6.3).  Cancel,
+// on the main thread (ASYNC-HARMONIZATION-PLAN.md, pattern 6.3).  The
+// account signed in is checked (task 3.5): another one is reported, with
+// Sign In Again (the provider's account chooser), Cancel and Use Anyway; an
+// account that cannot be checked is noted on standard error.  Cancel,
 // Escape and the window's close box request a stop: the dialog closes when
 // the sign-in has ended, so nothing it started outlives it.
 
@@ -95,6 +98,8 @@ private:
 	JXTextButton*				mCancelBtn;
 
 	void Start(std::stop_token stop);
+	void Begin(bool select_account);
+	bool AccountAccepted(Outcome& outcome);
 	void OnProgress(const COAuth2SignIn::Progress& progress);
 	void OnFinished(const Outcome& outcome);
 	void OnCancel();

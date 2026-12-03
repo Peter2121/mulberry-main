@@ -194,9 +194,20 @@ COAuth2Manager::Request MakeRequest()
 	request.provider.redirect = "http://127.0.0.1";
 	request.provider.client_id = "g-client";
 	request.provider.authorization_params["access_type"] = "offline";
+	request.provider.authorization_params["prompt"] = "consent";
 	request.user = "a@gmail.com";
 	request.scopes = { "openid", "https://mail.google.com/" };
 	return request;
+}
+
+// An unsigned ID token with these claims (a JSON object's members)
+oauth2::TokenResponse WithIdToken(const std::string& claims)
+{
+	oauth2::TokenResponse response;
+	response.access_token = "access";
+	response.id_token = oauth2::Base64UrlEncode("{\"alg\":\"RS256\"}") + "." +
+		oauth2::Base64UrlEncode("{" + claims + "}") + ".c2ln";
+	return response;
 }
 
 } // namespace
@@ -311,6 +322,62 @@ int main()
 		signin.join();
 		CHECK(!ok && error.kind == oauth2::TokenError::Kind::Cancelled);
 		CHECK(std::chrono::steady_clock::now() - start < 2s);
+	}
+
+	// --- Sign In Again (task 3.5): the provider's account chooser, its own
+	// prompt values kept
+	{
+		Fakes fakes;
+		fakes.answer = "code";
+		oauth2::TokenResponse response;
+		oauth2::TokenError error;
+		CHECK(COAuth2SignIn::Run(MakeRequest(), MakeSettings(fakes), Record(fakes), std::stop_token(),
+			response, error));
+		CHECK(Param(fakes.url, "prompt") == "consent");
+		COAuth2SignIn::Settings settings = MakeSettings(fakes);
+		settings.select_account = true;
+		CHECK(COAuth2SignIn::Run(MakeRequest(), settings, Record(fakes), std::stop_token(), response, error));
+		CHECK(Param(fakes.url, "prompt") == "select_account consent");
+		CHECK(Param(fakes.url, "login_hint") == "a@gmail.com");
+
+		oauth2::Provider provider;
+		CHECK(COAuth2SignIn::SelectAccountPrompt(provider) == "select_account");
+		provider.authorization_params["prompt"] = "select_account  consent";
+		CHECK(COAuth2SignIn::SelectAccountPrompt(provider) == "select_account consent");
+	}
+
+	// --- The account signed in (task 3.5)
+	{
+		typedef COAuth2SignIn::AccountCheck AccountCheck;
+		const COAuth2Manager::Request request = MakeRequest();
+		AccountCheck check = COAuth2SignIn::CheckAccount(request,
+			WithIdToken("\"aud\":\"g-client\",\"email\":\"A@Gmail.com\",\"email_verified\":true"));
+		CHECK(check.result == AccountCheck::eSame && check.address == "A@Gmail.com" && check.note.empty());
+
+		// Another account chosen in the browser
+		check = COAuth2SignIn::CheckAccount(request, WithIdToken("\"aud\":\"g-client\",\"email\":\"b@gmail.com\""));
+		CHECK(check.result == AccountCheck::eDifferent && check.address == "b@gmail.com");
+		CHECK(check.message == "You signed in to Google as b@gmail.com; this account is a@gmail.com.");
+
+		// Microsoft: preferred_username, no email
+		check = COAuth2SignIn::CheckAccount(request,
+			WithIdToken("\"aud\":\"g-client\",\"preferred_username\":\"a@gmail.com\""));
+		CHECK(check.result == AccountCheck::eSame);
+
+		// Not checked: no ID token, unreadable, no address
+		oauth2::TokenResponse none;
+		check = COAuth2SignIn::CheckAccount(request, none);
+		CHECK(check.result == AccountCheck::eUnknown && check.address.empty());
+		CHECK(check.message == "Google gave no ID token: the account signed in is not checked against a@gmail.com.");
+		none.id_token = "not-a-token";
+		check = COAuth2SignIn::CheckAccount(request, none);
+		CHECK(check.result == AccountCheck::eUnknown && Contains(check.message, "ID token is unreadable"));
+		check = COAuth2SignIn::CheckAccount(request, WithIdToken("\"aud\":\"g-client\",\"name\":\"A\""));
+		CHECK(check.result == AccountCheck::eUnknown && Contains(check.message, "has no e-mail address"));
+
+		// Issued to another client: noted
+		check = COAuth2SignIn::CheckAccount(request, WithIdToken("\"aud\":\"other\",\"email\":\"a@gmail.com\""));
+		CHECK(check.result == AccountCheck::eSame && Contains(check.note, "issued to another client"));
 	}
 
 	CHECK(COAuth2SignIn::Duration(300) == "5 minutes" && COAuth2SignIn::Duration(60) == "1 minute");
