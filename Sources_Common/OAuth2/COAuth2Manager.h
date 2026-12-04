@@ -120,6 +120,12 @@ public:
 
 		// The HTTP settings of the requests (the stop token is the manager's)
 		oauth2::HttpSettings													http;
+
+		// Debug (task 4.3): access tokens believed to expire this many
+		// seconds after they are received, when it is sooner than the
+		// provider says; the refresh margin is then at most a quarter of it.
+		// 0: the provider's lifetime.
+		long																	lifetime = 0;
 	};
 
 	explicit COAuth2Manager(Backend backend);
@@ -142,6 +148,10 @@ public:
 	// Refreshes and sign-ins started (for the tests)
 	unsigned long GetRequestCount() const;
 
+	// Seconds before the expiry at which a token is refreshed
+	long GetRefreshMargin() const
+		{ return mMargin; }
+
 private:
 	enum EMode
 	{
@@ -160,6 +170,7 @@ private:
 	bool							mClosing = false;
 	unsigned long					mCallers = 0;	// inside GetAccessToken(): the destructor waits for them
 	unsigned long					mRequests = 0;
+	long							mMargin = cRefreshMargin;
 	struct Scope;
 	std::unique_ptr<Scope>			mScope;		// after mEntries: destroyed (joined) first
 

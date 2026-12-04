@@ -29,6 +29,8 @@
 #include "MainLoop.h"
 #include "WaitPumping.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -100,6 +102,30 @@ COAuth2Manager* COAuth2Tokens::Manager()
 		backend.set_secret = SetSecret;
 		backend.remove_secret = RemoveSecret;
 		backend.sign_in = SignIn;
+
+		// Debug switch (task 4.3): MULBERRY_OAUTH2_LIFETIME=<seconds> makes
+		// tokens believed to expire sooner; each refresh is then noted on
+		// standard error
+		const char* lifetime = ::getenv(CAppIdentity::EnvironmentVariable("OAUTH2_LIFETIME").c_str());
+		if (lifetime != NULL && ::atol(lifetime) > 0)
+		{
+			backend.lifetime = ::atol(lifetime);
+			const std::string app = CAppIdentity::Get().name;
+			std::fprintf(stderr, "%s: OAuth2 tokens believed to expire after %ld s (OAUTH2_LIFETIME)\n",
+				app.c_str(), backend.lifetime);
+			backend.refresh = [app](const oauth2::TokenEndpoint& endpoint, const std::string& refresh_token,
+				const std::vector<std::string>& scopes, const oauth2::HttpSettings& settings,
+				oauth2::TokenResponse& response, oauth2::TokenError& error)
+			{
+				const bool ok = oauth2::RefreshToken(endpoint, refresh_token, scopes, settings, response, error);
+				if (ok)
+					std::fprintf(stderr, "%s: OAuth2 token refreshed (%s)\n", app.c_str(), endpoint.url.c_str());
+				else
+					std::fprintf(stderr, "%s: OAuth2 refresh failed: %s\n", app.c_str(), error.message.c_str());
+				return ok;
+			};
+		}
+
 		sManager.reset(new COAuth2Manager(backend));
 	}
 	return sManager.get();

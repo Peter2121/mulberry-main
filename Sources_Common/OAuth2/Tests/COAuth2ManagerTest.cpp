@@ -367,6 +367,37 @@ void TestForcedSignIn()
 	CHECK(fakes.refreshes == 1);
 }
 
+// Debug lifetime (task 4.3): tokens believed to expire sooner, the margin
+// shortened with it
+void TestLifetime()
+{
+	Fakes fakes;
+	fakes.keyring[cKey] = "refresh-1";
+	COAuth2Manager::Backend backend = MakeBackend(fakes, false);
+	backend.lifetime = 60;
+	COAuth2Manager manager(backend);
+	CHECK(manager.GetRefreshMargin() == 15);
+	CHECK(Ask(manager, MakeRequest()).access_token == "access-1");
+
+	// Kept until 15 s before the 60 s, then refreshed
+	fakes.now = 1000 + 60 - 16;
+	CHECK(Ask(manager, MakeRequest()).access_token == "access-1");
+	fakes.now = 1000 + 60 - 15;
+	CHECK(Ask(manager, MakeRequest()).access_token == "access-2");
+	CHECK(fakes.refreshes == 2);
+
+	// Longer than the provider's: the provider's (3600 s) is kept
+	Fakes others;
+	others.keyring[cKey] = "refresh-1";
+	COAuth2Manager::Backend long_backend = MakeBackend(others, false);
+	long_backend.lifetime = 7200;
+	COAuth2Manager long_manager(long_backend);
+	CHECK(long_manager.GetRefreshMargin() == COAuth2Manager::cRefreshMargin);
+	CHECK(Ask(long_manager, MakeRequest()).access_token == "access-1");
+	others.now = 1000 + 3600 - COAuth2Manager::cRefreshMargin;
+	CHECK(Ask(long_manager, MakeRequest()).access_token == "access-2");
+}
+
 // A caller's stop ends its wait only; the manager's end stops the refresh
 void TestCancel()
 {
@@ -429,6 +460,7 @@ int main()
 	TestErrors();
 	TestSignIn();
 	TestForcedSignIn();
+	TestLifetime();
 	TestCancel();
 
 	if (sFailures)

@@ -104,6 +104,8 @@ COAuth2Manager::Result FromError(const COAuth2Manager::Request& request, const o
 COAuth2Manager::COAuth2Manager(Backend backend)
 	: mBackend(std::move(backend)), mScope(new Scope)
 {
+	if (mBackend.lifetime > 0 && mBackend.lifetime / 4 < mMargin)
+		mMargin = mBackend.lifetime / 4;
 }
 
 COAuth2Manager::~COAuth2Manager()
@@ -185,7 +187,7 @@ COAuth2Manager::Result COAuth2Manager::Get(const Request& request, EMode mode, s
 		// when one was just made
 		std::map<std::string, oauth2::Tokens>::const_iterator found = entry.access.find(scopes_key);
 		const bool recent_sign_in = entry.signed_in_at != 0 && Now() - entry.signed_in_at < 60;
-		if (found != entry.access.end() && !found->second.NeedsRefresh(Now(), cRefreshMargin) &&
+		if (found != entry.access.end() && !found->second.NeedsRefresh(Now(), mMargin) &&
 			(mode != eForceSignIn || recent_sign_in))
 		{
 			Result result;
@@ -362,6 +364,15 @@ void COAuth2Manager::Keep(Entry& entry, const std::string& scopes_key, const oau
 		std::lock_guard<std::mutex> guard(mLock);
 		tokens.refresh_token = entry.refresh_token;
 		rotated = oauth2::UpdateTokens(tokens, response);
+
+		// Debug: a shorter believed lifetime (task 4.3)
+		if (mBackend.lifetime > 0)
+		{
+			const std::time_t received = response.received_at != 0 ? response.received_at : Now();
+			const std::time_t believed = received + mBackend.lifetime;
+			if (tokens.expires_at == 0 || believed < tokens.expires_at)
+				tokens.expires_at = believed;
+		}
 		entry.refresh_token = tokens.refresh_token;
 		entry.loaded = true;
 		tokens.refresh_token.clear();		// kept once, in the entry
