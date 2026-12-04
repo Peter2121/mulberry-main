@@ -711,8 +711,11 @@ const unsigned long cNotConnectedLongPause = 30;
 // - the token refused: with a refreshed token, then with one from a new
 //   sign-in (Microsoft does not attach the mailbox after a second
 //   AUTHENTICATE on the same connection);
-// - Microsoft's "User is authenticated but not connected.": with the same
-//   token, up to 10 connections (not a token failure).
+// - Microsoft's "User is authenticated but not connected.": with a new token
+//   (refreshed, never a sign-in), up to 10 connections.  The failure sticks
+//   to the access token: every connection with the same token fails, on any
+//   of Microsoft's servers (seen 2026-12-04), while a refreshed one usually
+//   works.
 // Only the last failure is shown.
 void CINETClient::Logon()
 {
@@ -779,10 +782,13 @@ void CINETClient::Logon()
 			continue;
 		}
 
-		// Not connected: the same token, a new connection after a pause
+		// Not connected: a new token (that one is forgotten), a new connection
+		// after a pause
+		ForgetOAuth2Token();
 		++not_connected;
 		const unsigned long seconds = (not_connected == 5) ? cNotConnectedLongPause : cNotConnectedPause;
-		cdstring entry = "OAuth2: the server accepted the sign-in but could not open the mailbox; new connection in ";
+		cdstring entry = "OAuth2: the server accepted the sign-in but could not open the mailbox; new token and "
+			"connection in ";
 		entry += cdstring(seconds);
 		entry += " s (try ";
 		entry += cdstring(not_connected + 1);
@@ -1546,18 +1552,6 @@ bool SpoilThisToken()
 	return sBreak && !sSpoiled.exchange(true);
 }
 
-// Debug switch (task 4.2): MULBERRY_OAUTH2_SASL=XOAUTH2 (or OAUTHBEARER)
-// replaces the provider's list of mechanisms, to compare them; empty: the
-// provider's
-std::string ForcedMechanism()
-{
-	const char* value = ::getenv(CAppIdentity::EnvironmentVariable("OAUTH2_SASL").c_str());
-	std::string mechanism = value != NULL ? value : "";
-	for (char& c : mechanism)
-		c = static_cast<char>(::toupper(static_cast<unsigned char>(c)));
-	return mechanism;
-}
-
 } // namespace
 
 // OAuth2 (OAUTH2-PLAN.md, task 4.1): one SASL XOAUTH2 exchange with the token
@@ -1587,33 +1581,14 @@ void CINETClient::DoOAuth2Authentication()
 	// The mechanism (task 4.2): the first of the provider's list ("sasl" in
 	// the provider files, OAUTHBEARER before XOAUTH2 for Google) that the
 	// server advertises
-	std::vector<std::string> wanted = mOAuth2Sasl;
-	const std::string forced = ForcedMechanism();
-	if (!forced.empty())
-		wanted.assign(1, forced);
-	else if (wanted.empty())
-		wanted.assign(1, oauth2::cSaslXOAuth2);
-	const char* mechanism = NULL;
-	for (const std::string& name : wanted)
+	std::string mechanism_error;
+	const std::string chosen = COAuth2Tokens::ChooseMechanism(mOAuth2Sasl, [this](const std::string& name)
 	{
-		if (name == oauth2::cSaslOAuthBearer && mAuthOAuthBearerAllowed)
-			mechanism = oauth2::cSaslOAuthBearer;
-		else if (name == oauth2::cSaslXOAuth2 && mAuthXOAuth2Allowed)
-			mechanism = oauth2::cSaslXOAuth2;
-		if (mechanism != NULL)
-			break;
-	}
-	if (mechanism == NULL)
-	{
-		cdstring message = "The server does not offer the OAuth2 sign-in ";
-		for (std::vector<std::string>::const_iterator iter = wanted.begin(); iter != wanted.end(); ++iter)
-		{
-			message += (iter == wanted.begin()) ? "" : " or ";
-			message += ("AUTH=" + *iter).c_str();
-		}
-		message += !forced.empty() ? " (chosen by OAUTH2_SASL in the environment)." : " in its capabilities.";
-		OAuth2Failure(message);
-	}
+		return (name == oauth2::cSaslOAuthBearer) ? mAuthOAuthBearerAllowed : mAuthXOAuth2Allowed;
+	}, mechanism_error);
+	if (chosen.empty())
+		OAuth2Failure(mechanism_error.c_str());
+	const char* mechanism = (chosen == oauth2::cSaslOAuthBearer) ? oauth2::cSaslOAuthBearer : oauth2::cSaslXOAuth2;
 
 	std::string access_token = mOAuth2Token;
 	if (SpoilThisToken())
@@ -1638,10 +1613,12 @@ void CINETClient::DoOAuth2Authentication()
 	if (accepted)
 		return;
 
-	// Microsoft's front end could not attach the mailbox: the token is good,
-	// Logon() connects again with it
+	// Microsoft could not attach the mailbox with this token: forgotten,
+	// Logon() connects again with a refreshed one
 	if (NotConnected(refusal))
 	{
+		if (COAuth2Tokens::Manager() != NULL)
+			COAuth2Tokens::Manager()->InvalidateAccessToken(mOAuth2Provider, mOAuth2User, mOAuth2Token);
 		mOAuth2Outcome = eOAuth2NotConnected;
 		cdstring message = "The server accepted the sign-in but could not open the mailbox, ";
 		message += cdstring(cNotConnectedTries);

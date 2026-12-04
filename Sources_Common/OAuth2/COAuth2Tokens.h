@@ -74,6 +74,13 @@ public:
 	static COAuth2Manager::Result TokenForLogon(const COAuth2Manager::Request& request, bool sign_in,
 		const std::function<void(bool)>& pause);
 
+	// The SASL mechanism of a logon (tasks 4.2, 4.4): the first of the
+	// provider's list ("sasl" in the provider files; empty: XOAUTH2) that the
+	// server offers; the environment's MULBERRY_OAUTH2_SASL replaces the
+	// list (debug).  Empty, with a readable message, when none is offered.
+	static std::string ChooseMechanism(const std::vector<std::string>& provider_sasl,
+		const std::function<bool(const std::string& mechanism)>& offered, std::string& error);
+
 	// The scope groups of the account's service: "mail", "calendar" or
 	// "contacts"
 	static std::vector<std::string> ScopeGroups(const CINETAccount* acct);

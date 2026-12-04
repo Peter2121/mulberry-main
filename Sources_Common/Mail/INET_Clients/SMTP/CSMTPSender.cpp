@@ -37,7 +37,9 @@
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 #include "CMulberryCommon.h"
 #endif
+#include "COAuth2Tokens.h"
 #include "CPasswordManager.h"
+#include "CSecretStore.h"
 #include "CPluginManager.h"
 #include "CRFC822.h"
 #include "CSecurityPlugin.h"
@@ -59,6 +61,9 @@
 
 #include "base64.h"
 
+#include "oauth2/Encoding.h"
+#include "oauth2/Sasl.h"
+
 #include <algorithm>
 #include <errno.h>
 #include <string.h>
@@ -78,6 +83,9 @@ CSMTPSender::CSMTPSender(CINETAccount* account)
 	mMessage = NULL;
 	mMailState = cSMTPNotOpen;
 	mLineData = new char[cSMTPBufferLen];
+	mOAuth2Attempt = 0;
+	mOAuth2Outcome = eOAuth2None;
+	mOAuth2RefusalFinal = true;
 	mToCtr = 0;
 	mCcCtr = 0;
 	mBccCtr = 0;
@@ -531,7 +539,92 @@ void CSMTPSender::SMTPSend(CMessage* theMsg, bool async, CMbox* fcc_mbox, bool* 
 }
 
 // Send mail with specified information
+// Opens the connection and logs on.  With OAuth2 (OAUTH2-PLAN.md, task 4.4,
+// as IMAP in tasks 4.1 and 4.1b) the access token is obtained before the
+// connection is opened (a sign-in in the browser may take minutes), each
+// connection makes one AUTH, and a refused token makes it connect again with
+// a refreshed token, then with one from a new sign-in.  Only the last failure
+// is shown.
 void CSMTPSender::SMTPBegin()
+{
+	const bool oauth2 = (GetAccount()->GetAuthenticatorType() == CAuthenticator::eOAuth2);
+	COAuth2Manager::Request request;
+	if (oauth2)
+	{
+		std::string error;
+		if (!COAuth2Tokens::MakeRequest(GetAccount(), request, error))
+			SMTPOAuth2Failure(error, false);
+		mOAuth2Provider = request.provider.id;
+		mOAuth2User = request.user;
+		mOAuth2Sasl = request.provider.sasl;
+	}
+
+	unsigned long attempt = 0;
+	while (true)
+	{
+		// The token, before connecting
+		if (oauth2 && mOAuth2Token.empty())
+		{
+			const COAuth2Manager::Result token = COAuth2Tokens::TokenForLogon(request, attempt == 2,
+				std::function<void(bool)>());
+			if (token.status != COAuth2Manager::eOK)
+				SMTPOAuth2Failure(token.message, token.status == COAuth2Manager::eCancelled);
+			mOAuth2Token = token.access_token;
+		}
+
+		mOAuth2Attempt = attempt;
+		mOAuth2Outcome = eOAuth2None;
+		mOAuth2RefusalFinal = true;
+		try
+		{
+			SMTPBeginOnce();
+			SMTPForgetOAuth2Token();
+			return;
+		}
+		catch (...)
+		{
+			CLOG_LOGCATCH(...);
+
+			if ((mOAuth2Outcome != eOAuth2Refused) || mOAuth2RefusalFinal)
+			{
+				SMTPForgetOAuth2Token();
+				CLOG_LOGRETHROW;
+				throw;
+			}
+		}
+
+		// Refused: a new token (refreshed, then from a sign-in), a new
+		// connection
+		if (mLog.DoLog())
+			*mLog.GetLog() << "OAuth2: the token was refused; new connection with a new token" << os_endl << std::flush;
+		SMTPQuitClose();
+		SMTPForgetOAuth2Token();
+		++attempt;
+	}
+}
+
+void CSMTPSender::SMTPForgetOAuth2Token()
+{
+	CSecretStore::Wipe(mOAuth2Token);
+	mOAuth2Token.clear();
+}
+
+// The OAuth2 sending ends before any connection: the message shown as an
+// authentication failure (not when silent: a sign-in the user cancelled)
+void CSMTPSender::SMTPOAuth2Failure(const std::string& message, bool silent)
+{
+	SMTPForgetOAuth2Token();
+	if (!silent)
+	{
+		CStopAlertRsrcTxtTask* task = new CStopAlertRsrcTxtTask("Error::SMTP::NoBadAuth", message.c_str());
+		task->Go();
+	}
+	CLOG_LOGTHROW(CGeneralException, -1);
+	throw CGeneralException(-1);
+}
+
+// One connection and logon
+void CSMTPSender::SMTPBeginOnce()
 {
 	// Clear errors on stream from last time
 	mStream.clear();
@@ -1889,15 +1982,19 @@ bool CSMTPSender::SMTPDoAuthentication()
 		{
 			CLOG_LOGCATCH(CSMTPException&);
 
-			// Do visual alert
-			const char* err_id;
-			const char* nobad_id;
+			// Do visual alert (not for an OAuth2 refusal that SMTPBegin()
+			// tries again with a new token)
+			if ((mOAuth2Outcome != eOAuth2Refused) || mOAuth2RefusalFinal)
+			{
+				const char* err_id;
+				const char* nobad_id;
 
-			SMTPMapErrorStr(err_id, nobad_id);
+				SMTPMapErrorStr(err_id, nobad_id);
 
-			// Handle error
-			CStopAlertRsrcTxtTask* task = new CStopAlertRsrcTxtTask(nobad_id, mLineData);
-			task->Go();
+				// Handle error
+				CStopAlertRsrcTxtTask* task = new CStopAlertRsrcTxtTask(nobad_id, mLineData);
+				task->Go();
+			}
 
 			// Force it to recycle
 			done = false;
@@ -2075,18 +2172,140 @@ void CSMTPSender::SMTPAuthenticate()
 			break;
 		}
 
-	// Not supported yet (OAUTH2-PLAN.md, stage 4): fail cleanly, without
-	// sending anything, never falling back to a password
 	case CAuthenticator::eOAuth2:
-		{
-			cdstring error = CAuthenticator::OAuth2NotSupported(GetAccount());
-			::snprintf(mLineData, cSMTPBufferLen, "%s", error.c_str());
-			CLOG_LOGTHROW(CSMTPException, FAIL_RESPONSE);
-			throw CSMTPException(FAIL_RESPONSE);
-		}
+		SMTPAuthenticateOAuth2();
+		break;
 
 	default:;
 	}
+}
+
+namespace
+{
+
+// Microsoft 365 with authenticated SMTP disabled for the tenant or the
+// mailbox ("535 5.7.139 Authentication unsuccessful, SmtpClientAuthentication
+// is disabled ...")
+bool SmtpAuthDisabled(const char* text)
+{
+	return ::strstrnocase(text, "SmtpClientAuthentication is disabled") != NULL ||
+		::strstrnocase(text, "5.7.139") != NULL;
+}
+
+} // namespace
+
+// OAuth2 (OAUTH2-PLAN.md, task 4.4): one AUTH with the token SMTPBegin()
+// obtained, its initial response written straight to the connection (a
+// Google token is longer than the line buffer).  A 334 after it is the
+// server's error challenge (Google): answered, then the server refuses.  A
+// refused token is forgotten and its outcome left for SMTPBegin().
+void CSMTPSender::SMTPAuthenticateOAuth2()
+{
+	// A token is a credential: never over a connection without TLS
+	if (!mStream.TLSIsTLSOn())
+	{
+		cdstring error = rsrc::GetString("Error::SMTP::AuthRequiresTLS");
+		::snprintf(mLineData, cSMTPBufferLen, "%s", error.c_str());
+		CLOG_LOGTHROW(CSMTPException, FAIL_RESPONSE);
+		throw CSMTPException(FAIL_RESPONSE);
+	}
+
+	// The mechanism: the provider's first that the server offers
+	std::string error;
+	const std::string mechanism = COAuth2Tokens::ChooseMechanism(mOAuth2Sasl, [this](const std::string& name)
+	{
+		return std::find(mAUTHTypes.begin(), mAUTHTypes.end(), cdstring(name.c_str())) != mAUTHTypes.end();
+	}, error);
+	if (mechanism.empty() || mOAuth2Token.empty())
+	{
+		if (mechanism.empty())
+			::snprintf(mLineData, cSMTPBufferLen, "%s", error.c_str());
+		else
+			::snprintf(mLineData, cSMTPBufferLen, "Internal error: no OAuth2 access token for this connection.");
+		CLOG_LOGTHROW(CSMTPException, FAIL_RESPONSE);
+		throw CSMTPException(FAIL_RESPONSE);
+	}
+
+	std::string response = (mechanism == oauth2::cSaslOAuthBearer) ?
+		oauth2::OAuthBearerResponse(mOAuth2User, std::string(), 0, mOAuth2Token) :
+		oauth2::XOAuth2Response(mOAuth2User, mOAuth2Token);
+	std::string payload = oauth2::Base64Encode(response);
+	CSecretStore::Wipe(response);
+	if (payload.empty())
+	{
+		::snprintf(mLineData, cSMTPBufferLen, "The user name cannot be sent with OAuth2 (a control character).");
+		CLOG_LOGTHROW(CSMTPException, FAIL_RESPONSE);
+		throw CSMTPException(FAIL_RESPONSE);
+	}
+
+	// The server's lines go to the log with "Show Authentication Details";
+	// the token never: its length only
+	StValueChanger<bool> value(mAllowLog, CLog::AllowAuthenticationLog());
+	mMailState = cSMTPSendingAuth;
+	mStream << "AUTH " << mechanism.c_str() << " " << payload.c_str() << CRLF << std::flush;
+	if (mAllowLog && mLog.DoLog())
+		*mLog.GetLog() << "AUTH " << mechanism.c_str() << " <redacted " << (unsigned long) payload.size() << " bytes>" <<
+			os_endl << std::flush;
+	CSecretStore::Wipe(payload);
+
+	// The answer; a 334 is the error challenge
+	mMailState = cSMTPWaitingAuthResponse;
+	std::string challenge_text;
+	bool token_refused = true;
+	mStream.qgetline(mLineData, cSMTPBufferLen);
+	while (SMTPContinuation())
+		mStream.qgetline(mLineData, cSMTPBufferLen);
+	if (mAllowLog && mLog.DoLog())
+		*mLog.GetLog() << mLineData << os_endl << std::flush;
+	if (*mLineData == DATA_RESPONSE)
+	{
+		oauth2::SaslError challenge;
+		std::string message;
+		std::string text = mLineData + 4;
+		while (!text.empty() && (text.back() == '\r' || text.back() == '\n' || text.back() == ' '))
+			text.pop_back();
+		if (oauth2::ParseSaslErrorChallenge(text, challenge, message))
+		{
+			challenge_text = challenge.Describe();
+			token_refused = challenge.status == "401" || challenge.status == "invalid_token";
+		}
+		else
+			token_refused = false;
+
+		// XOAUTH2: an empty line; OAUTHBEARER: ^A (RFC 7628)
+		const std::string reply = oauth2::SaslErrorReply(mechanism);
+		mStream << (reply.empty() ? std::string() : oauth2::Base64Encode(reply)).c_str() << CRLF << std::flush;
+		if (mAllowLog && mLog.DoLog())
+			*mLog.GetLog() << (reply.empty() ? std::string() : oauth2::Base64Encode(reply)).c_str() << os_endl << std::flush;
+
+		mStream.qgetline(mLineData, cSMTPBufferLen);
+		while (SMTPContinuation())
+			mStream.qgetline(mLineData, cSMTPBufferLen);
+		if (mAllowLog && mLog.DoLog())
+			*mLog.GetLog() << mLineData << os_endl << std::flush;
+	}
+	if (*mLineData == OK_RESPONSE)
+		return;
+
+	// Refused: the token forgotten, SMTPBegin() connects again with a new one.
+	// Microsoft's "SMTP AUTH disabled": one refresh, then the explanation.
+	const bool disabled = SmtpAuthDisabled(mLineData);
+	if (COAuth2Tokens::Manager() != NULL)
+		COAuth2Tokens::Manager()->InvalidateAccessToken(mOAuth2Provider, mOAuth2User, mOAuth2Token);
+	mOAuth2Outcome = eOAuth2Refused;
+	mOAuth2RefusalFinal = (mOAuth2Attempt >= 2) || (mOAuth2Attempt == 1 && (disabled || !token_refused));
+
+	const char code = *mLineData;
+	cdstring refusal = mLineData;
+	refusal.trimspace();
+	if (disabled && mOAuth2RefusalFinal)
+		::snprintf(mLineData, cSMTPBufferLen, "The server accepts no authenticated SMTP for this mailbox: it is "
+			"disabled by the administrator (Microsoft 365: \"Authenticated SMTP\" in the mailbox's mail "
+			"settings, or SMTP AUTH for the organization). Server answer: %s", refusal.c_str());
+	else if (!challenge_text.empty())
+		::snprintf(mLineData, cSMTPBufferLen, "%s (%s)", refusal.c_str(), challenge_text.c_str());
+	CLOG_LOGTHROW(CSMTPException, code);
+	throw CSMTPException(code);
 }
 
 // Send 'RSET' from

@@ -133,6 +133,21 @@ private:
 	cdstring			mBurlUrl;						// BURL URL for current transaction (empty = use DATA/BDAT)
 	bool				mUseBinaryCTE;					// Use binary CTE for this transaction
 
+	// OAuth2 (OAUTH2-PLAN.md, task 4.4): the token obtained before
+	// connecting, what the last AUTH gave
+	enum EOAuth2Outcome
+	{
+		eOAuth2None,
+		eOAuth2Refused					// the token refused (forgotten)
+	};
+	std::string			mOAuth2Token;
+	std::string			mOAuth2Provider;
+	std::string			mOAuth2User;
+	std::vector<std::string>	mOAuth2Sasl;			// The provider's mechanisms, in order of preference
+	unsigned long		mOAuth2Attempt;					// 0: in memory or refreshed, 1: refreshed, 2: signed in
+	EOAuth2Outcome		mOAuth2Outcome;
+	bool				mOAuth2RefusalFinal;			// A refusal ends the sending: it is shown
+
 	typedef std::pair<CAttachment*, EContentTransferEncoding> CSavedEncoding;
 	std::vector<CSavedEncoding>	mSavedEncodings;		// Saved encodings for restore after BDAT
 	
@@ -188,6 +203,9 @@ private:
 	CMessage* SMTPAsyncMessage();
 
 	void SMTPBegin();
+	void SMTPBeginOnce();
+	void SMTPForgetOAuth2Token();
+	void SMTPOAuth2Failure(const std::string& message, bool silent);
 	void SMTPSendMessage(CMessage* theMsg);
 	void SMTPEnd();
 
@@ -209,6 +227,7 @@ private:
 	void SMTPStartTLS();
 	bool SMTPDoAuthentication();
 	void SMTPAuthenticate();
+	void SMTPAuthenticateOAuth2();
 
 	// R E C E I V E  D A T A
 	void SMTPReceiveData(char code = OK_RESPONSE);

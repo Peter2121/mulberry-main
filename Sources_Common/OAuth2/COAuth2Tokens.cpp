@@ -29,6 +29,9 @@
 #include "MainLoop.h"
 #include "WaitPumping.h"
 
+#include "oauth2/Sasl.h"
+
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -282,6 +285,32 @@ COAuth2Manager::Result COAuth2Tokens::TokenForLogon(const COAuth2Manager::Reques
 	if (pause)
 		pause(false);
 	return result;
+}
+
+std::string COAuth2Tokens::ChooseMechanism(const std::vector<std::string>& provider_sasl,
+	const std::function<bool(const std::string& mechanism)>& offered, std::string& error)
+{
+	std::vector<std::string> wanted = provider_sasl;
+	const char* value = ::getenv(CAppIdentity::EnvironmentVariable("OAUTH2_SASL").c_str());
+	std::string forced = value != NULL ? value : "";
+	for (char& c : forced)
+		c = static_cast<char>(::toupper(static_cast<unsigned char>(c)));
+	if (!forced.empty())
+		wanted.assign(1, forced);
+	else if (wanted.empty())
+		wanted.assign(1, oauth2::cSaslXOAuth2);
+
+	for (const std::string& name : wanted)
+	{
+		if ((name == oauth2::cSaslOAuthBearer || name == oauth2::cSaslXOAuth2) && offered(name))
+			return name;
+	}
+
+	error = "The server does not offer the OAuth2 sign-in ";
+	for (std::vector<std::string>::const_iterator iter = wanted.begin(); iter != wanted.end(); ++iter)
+		error += (iter == wanted.begin() ? "" : " or ") + *iter;
+	error += !forced.empty() ? " (chosen by OAUTH2_SASL in the environment)." : ".";
+	return std::string();
 }
 
 std::vector<std::string> COAuth2Tokens::ScopeGroups(const CINETAccount* acct)
