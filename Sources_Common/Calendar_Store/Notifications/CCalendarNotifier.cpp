@@ -23,11 +23,14 @@
 
 #include "CCalendarNotifier.h"
 
+#include "CICalendar.h"
 #include "CICalendarComponentRecur.h"
 
 #ifdef __MULBERRY
+#include "CErrorDialog.h"
 #include "CErrorHandler.h"
 #include "CMulberryCommon.h"
+#include "CXStringResources.h"
 #endif
 #ifdef __use_speech
 #include "CSpeechSynthesis.h"
@@ -153,16 +156,39 @@ void CCalendarNotifier::ExecuteNotification()
 	mNotifications.erase(mNotifications.begin());
 	
 	// Now run it
-	ExecuteAlarm(notification->GetAlarm());
+	iCal::CICalendarVAlarm* alarm = notification->GetAlarm();
+	const bool dismissed = ExecuteAlarm(alarm);
 	
 	// Update it (will add back to stack if its still active, otherwise
 	// will remove from map
 	UpdateNotification(notification);
+
+	// Last: saving the event may replace its components (the alarm included)
+	if (dismissed)
+		AcknowledgeAlarm(alarm);
 }
 
-// Do alarm
-void CCalendarNotifier::ExecuteAlarm(iCal::CICalendarVAlarm* alarm)
+// The user dismissed the alarm (CALENDAR-REMINDERS-PLAN.md): RFC 9074
+// ACKNOWLEDGED set to now on the alarm, and its event saved (to the server
+// for a CalDAV calendar), so that it is not shown again, here after a restart
+// or in another client.  The event's SEQUENCE is not changed: this is not a
+// change of the event itself.
+void CCalendarNotifier::AcknowledgeAlarm(iCal::CICalendarVAlarm* alarm)
 {
+	iCal::CICalendarDateTime now;
+	now.SetNowUTC();
+	alarm->EditAcknowledged(now);
+
+	iCal::CICalendarComponent* owner = const_cast<iCal::CICalendarComponent*>(alarm->GetEmbedder());
+	iCal::CICalendar* cal = iCal::CICalendar::GetICalendar(alarm->GetCalendar());
+	if ((owner != NULL) && (cal != NULL))
+		cal->ChangedComponent(owner);
+}
+
+// Do alarm; true when the user dismissed it
+bool CCalendarNotifier::ExecuteAlarm(iCal::CICalendarVAlarm* alarm)
+{
+	bool dismissed = false;
 	switch(alarm->GetAction())
 	{
 	case iCal::eAction_VAlarm_Audio:
@@ -202,7 +228,13 @@ void CCalendarNotifier::ExecuteAlarm(iCal::CICalendarVAlarm* alarm)
                 cdstring summary = recur ? recur->GetSummary() : cdstring::null_str;
                 text += os_endl;
                 text += summary;
-				CErrorHandler::PutNoteAlertRsrcTxt("UI::Calendar::AlertDisplay", text);
+
+				// OK: as before (shown again after a restart while the trigger
+				// is less than a day old); Dismiss: acknowledged in the event
+				cdstring message = rsrc::GetString("UI::Calendar::AlertDisplay");
+				message += text;
+				dismissed = (CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Note, "OK", "Dismiss", NULL, NULL,
+					message, 1) == CErrorDialog::eBtn2);
 			}
 		}
 		break;
@@ -210,6 +242,8 @@ void CCalendarNotifier::ExecuteAlarm(iCal::CICalendarVAlarm* alarm)
 		break;
 	default:;
 	}
+
+	return dismissed;
 }
 
 // Update to next notification in alarm set or remove it

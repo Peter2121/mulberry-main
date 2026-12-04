@@ -61,7 +61,8 @@ protected:
 	void UpdateNotification(CCalendarNotification_ptr& notification);	// Update to next notification in alarm set or remove it
 	
 	void ExecuteNotification();									// Always the one on the top of the stack
-	void ExecuteAlarm(iCal::CICalendarVAlarm* alarm);		// Do alarm
+	bool ExecuteAlarm(iCal::CICalendarVAlarm* alarm);		// Do alarm; true: the user dismissed it
+	void AcknowledgeAlarm(iCal::CICalendarVAlarm* alarm);	// RFC 9074 ACKNOWLEDGED, saved
 };
 
 }	// namespace calstore
