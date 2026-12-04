@@ -59,6 +59,9 @@ typedef hostent HOSTENT;
 #endif
 
 #include <algorithm>
+#include <cstring>
+#include <mutex>
+#include <vector>
 
 #ifdef ASYNC_DB
 #ifdef _mac_winsock
@@ -1204,6 +1207,44 @@ void CTCPSocket::TCPSelectYield(bool read, unsigned long secs)
 
 #pragma mark ________________________________name lookup
 
+namespace
+{
+
+// Addresses avoided for the rest of the run (task 4.1b), shared by every
+// connection
+std::mutex& AvoidLock()
+{
+	static std::mutex sLock;
+	return sLock;
+}
+
+std::vector<uint32_t>& AvoidList()
+{
+	static std::vector<uint32_t> sList;
+	return sList;
+}
+
+} // namespace
+
+cdstring CTCPSocket::TCPRemoteAddressText() const
+{
+	char text[INET_ADDRSTRLEN];
+	if (::inet_ntop(AF_INET, &mRemote.sin_addr, text, sizeof(text)) == NULL)
+		return cdstring::null_str;
+	return text;
+}
+
+void CTCPSocket::TCPAvoidRemoteAddress()
+{
+	const uint32_t value = mRemote.sin_addr.s_addr;
+	if (value == 0)
+		return;
+	std::lock_guard<std::mutex> guard(AvoidLock());
+	std::vector<uint32_t>& avoid = AvoidList();
+	if (std::find(avoid.begin(), avoid.end(), value) == avoid.end())
+		avoid.push_back(value);
+}
+
 // Lookup name with DNR
 void CTCPSocket::TCPNameToIP(const cdstring& name, ip_addr* ip, const cdstring& cname)
 {
@@ -1291,8 +1332,34 @@ void CTCPSocket::TCPNameToIP(const cdstring& name, ip_addr* ip, const cdstring& 
 			throw CTCPException(err);
 		}
 
-		// Get IP details
-		*ip = *(ip_addr*) host_ent->h_addr;
+		// Get IP details: the first address not avoided (task 4.1b)
+		const char* chosen = host_ent->h_addr_list[0];
+		if (host_ent->h_length == 4)
+		{
+			std::lock_guard<std::mutex> guard(AvoidLock());
+			std::vector<uint32_t>& avoid = AvoidList();
+			if (!avoid.empty())
+			{
+				const char* usable = NULL;
+				for (char** address = host_ent->h_addr_list; *address != NULL; ++address)
+				{
+					uint32_t value = 0;
+					::memcpy(&value, *address, sizeof(value));
+					if (std::find(avoid.begin(), avoid.end(), value) == avoid.end())
+					{
+						usable = *address;
+						break;
+					}
+				}
+				if (usable != NULL)
+					chosen = usable;
+				else
+					avoid.clear();		// All avoided: start again
+			}
+		}
+		ip_addr value = 0;
+		::memcpy(&value, chosen, (host_ent->h_length < (int) sizeof(value)) ? host_ent->h_length : sizeof(value));
+		*ip = value;
 
 		// Get cname details
 		const_cast<cdstring&>(cname) = host_ent->h_name;

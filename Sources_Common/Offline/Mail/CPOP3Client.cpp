@@ -43,6 +43,9 @@
 #include __stat_header
 
 #include <algorithm>
+#include <cctype>
+#include <string>
+#include <vector>
 #include <cerrno>
 #include <memory>
 
@@ -363,6 +366,8 @@ void CPOP3Client::_InitCapability()
 	mAuthLoginAllowed = false;
 	mAuthPlainAllowed = false;
 	mAuthAnonAllowed = false;
+	mAuthXOAuth2Allowed = false;
+	mAuthOAuthBearerAllowed = false;
 	mSTARTTLSAllowed = false;
 	mHasAuthRespCode = false;
 
@@ -375,6 +380,40 @@ void CPOP3Client::_ProcessCapability()
 	// Process response to look for extensions
 	mSTARTTLSAllowed = mLastResponse.CheckUntagged(cSTLS, true);
 	mHasAuthRespCode = mLastResponse.CheckUntagged("AUTH-RESP-CODE", true);
+
+	// The SASL mechanisms (RFC 5034: "SASL PLAIN XOAUTH2 ..."), for OAuth2
+	// (OAUTH2-PLAN.md, task 4.5).  An initial response is limited to 255
+	// bytes, which a token exceeds: the token always follows the server's
+	// continuation.
+	mAuthInitialClientData = false;
+	for(cdstrvect::const_iterator iter = mLastResponse.untag_msgs.begin(); iter != mLastResponse.untag_msgs.end(); iter++)
+	{
+		// The words of the line, separated by blanks
+		std::vector<std::string> words;
+		std::string word;
+		for (const char* q = iter->c_str(); ; ++q)
+		{
+			if (*q == 0 || *q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')
+			{
+				if (!word.empty())
+					words.push_back(word);
+				word.clear();
+				if (*q == 0)
+					break;
+			}
+			else
+				word += static_cast<char>(::toupper(static_cast<unsigned char>(*q)));
+		}
+		if (words.empty() || words.front() != "SASL")
+			continue;
+		for (const std::string& mechanism : words)
+		{
+			if (mechanism == "XOAUTH2")
+				mAuthXOAuth2Allowed = true;
+			else if (mechanism == "OAUTHBEARER")
+				mAuthOAuthBearerAllowed = true;
+		}
+	}
 
 	// Add all capabilities to capability line
 	mCapability = cdstring::null_str;
@@ -439,6 +478,15 @@ void CPOP3Client::INETParseResponse(char** txt, CINETClientResponse* response)
 		response->code = cTagOK;
 	else if (::stradvtokcmp(txt, cMinusERR) == 0)
 		response->code = cTagNO;
+
+	// A SASL continuation ("+ " and base64): the server's challenge during
+	// AUTH (OAuth2's error challenge, task 4.5)
+	else if (::stradvtokcmp(txt, "+") == 0)
+	{
+		response->code = cPlusLabel;
+		response->tag_msg = *txt;
+		return;
+	}
 	else
 	{
 		CLOG_LOGTHROW(CINETException, CINETException::err_BadParse);

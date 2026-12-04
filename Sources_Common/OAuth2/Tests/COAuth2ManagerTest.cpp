@@ -227,6 +227,8 @@ void TestOneRefresh()
 	// In memory: no new request
 	fakes.delay_ms = 0;
 	CHECK(Ask(manager, MakeRequest()).access_token == "access-1");
+	CHECK(Ask(manager, MakeRequest()).source == COAuth2Manager::eFromMemory);
+	CHECK(results[0].source == COAuth2Manager::eRefreshed);
 	fakes.now = 1000 + 3600 - COAuth2Manager::cRefreshMargin - 1;
 	CHECK(Ask(manager, MakeRequest()).access_token == "access-1");
 	CHECK(fakes.refreshes == 1);
@@ -326,6 +328,7 @@ void TestSignIn()
 	fakes.error.clear();
 	COAuth2Manager::Result result = Ask(manager, MakeRequest(), true);
 	CHECK(result.status == COAuth2Manager::eOK && result.access_token == "signed-in-1");
+	CHECK(result.source == COAuth2Manager::eSignedIn);
 	CHECK(fakes.sign_ins == 1 && Stored(fakes) == "refresh-from-sign-in");
 
 	// Then refreshed with it, without a sign-in

@@ -76,6 +76,8 @@
 
 #include <ios>
 #include <strstream>
+#include <sodium.h>
+
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -711,11 +713,11 @@ const unsigned long cNotConnectedLongPause = 30;
 // - the token refused: with a refreshed token, then with one from a new
 //   sign-in (Microsoft does not attach the mailbox after a second
 //   AUTHENTICATE on the same connection);
-// - Microsoft's "User is authenticated but not connected.": with a new token
-//   (refreshed, never a sign-in), up to 10 connections.  The failure sticks
-//   to the access token: every connection with the same token fails, on any
-//   of Microsoft's servers (seen 2026-12-04), while a refreshed one usually
-//   works.
+// - Microsoft's "User is authenticated but not connected.": with another
+//   address of the server and a new token (refreshed, never a sign-in), up
+//   to 10 connections.  The failure stays with the group of machines behind
+//   one address for a while, whatever the token (seen 2026-12-04: 10 fresh
+//   tokens failed on one address, a restart on another address worked).
 // Only the last failure is shown.
 void CINETClient::Logon()
 {
@@ -743,6 +745,18 @@ void CINETClient::Logon()
 			if (token.status != COAuth2Manager::eOK)
 				OAuth2LogonFailure(token.message.c_str(), token.status == COAuth2Manager::eCancelled);
 			mOAuth2Token = token.access_token;
+
+			// For the log: where the token came from, and a fingerprint (not
+			// the token) showing whether it changed
+			unsigned char hash[crypto_hash_sha256_BYTES];
+			crypto_hash_sha256(hash, reinterpret_cast<const unsigned char*>(mOAuth2Token.data()), mOAuth2Token.size());
+			char fingerprint[9];
+			::snprintf(fingerprint, sizeof(fingerprint), "%02x%02x%02x%02x", hash[0], hash[1], hash[2], hash[3]);
+			cdstring entry = "OAuth2: token ";
+			entry += fingerprint;
+			entry += (token.source == COAuth2Manager::eRefreshed) ? " (refreshed)" :
+						(token.source == COAuth2Manager::eSignedIn) ? " (new sign-in)" : " (from memory)";
+			mLog.LogEntry(entry);
 		}
 
 		mOAuth2Attempt = attempt;
@@ -782,12 +796,19 @@ void CINETClient::Logon()
 			continue;
 		}
 
-		// Not connected: a new token (that one is forgotten), a new connection
+		// Not connected: another address of the server (its addresses lead to
+		// different groups of Microsoft's machines, and the failure stays
+		// with the group: seen 2026-12-04), a new token, a new connection
 		// after a pause
+		const cdstring address = mStream->TCPRemoteAddressText();
+		mStream->TCPAvoidRemoteAddress();
+		mStream->SetDescriptor(cdstring::null_str);		// Looked up again
 		ForgetOAuth2Token();
 		++not_connected;
 		const unsigned long seconds = (not_connected == 5) ? cNotConnectedLongPause : cNotConnectedPause;
-		cdstring entry = "OAuth2: the server accepted the sign-in but could not open the mailbox; new token and "
+		cdstring entry = "OAuth2: the server at ";
+		entry += address;
+		entry += " accepted the sign-in but could not open the mailbox; another address, a new token and "
 			"connection in ";
 		entry += cdstring(seconds);
 		entry += " s (try ";

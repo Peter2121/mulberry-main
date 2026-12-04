@@ -193,6 +193,7 @@ COAuth2Manager::Result COAuth2Manager::Get(const Request& request, EMode mode, s
 			Result result;
 			result.status = eOK;
 			result.access_token = found->second.access_token;
+			result.source = eFromMemory;
 			return result;
 		}
 
@@ -308,6 +309,7 @@ COAuth2Manager::Result COAuth2Manager::Obtain(Entry& entry, const Request& reque
 		Result result;
 		result.status = eOK;
 		result.access_token = response.access_token;
+		result.source = eRefreshed;
 		return result;
 	}
 
@@ -353,6 +355,7 @@ COAuth2Manager::Result COAuth2Manager::SignIn(Entry& entry, const Request& reque
 	Result result;
 	result.status = eOK;
 	result.access_token = response.access_token;
+	result.source = eSignedIn;
 	return result;
 }
 

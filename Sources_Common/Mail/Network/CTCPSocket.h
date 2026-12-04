@@ -140,6 +140,15 @@ public:
 	virtual void TCPSpecifyRemoteName(const cdstring& remote_name, tcp_port remote_port, bool get_cname);
 	virtual const cdstring& GetRemoteName() const
 		{ return mRemoteName; }
+
+	// The server's address in use ("52.98.163.34"), and one to avoid for the
+	// rest of the run (OAUTH2-PLAN.md, task 4.1b: Microsoft answers "User is
+	// authenticated but not connected" from some addresses for a while).
+	// Later lookups of any name take the first address not avoided; when all
+	// of a name's addresses are avoided, the list starts again.  The caller
+	// clears the descriptor to make the next connection look up again.
+	cdstring TCPRemoteAddressText() const;
+	void TCPAvoidRemoteAddress();
 	virtual const cdstring& GetRemoteCName() const
 		{ return mRemoteCName; }
 

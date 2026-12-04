@@ -94,6 +94,8 @@ protected:
 	virtual tcp_port GetDefaultPort();						// Get default port;
 	virtual const char*	GetAuthCommand() const;				// Get name of command for TLS
 	virtual const char*	GetStartTLSCommand() const;				// Get name of command for TLS
+	virtual bool	OAuth2Supported() const					// SASL XOAUTH2/OAUTHBEARER (OAUTH2-PLAN.md, task 4.5)
+		{ return true; }
 
 	virtual void	DoStartTLS();							// Start TLS
 	virtual void	DoAnonymousAuthentication();			// Do authentication

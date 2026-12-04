@@ -88,10 +88,19 @@ public:
 		eCancelled			// the caller's or the manager's stop
 	};
 
+	// Where an access token came from (for the logs)
+	enum ESource
+	{
+		eFromMemory,
+		eRefreshed,
+		eSignedIn
+	};
+
 	struct Result
 	{
 		EStatus				status = eFailed;
 		std::string			access_token;	// eOK
+		ESource				source = eFromMemory;	// eOK
 		oauth2::TokenError	error;			// the provider's or the network's error, when there is one
 		std::string			message;		// one readable line, never a secret; empty for eOK
 	};
