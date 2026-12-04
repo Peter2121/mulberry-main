@@ -178,6 +178,21 @@ protected:
 	bool				mAuthAnonAllowed;				// Has 'AUTH=ANONYMOUS' command
 	bool				mAuthXOAuth2Allowed;			// Has 'AUTH=XOAUTH2' (OAuth2, task 4.1)
 	bool				mAuthOAuthBearerAllowed;		// Has 'AUTH=OAUTHBEARER' (OAuth2, task 4.2)
+	// OAuth2 logon (tasks 4.1, 4.1b): the token obtained before connecting,
+	// what the last exchange gave
+	enum EOAuth2Outcome
+	{
+		eOAuth2None,
+		eOAuth2Refused,					// the token refused (forgotten)
+		eOAuth2NotConnected				// Microsoft's "authenticated but not connected"
+	};
+	std::string			mOAuth2Token;
+	std::string			mOAuth2Provider;
+	std::string			mOAuth2User;
+	unsigned long		mOAuth2Attempt;					// 0: in memory or refreshed, 1: refreshed, 2: signed in
+	EOAuth2Outcome		mOAuth2Outcome;
+	bool				mOAuth2RefusalFinal;			// A refusal ends the logon: it is shown
+	bool				mOAuth2LastTry;					// A "not connected" ends the logon: it is shown
 	bool				mAuthInitialClientData;			// Allows initial client data with AUTH
 	bool				mAuthBase64;					// Do Base64 encoding of AUTH data
 	bool				mSTARTTLSAllowed;				// Has STARTTLS capability
@@ -262,6 +277,12 @@ protected:
 public:
 	// L O G I N  &  L O G O U T
 	virtual void	Logon();								// Logon to server
+
+protected:
+			void	LogonOnce();							// One connection and logon
+			bool	PauseBeforeReconnect(unsigned long seconds);	// False: cancelled
+			void	ForgetOAuth2Token();
+			void	OAuth2LogonFailure(const cdstring& message, bool silent);
 
 protected:
 	virtual tcp_port GetDefaultPort();							// Get default port;

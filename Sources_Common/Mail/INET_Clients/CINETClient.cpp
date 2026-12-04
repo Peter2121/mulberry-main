@@ -24,6 +24,7 @@
 #include "CINETProtocol.h"
 
 #include "CAdbkProtocol.h"
+#include "CAppIdentity.h"
 #include "CAddress.h"
 #include "CAuthPlugin.h"
 #include "CCalendarProtocol.h"
@@ -75,6 +76,10 @@
 
 #include <ios>
 #include <strstream>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <thread>
 #include <typeinfo>
 
 extern const char* cSpace;
@@ -282,6 +287,10 @@ void CINETClient::InitINETClient()
 	mAuthAnonAllowed = false;
 	mAuthXOAuth2Allowed = false;
 	mAuthOAuthBearerAllowed = false;
+	mOAuth2Attempt = 0;
+	mOAuth2Outcome = eOAuth2None;
+	mOAuth2RefusalFinal = true;
+	mOAuth2LastTry = true;
 	mAuthInitialClientData = false;
 	mAuthBase64 = true;
 	mSTARTTLSAllowed = false;
@@ -683,8 +692,157 @@ void CINETClient::LookupServer()
 
 #pragma mark ____________________________Login & Logout
 
-// Logon to IMAP server
+namespace
+{
+
+// Microsoft's "User is authenticated but not connected." (task 4.1b): 10
+// connections at most, 2 seconds apart, with 30 seconds after the fifth
+const unsigned long cNotConnectedTries = 10;
+const unsigned long cNotConnectedPause = 2;
+const unsigned long cNotConnectedLongPause = 30;
+
+} // namespace
+
+// Logon to the server.  With OAuth2 (OAUTH2-PLAN.md, tasks 4.1 and 4.1b) the
+// access token is obtained before the connection is opened (a sign-in in the
+// browser may take minutes, which an open connection would not survive), and
+// a logon that fails is made again on a new connection:
+// - the token refused: with a refreshed token, then with one from a new
+//   sign-in (Microsoft does not attach the mailbox after a second
+//   AUTHENTICATE on the same connection);
+// - Microsoft's "User is authenticated but not connected.": with the same
+//   token, up to 10 connections (not a token failure).
+// Only the last failure is shown.
 void CINETClient::Logon()
+{
+	const bool oauth2 = OAuth2Supported() && (GetAccount()->GetAuthenticatorType() == CAuthenticator::eOAuth2);
+	COAuth2Manager::Request request;
+	if (oauth2)
+	{
+		std::string error;
+		if (!COAuth2Tokens::MakeRequest(GetAccount(), request, error))
+			OAuth2LogonFailure(error.c_str(), false);
+		mOAuth2Provider = request.provider.id;
+		mOAuth2User = request.user;
+	}
+
+	unsigned long attempt = 0;			// 0: the token in memory or refreshed, 1: refreshed, 2: signed in
+	unsigned long not_connected = 0;	// connections answered "not connected"
+	while (true)
+	{
+		// The token, before connecting
+		if (oauth2 && mOAuth2Token.empty())
+		{
+			const COAuth2Manager::Result token = COAuth2Tokens::TokenForLogon(request, attempt == 2,
+				[this](bool pause) { INETPauseAction(pause); });
+			if (token.status != COAuth2Manager::eOK)
+				OAuth2LogonFailure(token.message.c_str(), token.status == COAuth2Manager::eCancelled);
+			mOAuth2Token = token.access_token;
+		}
+
+		mOAuth2Attempt = attempt;
+		mOAuth2Outcome = eOAuth2None;
+		mOAuth2RefusalFinal = true;
+		mOAuth2LastTry = (not_connected + 1 >= cNotConnectedTries);
+		try
+		{
+			LogonOnce();
+			ForgetOAuth2Token();
+			mOAuth2LastTry = true;
+			return;
+		}
+		catch (...)
+		{
+			CLOG_LOGCATCH(...);
+
+			const EOAuth2Outcome outcome = mOAuth2Outcome;
+			const bool again = (outcome == eOAuth2NotConnected && !mOAuth2LastTry) ||
+								(outcome == eOAuth2Refused && !mOAuth2RefusalFinal);
+			mOAuth2LastTry = true;
+			if (!again)
+			{
+				ForgetOAuth2Token();
+				CLOG_LOGRETHROW;
+				throw;
+			}
+		}
+
+		// Refused: a new token (refreshed, then from a sign-in), a new
+		// connection at once
+		if (mOAuth2Outcome == eOAuth2Refused)
+		{
+			ForgetOAuth2Token();
+			++attempt;
+			mLog.LogEntry("OAuth2: the token was refused; new connection with a new token");
+			continue;
+		}
+
+		// Not connected: the same token, a new connection after a pause
+		++not_connected;
+		const unsigned long seconds = (not_connected == 5) ? cNotConnectedLongPause : cNotConnectedPause;
+		cdstring entry = "OAuth2: the server accepted the sign-in but could not open the mailbox; new connection in ";
+		entry += cdstring(seconds);
+		entry += " s (try ";
+		entry += cdstring(not_connected + 1);
+		entry += " of ";
+		entry += cdstring(cNotConnectedTries);
+		entry += ")";
+		mLog.LogEntry(entry);
+		if (!PauseBeforeReconnect(seconds))
+		{
+			// Cancelled by the user: nothing more to show
+			ForgetOAuth2Token();
+			CINETException ex(CINETException::err_BadResponse);
+			ex.sethandled();
+			CLOG_LOGTHROW(CINETException, CINETException::err_BadResponse);
+			throw ex;
+		}
+	}
+}
+
+void CINETClient::ForgetOAuth2Token()
+{
+	CSecretStore::Wipe(mOAuth2Token);
+	mOAuth2Token.clear();
+}
+
+// The OAuth2 logon ends before any connection: the message shown as an
+// authentication failure is (not when silent: a sign-in the user cancelled)
+void CINETClient::OAuth2LogonFailure(const cdstring& message, bool silent)
+{
+	ForgetOAuth2Token();
+	mLastResponse.code = cTagNO;
+	mLastResponse.tag_msg = message;
+	CINETException ex(CINETException::err_NoResponse);
+	if (!silent)
+		INETDisplayError(ex, "Error::INET::OSErrLogon", "Error::INET::NoBadLogon");
+	ex.sethandled();
+	CLOG_LOGTHROW(CINETException, CINETException::err_NoResponse);
+	throw ex;
+}
+
+// Waits before a new connection, the user interface alive on the main
+// thread (the busy dialog after a few seconds, with its Cancel)
+bool CINETClient::PauseBeforeReconnect(unsigned long seconds)
+{
+	CBusyContext busy;
+	cdstring desc = "Waiting to connect again to ";
+	desc += GetAccount()->GetServerIP();
+	StMailBusy busy_lock(&busy, &desc);
+
+	const std::chrono::steady_clock::time_point end =
+		std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+	while (std::chrono::steady_clock::now() < end)
+	{
+		if (CMailControl::ProcessBusy(&busy))
+			return false;
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	}
+	return true;
+}
+
+// One connection and logon
+void CINETClient::LogonOnce()
 {
 	// Only if we have a stream
 	if (!mStream)
@@ -1372,15 +1530,29 @@ bool NotConnected(const cdstring& text)
 	return ::strstrnocase(text.c_str(), "authenticated but not connected") != NULL;
 }
 
+// Debug switch (task 4.1): MULBERRY_OAUTH2_BREAK_TOKEN set (not "0") spoils
+// the first token sent in this run, once, so that the server refuses it and
+// the refresh path runs
+bool SpoilThisToken()
+{
+	static const bool sBreak = []()
+	{
+		const char* value = ::getenv(CAppIdentity::EnvironmentVariable("OAUTH2_BREAK_TOKEN").c_str());
+		return value != NULL && *value != 0 && ::strcmp(value, "0") != 0;
+	}();
+	static std::atomic<bool> sSpoiled(false);
+	return sBreak && !sSpoiled.exchange(true);
+}
+
 } // namespace
 
-// OAuth2 (OAUTH2-PLAN.md, task 4.1): SASL XOAUTH2 with an access token of the
-// token manager.  A refused token is forgotten and the exchange made again
-// with a refreshed one, then, when the server says the token is the problem,
-// with one from a new sign-in; then the logon fails.  The retries are made
-// here: DoAuthentication() does not try again.  The protocols without
-// OAuth2 yet fail cleanly, once, without sending anything, never falling
-// back to a password (rule "Unfinished paths fail cleanly").
+// OAuth2 (OAUTH2-PLAN.md, task 4.1): one SASL XOAUTH2 exchange with the token
+// Logon() obtained before connecting.  Its outcome is left for Logon(): a
+// refused token is forgotten and Logon() connects again with a refreshed one
+// (then with one from a new sign-in); Microsoft's "not connected" makes it
+// connect again with the same token.  Only the last failure is shown.  The
+// protocols without OAuth2 yet fail cleanly, once, without sending anything,
+// never falling back to a password (rule "Unfinished paths fail cleanly").
 void CINETClient::DoOAuth2Authentication()
 {
 	if (!OAuth2Supported())
@@ -1397,54 +1569,51 @@ void CINETClient::DoOAuth2Authentication()
 
 	if (!mAuthXOAuth2Allowed)
 		OAuth2Failure("The server does not offer OAuth2 sign-in (no AUTH=XOAUTH2 in its capabilities).");
+	if (mOAuth2Token.empty())
+		OAuth2Failure("Internal error: no OAuth2 access token for this connection.");
 	const char* mechanism = oauth2::cSaslXOAuth2;
 
-	COAuth2Manager::Request request;
-	std::string error;
-	if (!COAuth2Tokens::MakeRequest(GetAccount(), request, error))
-		OAuth2Failure(error.c_str());
+	std::string access_token = mOAuth2Token;
+	if (SpoilThisToken())
+	{
+		access_token += "-spoiled";
+		mLog.LogEntry("OAuth2: debug: this token is spoiled on purpose (OAUTH2_BREAK_TOKEN in the environment)");
+	}
+	std::string response = oauth2::XOAuth2Response(mOAuth2User, access_token);
+	CSecretStore::Wipe(access_token);
+	std::string payload = oauth2::Base64Encode(response);
+	CSecretStore::Wipe(response);
+	if (payload.empty())
+		OAuth2Failure("The user name cannot be sent with OAuth2 (a control character).");
 
 	cdstring refusal;
-	for (int attempt = 0; attempt < 3; ++attempt)
+	bool token_refused = true;
+	const bool accepted = SendOAuth2(mechanism, payload, refusal, token_refused);
+	CSecretStore::Wipe(payload);
+	if (accepted)
+		return;
+
+	// Microsoft's front end could not attach the mailbox: the token is good,
+	// Logon() connects again with it
+	if (NotConnected(refusal))
 	{
-		// 0: the token in memory, or refreshed; 1: refreshed after a refusal;
-		// 2: from a new sign-in
-		const COAuth2Manager::Result token = COAuth2Tokens::TokenForLogon(request, attempt == 2,
-			[this](bool pause) { INETPauseAction(pause); });
-		if (token.status != COAuth2Manager::eOK)
-			OAuth2Failure(token.message.c_str(), token.status == COAuth2Manager::eCancelled);
-
-		std::string response = oauth2::XOAuth2Response(request.user, token.access_token);
-		std::string payload = oauth2::Base64Encode(response);
-		CSecretStore::Wipe(response);
-		if (payload.empty())
-			OAuth2Failure("The user name cannot be sent with OAuth2 (a control character).");
-
-		bool token_refused = true;
-		const bool accepted = SendOAuth2(mechanism, payload, refusal, token_refused);
-		CSecretStore::Wipe(payload);
-		if (accepted)
-			return;
-
-		// Microsoft's front end could not attach the mailbox: the token is
-		// good (task 4.1b retries on a new connection)
-		if (NotConnected(refusal))
-		{
-			cdstring message = "The server accepted the sign-in but could not open the mailbox (\"";
-			message += refusal;
-			message += "\"). Try again in a moment.";
-			OAuth2Failure(message);
-		}
-
-		// The token refused: forgotten, the next one is refreshed
-		if (COAuth2Tokens::Manager() != NULL)
-			COAuth2Tokens::Manager()->InvalidateAccessToken(request.provider.id, request.user, token.access_token);
-
-		// A new sign-in only when the server blames the token
-		if (attempt == 1 && !token_refused)
-			break;
+		mOAuth2Outcome = eOAuth2NotConnected;
+		cdstring message = "The server accepted the sign-in but could not open the mailbox, ";
+		message += cdstring(cNotConnectedTries);
+		message += " times (\"";
+		message += refusal;
+		message += "\"). Try again later.";
+		OAuth2Failure(message, !mOAuth2LastTry);
 	}
-	OAuth2Failure(refusal);
+
+	// The token refused: forgotten.  Logon() connects again with a refreshed
+	// one, then, when the server blames the token, with one from a new
+	// sign-in; after that the refusal is shown.
+	if (COAuth2Tokens::Manager() != NULL)
+		COAuth2Tokens::Manager()->InvalidateAccessToken(mOAuth2Provider, mOAuth2User, mOAuth2Token);
+	mOAuth2Outcome = eOAuth2Refused;
+	mOAuth2RefusalFinal = (mOAuth2Attempt >= 2) || (mOAuth2Attempt == 1 && !token_refused);
+	OAuth2Failure(refusal, !mOAuth2RefusalFinal);
 }
 
 // One SASL exchange; false with the server's answer when it refuses.
