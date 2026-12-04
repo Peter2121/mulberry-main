@@ -203,6 +203,8 @@ void CSIEVEClient::_InitCapability()
 	mAuthLoginAllowed = false;
 	mAuthPlainAllowed = false;
 	mAuthAnonAllowed = false;
+	mAuthXOAuth2Allowed = false;
+	mAuthOAuthBearerAllowed = false;
 	mSTARTTLSAllowed = false;
 	mExtensions = CFilterProtocol::eNone;
 	
@@ -217,6 +219,8 @@ void CSIEVEClient::_ProcessCapability()
 	// Look for SASL items
 	mAuthPlainAllowed = false;
 	mAuthAnonAllowed = false;
+	mAuthXOAuth2Allowed = false;
+	mAuthOAuthBearerAllowed = false;
 	cdstrmap::const_iterator found = mCapabilities.find(cSIEVE_SASL);
 	if (found != mCapabilities.end())
 	{
@@ -234,6 +238,10 @@ void CSIEVEClient::_ProcessCapability()
 					mAuthPlainAllowed = true;
 				else if (::strcmpnocase(q, cANONYMOUS) == 0)
 					mAuthAnonAllowed = true;
+				else if (::strcmpnocase(q, "XOAUTH2") == 0)
+					mAuthXOAuth2Allowed = true;
+				else if (::strcmpnocase(q, "OAUTHBEARER") == 0)
+					mAuthOAuthBearerAllowed = true;
 			}
 		}
 	}
@@ -448,6 +456,17 @@ void CSIEVEClient::INETParseTagged(char** txt, CINETClientResponse* response)
 		response->code = cStarBYE;
 		
 		SIEVEParseResponseCode(txt, response);
+	}
+
+	// A string outside a command that returns strings: the server's SASL
+	// challenge during AUTHENTICATE (RFC 5804 section 2.1; OAuth2's error
+	// challenge, task 4.6)
+	else if ((mCommandState == eNone) && ((**txt == '"') || (**txt == '{')))
+	{
+		response->code = cPlusLabel;
+		char* challenge = INETParseString(txt);
+		if (challenge != NULL)
+			response->tag_msg.steal(challenge);
 	}
 
 	// Do protocols processing

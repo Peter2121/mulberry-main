@@ -302,6 +302,10 @@ protected:
 	// fail cleanly until their task
 	virtual bool	OAuth2Supported() const
 		{ return false; }
+	// SASL data sent as protocol strings (ManageSieve, RFC 5804) rather than
+	// bare base64 lines (IMAP, POP3)
+	virtual bool	SaslDataAsStrings() const
+		{ return false; }
 			bool	SendOAuth2(const char* mechanism, const std::string& payload, cdstring& refusal,
 							bool& token_refused);
 			void	SendSecret(const std::string& secret);

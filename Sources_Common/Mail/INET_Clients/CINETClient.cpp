@@ -1599,6 +1599,17 @@ void CINETClient::DoOAuth2Authentication()
 	if (mOAuth2Token.empty())
 		OAuth2Failure("Internal error: no OAuth2 access token for this connection.");
 
+	// A token is a credential: never over a connection without TLS, but to
+	// this machine (a local test server: the connection's address is
+	// 127.x.x.x); SMTP refuses it too (task 4.4)
+	if (!mStream->TLSIsTLSOn())
+	{
+		const cdstring address = mStream->TCPRemoteAddressText();
+		if (::strncmp(address.c_str(), "127.", 4) != 0)
+			OAuth2Failure("The OAuth2 sign-in is never sent over a connection without encryption: choose SSL or "
+				"TLS for this account (only a server on this machine, 127.0.0.1, is exempt).");
+	}
+
 	// The mechanism (task 4.2): the first of the provider's list ("sasl" in
 	// the provider files, OAUTHBEARER before XOAUTH2 for Google) that the
 	// server advertises
@@ -1707,9 +1718,12 @@ bool CINETClient::SendOAuth2(const char* mechanism, const std::string& payload, 
 				token_refused = false;
 
 			// A SASL response line: no tag
+			// (ManageSieve: as a string, "" or "AQ==")
 			const std::string reply = oauth2::SaslErrorReply(mechanism);
 			mLog.StartPartialEntry();
-			if (!reply.empty())
+			if (SaslDataAsStrings())
+				INETSendString(reply.empty() ? "" : oauth2::Base64Encode(reply).c_str(), eQueueProcess, false);
+			else if (!reply.empty())
 				INETSendString(oauth2::Base64Encode(reply).c_str(), eQueueNoFlags, false);
 			mLog.StopPartialEntry();
 			INETSendString(cCRLF, eQueueNoFlags, false);
@@ -1734,6 +1748,14 @@ bool CINETClient::SendOAuth2(const char* mechanism, const std::string& payload, 
 // authentication log setting
 void CINETClient::SendSecret(const std::string& secret)
 {
+	// As a string (ManageSieve): a non-synchronizing literal, whatever its
+	// length (a token is longer than the protocol's quoted strings)
+	if (SaslDataAsStrings())
+	{
+		const cdstring size = ("{" + std::to_string(secret.size()) + "+}").c_str();
+		INETSendString(size, eQueueNoFlags, false);
+		INETSendString(cCRLF, eQueueNoFlags, false);
+	}
 	{
 		StValueChanger<bool> quiet(mAllowLog, false);
 		INETSendString(secret.c_str(), eQueueNoFlags, false);

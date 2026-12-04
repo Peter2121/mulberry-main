@@ -787,3 +787,26 @@ good, which section 8 advises against.
   through the GUI-free `textinput::SingleLine()`
   (`Sources_Common/Utilities/CTextInput.h`), or a sibling function for
   multi-line values.
+- **Credentials over unencrypted connections** (noted 2026-12-05, extended
+  the same day): a preference for every credential sent to a server,
+  passwords (plain text, LOGIN, PLAIN...) and OAuth2 tokens, choosing where
+  one may go over a connection without TLS. Three settings:
+  - **local and listed**: the loopback (127.0.0.0/8, IPv6 ::1) and the
+    ranges listed by hand;
+  - **private, local and listed** (the default): also the private networks
+    of RFC 1918 (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) and the IPv6
+    unique local addresses of RFC 4193 (fc00::/7, decided 2026-12-05);
+  - **all**: no restriction when connecting.
+
+  The ranges listed by hand (address/prefix, IPv4 and IPv6) are for known
+  servers of a private network that have public addresses. With the first
+  two settings, a credential for any other
+  address is refused when connecting, with a message saying why and where to
+  change it. With every setting, the account management window shows an
+  alert at OK when an account is set up without TLS for a server outside the
+  local and private addresses and the listed ranges (with "all": the only
+  warning, the connection is then made). Today: OAuth2 tokens are
+  refused without TLS everywhere but to 127.x.x.x (IMAP, POP3, ManageSieve
+  since 2026-12-05; SMTP since task 4.4 of OAUTH2-PLAN.md, also for
+  passwords); other passwords are still sent without TLS when the account
+  says so.

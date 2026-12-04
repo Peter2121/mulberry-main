@@ -77,6 +77,10 @@ public:
 
 protected:
 	virtual tcp_port GetDefaultPort();						// Get default port;
+	virtual bool	OAuth2Supported() const					// SASL XOAUTH2/OAUTHBEARER (OAUTH2-PLAN.md, task 4.6)
+		{ return true; }
+	virtual bool	SaslDataAsStrings() const				// RFC 5804: SASL data are strings
+		{ return true; }
 
 	// P R O T O C O L
 	virtual bool	_ProcessGreeting();						// Process greeting response
