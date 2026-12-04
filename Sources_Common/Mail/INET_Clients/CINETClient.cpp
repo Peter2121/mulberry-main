@@ -77,6 +77,7 @@
 #include <ios>
 #include <strstream>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <thread>
@@ -724,6 +725,7 @@ void CINETClient::Logon()
 			OAuth2LogonFailure(error.c_str(), false);
 		mOAuth2Provider = request.provider.id;
 		mOAuth2User = request.user;
+		mOAuth2Sasl = request.provider.sasl;
 	}
 
 	unsigned long attempt = 0;			// 0: the token in memory or refreshed, 1: refreshed, 2: signed in
@@ -1544,6 +1546,18 @@ bool SpoilThisToken()
 	return sBreak && !sSpoiled.exchange(true);
 }
 
+// Debug switch (task 4.2): MULBERRY_OAUTH2_SASL=XOAUTH2 (or OAUTHBEARER)
+// replaces the provider's list of mechanisms, to compare them; empty: the
+// provider's
+std::string ForcedMechanism()
+{
+	const char* value = ::getenv(CAppIdentity::EnvironmentVariable("OAUTH2_SASL").c_str());
+	std::string mechanism = value != NULL ? value : "";
+	for (char& c : mechanism)
+		c = static_cast<char>(::toupper(static_cast<unsigned char>(c)));
+	return mechanism;
+}
+
 } // namespace
 
 // OAuth2 (OAUTH2-PLAN.md, task 4.1): one SASL XOAUTH2 exchange with the token
@@ -1567,11 +1581,39 @@ void CINETClient::DoOAuth2Authentication()
 		throw CINETException(CINETException::err_BadResponse);
 	}
 
-	if (!mAuthXOAuth2Allowed)
-		OAuth2Failure("The server does not offer OAuth2 sign-in (no AUTH=XOAUTH2 in its capabilities).");
 	if (mOAuth2Token.empty())
 		OAuth2Failure("Internal error: no OAuth2 access token for this connection.");
-	const char* mechanism = oauth2::cSaslXOAuth2;
+
+	// The mechanism (task 4.2): the first of the provider's list ("sasl" in
+	// the provider files, OAUTHBEARER before XOAUTH2 for Google) that the
+	// server advertises
+	std::vector<std::string> wanted = mOAuth2Sasl;
+	const std::string forced = ForcedMechanism();
+	if (!forced.empty())
+		wanted.assign(1, forced);
+	else if (wanted.empty())
+		wanted.assign(1, oauth2::cSaslXOAuth2);
+	const char* mechanism = NULL;
+	for (const std::string& name : wanted)
+	{
+		if (name == oauth2::cSaslOAuthBearer && mAuthOAuthBearerAllowed)
+			mechanism = oauth2::cSaslOAuthBearer;
+		else if (name == oauth2::cSaslXOAuth2 && mAuthXOAuth2Allowed)
+			mechanism = oauth2::cSaslXOAuth2;
+		if (mechanism != NULL)
+			break;
+	}
+	if (mechanism == NULL)
+	{
+		cdstring message = "The server does not offer the OAuth2 sign-in ";
+		for (std::vector<std::string>::const_iterator iter = wanted.begin(); iter != wanted.end(); ++iter)
+		{
+			message += (iter == wanted.begin()) ? "" : " or ";
+			message += ("AUTH=" + *iter).c_str();
+		}
+		message += !forced.empty() ? " (chosen by OAUTH2_SASL in the environment)." : " in its capabilities.";
+		OAuth2Failure(message);
+	}
 
 	std::string access_token = mOAuth2Token;
 	if (SpoilThisToken())
@@ -1579,7 +1621,10 @@ void CINETClient::DoOAuth2Authentication()
 		access_token += "-spoiled";
 		mLog.LogEntry("OAuth2: debug: this token is spoiled on purpose (OAUTH2_BREAK_TOKEN in the environment)");
 	}
-	std::string response = oauth2::XOAuth2Response(mOAuth2User, access_token);
+	// OAUTHBEARER without host and port (optional with bearer tokens, RFC 7628)
+	std::string response = (mechanism == oauth2::cSaslOAuthBearer) ?
+		oauth2::OAuthBearerResponse(mOAuth2User, std::string(), 0, access_token) :
+		oauth2::XOAuth2Response(mOAuth2User, access_token);
 	CSecretStore::Wipe(access_token);
 	std::string payload = oauth2::Base64Encode(response);
 	CSecretStore::Wipe(response);
@@ -1649,7 +1694,8 @@ bool CINETClient::SendOAuth2(const char* mechanism, const std::string& payload, 
 		INETFinishSend(false);
 
 		// A continuation after the token is the server's error challenge:
-		// answered (XOAUTH2: an empty line), the server then says NO
+		// answered (XOAUTH2: an empty line; OAUTHBEARER: ^A, RFC 7628), the
+		// server then says NO
 		if (INETCheckLastResponse(cPlusLabel))
 		{
 			oauth2::SaslError challenge;

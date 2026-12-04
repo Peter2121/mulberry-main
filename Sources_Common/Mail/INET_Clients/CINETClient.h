@@ -189,6 +189,7 @@ protected:
 	std::string			mOAuth2Token;
 	std::string			mOAuth2Provider;
 	std::string			mOAuth2User;
+	std::vector<std::string>	mOAuth2Sasl;			// The provider's mechanisms, in order of preference
 	unsigned long		mOAuth2Attempt;					// 0: in memory or refreshed, 1: refreshed, 2: signed in
 	EOAuth2Outcome		mOAuth2Outcome;
 	bool				mOAuth2RefusalFinal;			// A refusal ends the logon: it is shown
