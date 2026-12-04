@@ -21,11 +21,13 @@
 #include "CAppIdentity.h"
 #include "CAuthenticator.h"
 #include "CINETAccount.h"
+#include "CMailControl.h"
 #include "COAuth2AccountClient.h"
 #include "COAuth2Providers.h"
 #include "CPasswordManager.h"
 #include "IoContext.h"
 #include "MainLoop.h"
+#include "WaitPumping.h"
 
 #include <exception>
 #include <memory>
@@ -178,6 +180,82 @@ bool COAuth2Tokens::GetAccessTokenAsync(const COAuth2Manager::Request& request, 
 		});
 	mx::spawn(std::move(wait), async::AppScope().get_token());
 	return true;
+}
+
+namespace
+{
+
+COAuth2Manager::Result Cancelled(const char* message)
+{
+	COAuth2Manager::Result result;
+	result.status = COAuth2Manager::eCancelled;
+	result.message = message;
+	return result;
+}
+
+// A wait on the main thread, pump() running meanwhile (WaitPumping)
+template <class Pump>
+COAuth2Manager::Result WaitOnMain(COAuth2Manager* manager, const COAuth2Manager::Request& request, bool interactive,
+	bool sign_in, Pump pump)
+{
+	try
+	{
+		auto answer = async::WaitPumping(async::Blocking(
+			[manager, request, interactive, sign_in](std::stop_token stop)
+			{
+				return sign_in ? manager->SignIn(request, stop) : manager->GetAccessToken(request, interactive, stop);
+			}), pump);
+		if (!answer)
+			return Cancelled("Cancelled.");
+		return std::get<0>(*answer);
+	}
+	catch (const std::exception& e)
+	{
+		COAuth2Manager::Result result;
+		result.message = std::string("Internal error in the OAuth2 token manager: ") + e.what();
+		return result;
+	}
+}
+
+} // namespace
+
+COAuth2Manager::Result COAuth2Tokens::TokenForLogon(const COAuth2Manager::Request& request, bool sign_in,
+	const std::function<void(bool)>& pause)
+{
+	COAuth2Manager* manager = Manager();
+	if (manager == NULL)
+		return Cancelled("Cancelled: the application is quitting.");
+
+	// A protocol thread waits; a sign-in's dialog is shown by the main thread
+	if (!async::InMainThread())
+		return sign_in ? manager->SignIn(request) : manager->GetAccessToken(request, true);
+
+	// The main thread: first without a sign-in, the busy machinery running
+	if (!sign_in)
+	{
+		CBusyContext busy;
+		const cdstring desc = ("Getting an OAuth2 access token from " +
+			(request.provider.name.empty() ? request.provider.id : request.provider.name)).c_str();
+		COAuth2Manager::Result result;
+		{
+			StMailBusy busy_lock(&busy, &desc);
+			result = WaitOnMain(manager, request, false, false, [&busy]() { return CMailControl::ProcessBusy(&busy); });
+		}
+		if (result.status != COAuth2Manager::eSignInRequired)
+			return result;
+	}
+
+	// A sign-in: its dialog is posted to the main thread, run here
+	if (pause)
+		pause(true);
+	const COAuth2Manager::Result result = WaitOnMain(manager, request, true, sign_in, []()
+	{
+		async::PollMain();
+		return false;
+	});
+	if (pause)
+		pause(false);
+	return result;
 }
 
 std::vector<std::string> COAuth2Tokens::ScopeGroups(const CINETAccount* acct)

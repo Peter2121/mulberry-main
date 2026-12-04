@@ -62,6 +62,7 @@ protected:
 	virtual void OnCreate();
 	virtual void Receive(JBroadcaster* sender, const Message& message);
 	virtual JBoolean OKToDeactivate();
+	virtual void Continue();
 
 private:
 	struct Outcome

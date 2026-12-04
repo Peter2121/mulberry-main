@@ -166,6 +166,7 @@ void CIMAPClient::InitIMAPClient()
 	mHasQResync = false;
 	mHasIMAP4rev2 = false;
 	mHasAppendLimit = false;
+	mAppendLimitPerMailbox = false;
 	mHasLanguage = false;
 	mHasI18NLevel1 = false;
 	mHasI18NLevel2 = false;
@@ -253,6 +254,7 @@ void CIMAPClient::_InitCapability()
 	mHasQResync = false;
 	mHasIMAP4rev2 = false;
 	mHasAppendLimit = false;
+	mAppendLimitPerMailbox = false;
 	mHasLanguage = false;
 	mHasI18NLevel1 = false;
 	mHasI18NLevel2 = false;
@@ -280,6 +282,8 @@ void CIMAPClient::_InitCapability()
 	mAuthLoginAllowed = false;
 	mAuthPlainAllowed = false;
 	mAuthAnonAllowed = false;
+	mAuthXOAuth2Allowed = false;
+	mAuthOAuthBearerAllowed = false;
 	mSTARTTLSAllowed = false;
 
 	mCapability = cdstring::null_str;
@@ -380,8 +384,13 @@ void CIMAPClient::_ProcessCapability()
 	{
 		const cdstring& cap = mLastResponse.GetUntagged(cIMAP_APPENDLIMIT);
 		mHasAppendLimit = !cap.empty();
+		mAppendLimitPerMailbox = false;
 		if (mHasAppendLimit)
 		{
+			// "APPENDLIMIT=nnn": one limit for every mailbox, nothing to ask per
+			// mailbox (Gmail refuses STATUS APPENDLIMIT then); bare
+			// "APPENDLIMIT": the limits come with STATUS
+			mAppendLimitPerMailbox = true;
 			const char* p = ::strstrnocase(cap, cIMAP_APPENDLIMIT);
 			if (p)
 			{
@@ -390,6 +399,7 @@ void CIMAPClient::_ProcessCapability()
 				{
 					uint64_t limit = ::strtoull(p + 1, NULL, 10);
 					GetMboxOwner()->SetAppendLimit(limit);
+					mAppendLimitPerMailbox = false;
 				}
 			}
 		}
@@ -398,6 +408,8 @@ void CIMAPClient::_ProcessCapability()
 	mAuthLoginAllowed = mLastResponse.CheckUntagged(cIMAP_AUTHLOGIN, true);
 	mAuthPlainAllowed = mLastResponse.CheckUntagged(cIMAP_AUTHPLAIN, true);
 	mAuthAnonAllowed = mLastResponse.CheckUntagged(cIMAP_AUTHANON, true);
+	mAuthXOAuth2Allowed = mLastResponse.CheckUntagged(cIMAP_AUTHXOAUTH2, true);
+	mAuthOAuthBearerAllowed = mLastResponse.CheckUntagged(cIMAP_AUTHOAUTHBEARER, true);
 	mSTARTTLSAllowed = mLastResponse.CheckUntagged(cSTARTTLS, true);
 	mAuthInitialClientData = mLastResponse.CheckUntagged(cIMAP_SASL_IR, true);
 
@@ -1015,7 +1027,7 @@ cdstring CIMAPClient::BuildStatusAttributes() const
 		atts += " SIZE";
 	if (mHasCondstore)
 		atts += " HIGHESTMODSEQ";
-	if (mHasAppendLimit)
+	if (mAppendLimitPerMailbox)
 		atts += " APPENDLIMIT";
 	if (mHasObjectId)
 		atts += " MAILBOXID";

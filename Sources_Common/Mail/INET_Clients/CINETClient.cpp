@@ -35,9 +35,11 @@
 #include "CMboxProtocol.h"
 #include "CMulberryApp.h"
 #include "CMulberryCommon.h"
+#include "COAuth2Tokens.h"
 #include "COptionsProtocol.h"
 #include "CPluginManager.h"
 #include "CPreferences.h"
+#include "CSecretStore.h"
 #include "CSecurityPlugin.h"
 #include "CStatusWindow.h"
 #include "CStreamFilter.h"
@@ -49,6 +51,9 @@
 
 #include "CPRECIS.h"
 #include "base64.h"
+
+#include "oauth2/Encoding.h"
+#include "oauth2/Sasl.h"
 
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 
@@ -275,6 +280,8 @@ void CINETClient::InitINETClient()
 	mAuthLoginAllowed = false;
 	mAuthPlainAllowed = false;
 	mAuthAnonAllowed = false;
+	mAuthXOAuth2Allowed = false;
+	mAuthOAuthBearerAllowed = false;
 	mAuthInitialClientData = false;
 	mAuthBase64 = true;
 	mSTARTTLSAllowed = false;
@@ -1354,19 +1361,188 @@ void CINETClient::DoPluginAuthentication()
 	}
 }
 
-// OAuth2 is not supported by these protocols yet (OAUTH2-PLAN.md, stage 4):
-// fail cleanly, once, without sending anything, never falling back to a
-// password (rule "Unfinished paths fail cleanly")
+namespace
+{
+
+// Microsoft's front ends: the token accepted, but the mailbox not attached
+// ("User is authenticated but not connected.", seen in task 1.8): not a
+// token problem
+bool NotConnected(const cdstring& text)
+{
+	return ::strstrnocase(text.c_str(), "authenticated but not connected") != NULL;
+}
+
+} // namespace
+
+// OAuth2 (OAUTH2-PLAN.md, task 4.1): SASL XOAUTH2 with an access token of the
+// token manager.  A refused token is forgotten and the exchange made again
+// with a refreshed one, then, when the server says the token is the problem,
+// with one from a new sign-in; then the logon fails.  The retries are made
+// here: DoAuthentication() does not try again.  The protocols without
+// OAuth2 yet fail cleanly, once, without sending anything, never falling
+// back to a password (rule "Unfinished paths fail cleanly").
 void CINETClient::DoOAuth2Authentication()
 {
-	// No second try without SASL-IR: nothing was sent
+	if (!OAuth2Supported())
+	{
+		// No second try without SASL-IR: nothing was sent
+		mAuthInitialClientData = false;
+
+		// Fake bad response, shown by DoAuthentication
+		mLastResponse.code = cTagBAD;
+		mLastResponse.tag_msg = CAuthenticator::OAuth2NotSupported(GetAccount());
+		CLOG_LOGTHROW(CINETException, CINETException::err_BadResponse);
+		throw CINETException(CINETException::err_BadResponse);
+	}
+
+	if (!mAuthXOAuth2Allowed)
+		OAuth2Failure("The server does not offer OAuth2 sign-in (no AUTH=XOAUTH2 in its capabilities).");
+	const char* mechanism = oauth2::cSaslXOAuth2;
+
+	COAuth2Manager::Request request;
+	std::string error;
+	if (!COAuth2Tokens::MakeRequest(GetAccount(), request, error))
+		OAuth2Failure(error.c_str());
+
+	cdstring refusal;
+	for (int attempt = 0; attempt < 3; ++attempt)
+	{
+		// 0: the token in memory, or refreshed; 1: refreshed after a refusal;
+		// 2: from a new sign-in
+		const COAuth2Manager::Result token = COAuth2Tokens::TokenForLogon(request, attempt == 2,
+			[this](bool pause) { INETPauseAction(pause); });
+		if (token.status != COAuth2Manager::eOK)
+			OAuth2Failure(token.message.c_str(), token.status == COAuth2Manager::eCancelled);
+
+		std::string response = oauth2::XOAuth2Response(request.user, token.access_token);
+		std::string payload = oauth2::Base64Encode(response);
+		CSecretStore::Wipe(response);
+		if (payload.empty())
+			OAuth2Failure("The user name cannot be sent with OAuth2 (a control character).");
+
+		bool token_refused = true;
+		const bool accepted = SendOAuth2(mechanism, payload, refusal, token_refused);
+		CSecretStore::Wipe(payload);
+		if (accepted)
+			return;
+
+		// Microsoft's front end could not attach the mailbox: the token is
+		// good (task 4.1b retries on a new connection)
+		if (NotConnected(refusal))
+		{
+			cdstring message = "The server accepted the sign-in but could not open the mailbox (\"";
+			message += refusal;
+			message += "\"). Try again in a moment.";
+			OAuth2Failure(message);
+		}
+
+		// The token refused: forgotten, the next one is refreshed
+		if (COAuth2Tokens::Manager() != NULL)
+			COAuth2Tokens::Manager()->InvalidateAccessToken(request.provider.id, request.user, token.access_token);
+
+		// A new sign-in only when the server blames the token
+		if (attempt == 1 && !token_refused)
+			break;
+	}
+	OAuth2Failure(refusal);
+}
+
+// One SASL exchange; false with the server's answer when it refuses.
+// token_refused: the server's error challenge blames the token (status 401
+// or invalid_token), or it gave none.  The server's lines are logged as for
+// the other mechanisms (with "Show Authentication Details"); the token
+// never is.
+bool CINETClient::SendOAuth2(const char* mechanism, const std::string& payload, cdstring& refusal,
+	bool& token_refused)
+{
+	StValueChanger<bool> value(mAllowLog, CLog::AllowAuthenticationLog());
+	StINETClientSilent silent(this);
+
+	std::string challenge_text;
+	token_refused = true;
+	try
+	{
+		INETStartSend(NULL, NULL, NULL, cdstring::null_str, false);
+		INETSendString(GetAuthCommand(), eQueueNoFlags, false);
+		INETSendString(cSpace, eQueueNoFlags, false);
+		INETSendString(mechanism, eQueueProcess, false);
+
+		// The initial response with the command (SASL-IR), or after the
+		// server's empty continuation
+		if (mAuthInitialClientData)
+			INETSendString(cSpace, eQueueNoFlags, false);
+		else
+		{
+			INETSendString(cCRLF, eQueueNoFlags, false);
+			INETSendString(NULL, eQueueNoFlags, false);
+		}
+		SendSecret(payload);
+		INETFinishSend(false);
+
+		// A continuation after the token is the server's error challenge:
+		// answered (XOAUTH2: an empty line), the server then says NO
+		if (INETCheckLastResponse(cPlusLabel))
+		{
+			oauth2::SaslError challenge;
+			std::string message;
+			if (oauth2::ParseSaslErrorChallenge(mLastResponse.tag_msg.c_str(), challenge, message))
+			{
+				challenge_text = challenge.Describe();
+				token_refused = challenge.status == "401" || challenge.status == "invalid_token";
+			}
+			else
+				token_refused = false;
+
+			// A SASL response line: no tag
+			const std::string reply = oauth2::SaslErrorReply(mechanism);
+			mLog.StartPartialEntry();
+			if (!reply.empty())
+				INETSendString(oauth2::Base64Encode(reply).c_str(), eQueueNoFlags, false);
+			mLog.StopPartialEntry();
+			INETSendString(cCRLF, eQueueNoFlags, false);
+			INETSendString(NULL, eQueueNoFlags, false);
+		}
+		return true;
+	}
+	catch (CINETException&)
+	{
+		CLOG_LOGCATCH(CINETException&);
+
+		refusal = mLastResponse.tag_msg;
+		if (refusal.empty())
+			refusal = "the server refused the OAuth2 sign-in";
+		if (!challenge_text.empty())
+			refusal += (" (" + challenge_text + ")").c_str();
+		return false;
+	}
+}
+
+// A secret on the wire: the log gets its length only, whatever the
+// authentication log setting
+void CINETClient::SendSecret(const std::string& secret)
+{
+	{
+		StValueChanger<bool> quiet(mAllowLog, false);
+		INETSendString(secret.c_str(), eQueueNoFlags, false);
+	}
+	if (mAllowLog)
+		mLog.LogPartialEntry(("<redacted " + std::to_string(secret.size()) + " bytes>").c_str());
+}
+
+// Ends the OAuth2 logon: the message shown by DoAuthentication (not when
+// silent: a sign-in the user cancelled)
+void CINETClient::OAuth2Failure(const cdstring& message, bool silent)
+{
+	// No second try without SASL-IR: the retries were made here
 	mAuthInitialClientData = false;
 
-	// Fake bad response, shown by DoAuthentication
-	mLastResponse.code = cTagBAD;
-	mLastResponse.tag_msg = CAuthenticator::OAuth2NotSupported(GetAccount());
-	CLOG_LOGTHROW(CINETException, CINETException::err_BadResponse);
-	throw CINETException(CINETException::err_BadResponse);
+	mLastResponse.code = cTagNO;
+	mLastResponse.tag_msg = message;
+	CINETException ex(CINETException::err_NoResponse);
+	if (silent)
+		ex.sethandled();
+	CLOG_LOGTHROW(CINETException, CINETException::err_NoResponse);
+	throw ex;
 }
 
 // Logoff from IMAP server
@@ -2086,9 +2262,13 @@ void CINETClient::INETParseResponse(char** txt, CINETClientResponse* response)
 			_ParseResponse(txt, response);
 	}
 
-	// Look for continuation response
+	// Look for continuation response; its text kept (an OAuth2 error
+	// challenge, task 4.1)
 	else if (::stradvtokcmp(txt,cPLUS)==0)
+	{
 		response->code = cPlusLabel;
+		response->tag_msg = *txt;
+	}
 
 	// Anything else is an error
 	else

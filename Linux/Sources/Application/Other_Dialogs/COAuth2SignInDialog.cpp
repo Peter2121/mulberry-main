@@ -362,6 +362,15 @@ JBoolean COAuth2SignInDialog::OKToDeactivate()
 	return CDialogDirector::OKToDeactivate();
 }
 
+// Each turn of the modal loop: the work posted to the main thread (the
+// sign-in's progress and end) runs here, also when the periodic check does
+// not (a busy dialog on screen, task 4.1)
+void COAuth2SignInDialog::Continue()
+{
+	CDialogDirector::Continue();
+	async::PollMain();
+}
+
 bool COAuth2SignInDialog::PoseDialog(const COAuth2Manager::Request& request, std::stop_token stop,
 	oauth2::TokenResponse& response, oauth2::TokenError& error)
 {

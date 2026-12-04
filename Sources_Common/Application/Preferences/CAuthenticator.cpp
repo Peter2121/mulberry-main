@@ -21,6 +21,8 @@
 
 #include "CAuthenticator.h"
 
+#include "CTextInput.h"
+
 #include "CAdminLock.h"
 #include "CAuthPlugin.h"
 #include "CINETAccount.h"
@@ -438,6 +440,11 @@ cdstring CAuthenticatorOAuth2::GetInfo(void) const
 	info += mFuture.GetInfo();
 
 	return info;
+}
+
+void CAuthenticatorOAuth2::SetUID(const cdstring& uid)
+{
+	CAuthenticatorUserPswd::SetUID(textinput::SingleLine(uid.c_str()).c_str());
 }
 
 bool CAuthenticatorOAuth2::SetInfo(char_stream& txt, NumVersion vers_prefs)

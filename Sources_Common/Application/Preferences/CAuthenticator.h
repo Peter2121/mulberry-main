@@ -220,6 +220,10 @@ public:
 	virtual bool RequiresKerberos(void) const
 		{ return false; }
 
+	// The user is an e-mail address: one line, blanks at the ends removed
+	// (textinput::SingleLine), also when read from a file
+	virtual void SetUID(const cdstring& uid);
+
 	const cdstring& GetProvider() const
 		{ return mProvider; }
 	void SetProvider(const cdstring& provider)

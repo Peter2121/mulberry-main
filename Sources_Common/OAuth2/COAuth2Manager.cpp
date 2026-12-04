@@ -32,7 +32,7 @@ namespace async = mulberry::async;
 struct COAuth2Manager::Pending
 {
 	bool			done = false;
-	bool			interactive = false;
+	EMode			mode = eQuiet;
 	std::string		scopes_key;
 	Result			result;
 };
@@ -45,6 +45,7 @@ struct COAuth2Manager::Entry
 	bool									loaded = false;	// the keyring was read
 	std::string								refresh_token;
 	std::map<std::string, oauth2::Tokens>	access;		// by scopes key
+	std::time_t								signed_in_at = 0;	// the last sign-in
 	std::shared_ptr<Pending>				pending;
 	std::unique_ptr<async::IoContext>		io;			// created with the first request
 };
@@ -139,6 +140,17 @@ unsigned long COAuth2Manager::GetRequestCount() const
 
 COAuth2Manager::Result COAuth2Manager::GetAccessToken(const Request& request, bool interactive, std::stop_token stop)
 {
+	return Get(request, interactive ? eInteractive : eQuiet, stop);
+}
+
+COAuth2Manager::Result COAuth2Manager::SignIn(const Request& request, std::stop_token stop)
+{
+	return Get(request, eForceSignIn, stop);
+}
+
+COAuth2Manager::Result COAuth2Manager::Get(const Request& request, EMode mode, std::stop_token stop)
+{
+	const bool interactive = mode != eQuiet;
 	// The main thread would wait for itself when a sign-in needs the user
 	// interface (rule R5)
 	if (async::InMainThread())
@@ -169,9 +181,12 @@ COAuth2Manager::Result COAuth2Manager::GetAccessToken(const Request& request, bo
 		}
 		Entry& entry = *slot;
 
-		// A token in memory, not about to expire
+		// A token in memory, not about to expire; for a new sign-in, only
+		// when one was just made
 		std::map<std::string, oauth2::Tokens>::const_iterator found = entry.access.find(scopes_key);
-		if (found != entry.access.end() && !found->second.NeedsRefresh(Now(), cRefreshMargin))
+		const bool recent_sign_in = entry.signed_in_at != 0 && Now() - entry.signed_in_at < 60;
+		if (found != entry.access.end() && !found->second.NeedsRefresh(Now(), cRefreshMargin) &&
+			(mode != eForceSignIn || recent_sign_in))
 		{
 			Result result;
 			result.status = eOK;
@@ -184,7 +199,7 @@ COAuth2Manager::Result COAuth2Manager::GetAccessToken(const Request& request, bo
 		if (!pending)
 		{
 			pending = std::make_shared<Pending>();
-			pending->interactive = interactive;
+			pending->mode = mode;
 			pending->scopes_key = scopes_key;
 			entry.pending = pending;
 			if (!entry.io)
@@ -192,12 +207,12 @@ COAuth2Manager::Result COAuth2Manager::GetAccessToken(const Request& request, bo
 			++mRequests;
 
 			auto work = mx::starts_on(entry.io->GetScheduler(), async::Blocking(
-				[this, &entry, request, interactive, pending](std::stop_token work_stop) noexcept
+				[this, &entry, request, mode, pending](std::stop_token work_stop) noexcept
 				{
 					Result result;
 					try
 					{
-						result = Obtain(entry, request, interactive, work_stop);
+						result = Obtain(entry, request, mode, work_stop);
 					}
 					catch (const std::exception& e)
 					{
@@ -227,7 +242,11 @@ COAuth2Manager::Result COAuth2Manager::GetAccessToken(const Request& request, bo
 
 		// A sign-in is needed, but the one that finished could not ask for
 		// it: this caller may
-		if (result.status == eSignInRequired && interactive && !pending->interactive)
+		if (result.status == eSignInRequired && interactive && pending->mode == eQuiet)
+			continue;
+
+		// A new sign-in asked for, but the one that finished was a refresh
+		if (mode == eForceSignIn && pending->mode != eForceSignIn)
 			continue;
 
 		// The refresh made for these scopes, or a failure that a refresh for
@@ -240,10 +259,13 @@ COAuth2Manager::Result COAuth2Manager::GetAccessToken(const Request& request, bo
 	}
 }
 
-COAuth2Manager::Result COAuth2Manager::Obtain(Entry& entry, const Request& request, bool interactive,
+COAuth2Manager::Result COAuth2Manager::Obtain(Entry& entry, const Request& request, EMode mode,
 	std::stop_token stop)
 {
 	const std::string scopes_key = ScopesKey(request.scopes);
+	const bool interactive = mode != eQuiet;
+	if (mode == eForceSignIn)
+		return SignIn(entry, request, scopes_key, stop);
 
 	// The refresh token, from the keyring the first time
 	std::string refresh_token;
@@ -322,6 +344,10 @@ COAuth2Manager::Result COAuth2Manager::SignIn(Entry& entry, const Request& reque
 		return result;
 	}
 	Keep(entry, scopes_key, response);
+	{
+		std::lock_guard<std::mutex> guard(mLock);
+		entry.signed_in_at = Now();
+	}
 	Result result;
 	result.status = eOK;
 	result.access_token = response.access_token;

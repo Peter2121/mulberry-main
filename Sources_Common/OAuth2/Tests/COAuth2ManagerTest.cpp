@@ -335,6 +335,38 @@ void TestSignIn()
 	CHECK(fakes.last_refresh_token == "refresh-from-sign-in" && fakes.sign_ins == 1);
 }
 
+// A new sign-in asked for (task 4.1: a refreshed token refused), even with
+// a refresh token; one made in the last minute counts
+void TestForcedSignIn()
+{
+	Fakes fakes;
+	fakes.keyring[cKey] = "refresh-1";
+	COAuth2Manager manager(MakeBackend(fakes, true));
+	CHECK(Ask(manager, MakeRequest()).access_token == "access-1");
+
+	COAuth2Manager::Result result;
+	std::jthread caller([&]() { result = manager.SignIn(MakeRequest()); });
+	caller.join();
+	CHECK(result.status == COAuth2Manager::eOK && result.access_token == "signed-in-2");
+	CHECK(fakes.sign_ins == 1 && Stored(fakes) == "refresh-from-sign-in");
+
+	// Several connections refused at once: one sign-in
+	{
+		std::vector<std::jthread> callers;
+		for (int i = 0; i < 4; ++i)
+			callers.emplace_back([&manager]() { manager.SignIn(MakeRequest()); });
+	}
+	CHECK(fakes.sign_ins == 1);
+	CHECK(Ask(manager, MakeRequest()).access_token == "signed-in-2");
+
+	// A minute later, a new one
+	fakes.now = 1000 + 61;
+	std::jthread again([&]() { result = manager.SignIn(MakeRequest()); });
+	again.join();
+	CHECK(fakes.sign_ins == 2 && result.access_token == "signed-in-3");
+	CHECK(fakes.refreshes == 1);
+}
+
 // A caller's stop ends its wait only; the manager's end stops the refresh
 void TestCancel()
 {
@@ -396,6 +428,7 @@ int main()
 	TestRotation();
 	TestErrors();
 	TestSignIn();
+	TestForcedSignIn();
 	TestCancel();
 
 	if (sFailures)

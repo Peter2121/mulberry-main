@@ -65,6 +65,15 @@ public:
 	static bool GetAccessTokenAsync(const COAuth2Manager::Request& request, bool interactive,
 		std::stop_token stop, std::function<void(const COAuth2Manager::Result& result)> done);
 
+	// The access token for a connection's logon (task 4.1), on any thread;
+	// a sign-in may be asked for.  sign_in: a new sign-in (the server refused
+	// a token just refreshed).  On the main thread, which must not block:
+	// the refresh waits with the busy machinery running (the user's cancel
+	// key gives eCancelled); a sign-in waits with the main loop running, for
+	// its dialog, between pause(true) and pause(false).
+	static COAuth2Manager::Result TokenForLogon(const COAuth2Manager::Request& request, bool sign_in,
+		const std::function<void(bool)>& pause);
+
 	// The scope groups of the account's service: "mail", "calendar" or
 	// "contacts"
 	static std::vector<std::string> ScopeGroups(const CINETAccount* acct);

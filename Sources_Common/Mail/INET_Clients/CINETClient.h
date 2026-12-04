@@ -176,6 +176,8 @@ protected:
 	bool				mAuthLoginAllowed;				// Has 'AUTH=LOGIN' command
 	bool				mAuthPlainAllowed;				// Has 'AUTH=PLAIN' command
 	bool				mAuthAnonAllowed;				// Has 'AUTH=ANONYMOUS' command
+	bool				mAuthXOAuth2Allowed;			// Has 'AUTH=XOAUTH2' (OAuth2, task 4.1)
+	bool				mAuthOAuthBearerAllowed;		// Has 'AUTH=OAUTHBEARER' (OAuth2, task 4.2)
 	bool				mAuthInitialClientData;			// Allows initial client data with AUTH
 	bool				mAuthBase64;					// Do Base64 encoding of AUTH data
 	bool				mSTARTTLSAllowed;				// Has STARTTLS capability
@@ -272,7 +274,16 @@ protected:
 	virtual void	DoPlainAuthentication();					// Do authentication
 	virtual void	DoExternalAuthentication();					// Do authentication
 	virtual void	DoPluginAuthentication();					// Do authentication
-			void	DoOAuth2Authentication();					// Refused until stage 4 (OAUTH2-PLAN.md)
+			void	DoOAuth2Authentication();					// OAuth2 (OAUTH2-PLAN.md, stage 4)
+
+	// OAuth2: the protocols that send it say so (task 4.1: IMAP); the others
+	// fail cleanly until their task
+	virtual bool	OAuth2Supported() const
+		{ return false; }
+			bool	SendOAuth2(const char* mechanism, const std::string& payload, cdstring& refusal,
+							bool& token_refused);
+			void	SendSecret(const std::string& secret);
+			void	OAuth2Failure(const cdstring& message, bool silent = false);
 
 public:
 	virtual void	Logoff();									// Logoff from server

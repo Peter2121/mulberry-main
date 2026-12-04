@@ -773,3 +773,17 @@ good, which section 8 advises against.
   [CMake FindFLTK (`fltk_wrap_ui`)](https://cmake.org/cmake/help/latest/module/FindFLTK.html);
   measured locally: `configure.in`, the makefiles and the source counts of the
   repository (2026-11-27).
+
+## 10. Notes for the migration
+
+- **Sanitize text input fields in all forms** (noted 2026-12-04). JX's input
+  fields are multi-line editors: Return, or a paste with line ends, puts line
+  breaks into values that must be one line. Found with an account's server
+  name stored as `"\nhost\nhost"` (the field looked empty, the DNS lookup
+  failed). Until the migration only the server name (`CINETAccount::SetServerIP`,
+  also when read from the preferences file) and the OAuth2 e-mail address
+  (`CAuthenticatorOAuth2::SetUID`) are cleaned. In the new toolkit, single-line
+  fields are single-line widgets, and every value read from a form goes
+  through the GUI-free `textinput::SingleLine()`
+  (`Sources_Common/Utilities/CTextInput.h`), or a sibling function for
+  multi-line values.

@@ -85,6 +85,8 @@ extern const char* cIMAP_QRESYNC;
 extern const char* cRETURN_SAVE_ALL;
 extern const char* cIMAP_AUTHLOGIN;
 extern const char* cIMAP_AUTHPLAIN;
+extern const char* cIMAP_AUTHXOAUTH2;
+extern const char* cIMAP_AUTHOAUTHBEARER;
 extern const char* cIMAP_AUTHANON;
 extern const char* cIMAP_LANGUAGE;
 extern const char* cIMAP_I18NLEVEL1;

@@ -130,6 +130,11 @@ public:
 	// token is known, the refresh or sign-in ends, or stop.
 	Result GetAccessToken(const Request& request, bool interactive, std::stop_token stop = std::stop_token());
 
+	// A new sign-in, even with a refresh token (task 4.1): the server
+	// refused a token just refreshed.  A sign-in made in the last minute
+	// counts as this one (several connections refused at once ask once).
+	Result SignIn(const Request& request, std::stop_token stop = std::stop_token());
+
 	// The server refused the access token: it is forgotten (only when it is
 	// still the one in memory), so the next call refreshes
 	void InvalidateAccessToken(const std::string& provider, const std::string& user, const std::string& access_token);
@@ -138,6 +143,13 @@ public:
 	unsigned long GetRequestCount() const;
 
 private:
+	enum EMode
+	{
+		eQuiet,				// the token in memory, or refreshed
+		eInteractive,		// also a sign-in when there is no usable refresh token
+		eForceSignIn		// a sign-in
+	};
+
 	struct Pending;
 	struct Entry;
 
@@ -153,8 +165,10 @@ private:
 
 	std::time_t Now() const;
 
+	Result Get(const Request& request, EMode mode, std::stop_token stop);
+
 	// On the entry's I/O thread: the refresh, or the sign-in
-	Result Obtain(Entry& entry, const Request& request, bool interactive, std::stop_token stop);
+	Result Obtain(Entry& entry, const Request& request, EMode mode, std::stop_token stop);
 	Result SignIn(Entry& entry, const Request& request, const std::string& scopes_key, std::stop_token stop);
 	void Keep(Entry& entry, const std::string& scopes_key, const oauth2::TokenResponse& response);
 

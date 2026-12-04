@@ -21,6 +21,8 @@
 
 #include "CINETAccount.h"
 
+#include "CTextInput.h"
+
 #include "CPreferenceVersions.h"
 
 #include "char_stream.h"
@@ -222,6 +224,11 @@ cdstring CINETAccount::GetInfo() const
 	return info;
 }
 
+void CINETAccount::SetServerIP(const cdstring& server_ip)
+{
+	mServerIP = textinput::SingleLine(server_ip.c_str()).c_str();
+}
+
 bool CINETAccount::SetInfo(char_stream& txt, NumVersion vers_prefs)
 {
 	bool result = true;
@@ -232,7 +239,11 @@ bool CINETAccount::SetInfo(char_stream& txt, NumVersion vers_prefs)
 	char* p = txt.get();
 	mServerType = static_cast<EINETServerType>(::strindexfind(p, cINETDescriptors, eUnknown));
 
-	txt.get(mServerIP);
+	// Cleaned as typed values are: a file written before carries the line
+	// breaks of a pasted value
+	cdstring server_ip;
+	txt.get(server_ip);
+	SetServerIP(server_ip);
 
 	txt.get(mLogonAtStart);
 

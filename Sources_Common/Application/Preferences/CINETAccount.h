@@ -104,8 +104,9 @@ public:
 
 	const cdstring&	GetServerIP() const
 		{ return mServerIP; }
-	void SetServerIP(const cdstring& server_ip)
-		{ mServerIP = server_ip; }
+	// One line, blanks at the ends removed (textinput::SingleLine): a
+	// pasted value or a Return in the field brings line breaks
+	void SetServerIP(const cdstring& server_ip);
 
 	ETLSType GetTLSType() const
 		{ return mTLSType; }

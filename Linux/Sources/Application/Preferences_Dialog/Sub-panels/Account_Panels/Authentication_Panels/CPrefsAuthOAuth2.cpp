@@ -27,6 +27,7 @@
 #include "CPreferencesDialog.h"
 #include "CPasswordManager.h"
 #include "CTextField.h"
+#include "CTextInput.h"
 
 #include "TPopupMenu.h"
 
@@ -141,8 +142,7 @@ void CPrefsAuthOAuth2::UpdateAuth(CAuthenticator* auth)
 		return;
 
 	cdstring user(mUser->GetText());
-	user.trimspace();
-	oauth2->SetUID(user);
+	oauth2->SetUID(user);		// cleaned by the authenticator
 	oauth2->SetProvider(CurrentProvider().c_str());
 	oauth2->SetClientID(mClient.mClientID);
 	oauth2->SetClientSecret(mClient.mClientSecret);
@@ -233,8 +233,7 @@ void CPrefsAuthOAuth2::GetSettings(COAuth2AccountClient::Settings& settings) con
 	settings.own_secret = !mClient.mClientSecret.empty();
 	settings.server = mServer.c_str();
 	cdstring user(mUser->GetText());
-	user.trimspace();
-	settings.user = user.c_str();
+	settings.user = textinput::SingleLine(user.c_str());
 }
 
 // Whether the keyring holds the client's secret: looked up once per key

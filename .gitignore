@@ -47,6 +47,14 @@ Linux/secret-service-tool
 Linux/secret-store-choice-test
 Linux/mx-execution-test
 Linux/async-test
+# OAuth2 tests in Mulberry (gmake -C Linux check)
+Linux/oauth2-providers-test
+Linux/oauth2-account-client-test
+Linux/oauth2-client-secrets-test
+Linux/oauth2-manager-test
+Linux/oauth2-sign-in-test
+Linux/oauth2-secret-move-test
+Linux/text-input-test
 build-stamp
 configure-stamp
 debian/files

@@ -725,6 +725,7 @@ OBJS = \
 	../Sources_Common/Utilities/CTextEngine$O \
 	../Sources_Common/Utilities/CUtils$O \
 	../Sources_Common/Utilities/CStringUtils$O \
+	../Sources_Common/Utilities/CTextInput$O \
 	../Sources_Common/Utilities/CUStringUtils$O \
 	../Sources_Common/Utilities/CStreamUtils$O \
 	../Sources_Common/Utilities/strfind$O \
@@ -999,7 +1000,7 @@ clean:
 	-rm -rf $(OBJS) $(PROGRAM) $(KEYRING_TEST) $(KEYRING_TOOL) $(SECRET_SERVICE_TEST) $(SECRET_SERVICE_TOOL) \
 		$(STORE_CHOICE_TEST) $(MX_TEST) $(ASYNC_TEST) $(OAUTH2_PROVIDERS_TEST) \
 		$(OAUTH2_ACCOUNT_CLIENT_TEST) $(OAUTH2_CLIENT_SECRETS_TEST) $(OAUTH2_MANAGER_TEST) \
-		$(OAUTH2_SIGN_IN_TEST) $(OAUTH2_SECRET_MOVE_TEST) *~
+		$(OAUTH2_SIGN_IN_TEST) $(OAUTH2_SECRET_MOVE_TEST) $(TEXT_INPUT_TEST) *~
 
 #
 # Tests of the keyring file (CKeyringFile, OAUTH2-PLAN.md task 2.3): built
@@ -1208,9 +1209,22 @@ $(OAUTH2_SECRET_MOVE_TEST): $(OAUTH2_SECRET_MOVE_SOURCES) ../Sources_Common/OAut
 check-oauth2-secret-move: $(OAUTH2_SECRET_MOVE_TEST)
 	./$(OAUTH2_SECRET_MOVE_TEST) ../Libraries/OAuth2/data/oauth2-providers.conf.json
 
+#
+# Cleaning values typed or pasted into input fields (textinput::SingleLine):
+# no GUI
+#
+TEXT_INPUT_TEST = text-input-test$E
+TEXT_INPUT_SOURCES = ../Sources_Common/Utilities/Tests/CTextInputTest.cpp ../Sources_Common/Utilities/CTextInput.cpp
+
+$(TEXT_INPUT_TEST): $(TEXT_INPUT_SOURCES) ../Sources_Common/Utilities/CTextInput.h
+	$(CXX) @CXXFLAGS@ -Wall -Wextra -I../Sources_Common/Utilities -o $@ $(TEXT_INPUT_SOURCES) @OAUTH2_TOOL_LIBS@
+
+check-text-input: $(TEXT_INPUT_TEST)
+	./$(TEXT_INPUT_TEST)
+
 check: check-keyring check-store-choice check-secret-service check-mx-execution check-async check-oauth2-providers \
 	check-oauth2-account-client check-oauth2-client-secrets check-oauth2-manager check-oauth2-sign-in \
-	check-oauth2-secret-move
+	check-oauth2-secret-move check-text-input
 
 distclean:
 	-$(MAKE) clean

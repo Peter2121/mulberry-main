@@ -82,6 +82,8 @@ const char* cIMAP_QRESYNC =		"QRESYNC";
 const char* cRETURN_SAVE_ALL =			" RETURN (SAVE ALL)";
 const char* cIMAP_AUTHLOGIN =			"AUTH=LOGIN";
 const char* cIMAP_AUTHPLAIN =			"AUTH=PLAIN";
+const char* cIMAP_AUTHXOAUTH2 =			"AUTH=XOAUTH2";
+const char* cIMAP_AUTHOAUTHBEARER =		"AUTH=OAUTHBEARER";
 const char* cIMAP_AUTHANON =			"AUTH=ANONYMOUS";
 const char* cIMAP_LANGUAGE =			"LANGUAGE";
 const char* cIMAP_I18NLEVEL1 =			"I18NLEVEL=1";

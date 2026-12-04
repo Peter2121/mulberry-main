@@ -102,6 +102,7 @@ private:
 	bool			mHasQResync;					// Supports QRESYNC (RFC 7162)
 	bool			mHasIMAP4rev2;					// Server advertises IMAP4REV2
 	bool			mHasAppendLimit;				// Supports APPENDLIMIT (RFC 7889)
+	bool			mAppendLimitPerMailbox;			// Bare APPENDLIMIT: limits asked with STATUS
 	bool			mHasLanguage;					// Supports LANGUAGE (RFC 5255)
 	bool			mHasI18NLevel1;					// Supports I18NLEVEL=1 (RFC 5255)
 	bool			mHasI18NLevel2;					// Supports I18NLEVEL=2 (RFC 5255)
@@ -169,6 +170,8 @@ public:
 
 protected:
 	virtual tcp_port GetDefaultPort();						// Get default port;
+	virtual bool	OAuth2Supported() const					// SASL XOAUTH2 (OAUTH2-PLAN.md, task 4.1)
+		{ return true; }
 
 	// P R O T O C O L
 	virtual void	_InitCapability();					// Initialise capability flags to empty set
