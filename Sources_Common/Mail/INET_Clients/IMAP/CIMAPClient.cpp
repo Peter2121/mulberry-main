@@ -6086,27 +6086,35 @@ CAttachment* CIMAPClient::IMAPParseBodyContent(char** txt)
 				if (sub_message)
 					sub_message->SetSize(content.GetContentSize());
 
-#define ASIP_FIX
-#ifdef ASIP_FIX
-				// Look for terminating bracket (missing ENVELOPE & BODY)
-				while(*p == ' ') p++;
-				if (*p != ')')
+				// An envelope always starts with '('.  Servers leave out the
+				// envelope, body and line count of an attached message they
+				// could not parse: the part ends there (ASIP), or goes on with
+				// the extension data, MD5 first (Gmail, seen 2026-12-05:
+				// ... "7BIT" 5900 NIL ("ATTACHMENT" ...) NIL).  Such a part is
+				// kept as an attachment whose message is not described.
+				char* next = p;
+				while(*next == ' ') next++;
+				if (*next == '(')
 				{
-#endif
+					// Read in envelope and body into sub-message
+					IMAPParseEnvelope(&p);
+					IMAPParseBody(&p);
+					delete INETParseString(&p);	// Forget body line size
+				}
+				else
+				{
+					// The part ends here (ASIP): past the spaces; otherwise the
+					// extension data are read below
+					if (*next == ')')
+						p = next;
 
-				// Read in envelope and body into sub-message
-				IMAPParseEnvelope(&p);
-				IMAPParseBody(&p);
-				delete INETParseString(&p);	// Forget body line size
-#ifdef ASIP_FIX
-				}
-				else if (sub_message)
-				{
 					// Set blank envelope and body for corrupt message/rfc822 part
-					SetEnvelope(new CEnvelope);
-					SetBody(new CAttachment);
+					if (sub_message)
+					{
+						SetEnvelope(new CEnvelope);
+						SetBody(new CAttachment);
+					}
 				}
-#endif
 
 				// Restore current message
 				mCurrent_msg = save;
