@@ -173,6 +173,12 @@ protected:
 										bool option_key,
 										bool force_delete = false);	// Copy selected messages
 
+			// Shift-Delete and Ctrl-Shift-Delete (to be reviewed with the
+			// preferences): to the Trash at once, or deleted for good at once
+			void	DoMoveToTrash();
+			void	DoDeleteNow();
+			bool	SelectedUIDs(ulvector& uids);
+
 public:
 	virtual	void	SetMbox(CMbox* anMbox);					// Set the mbox
 	CMbox*	GetMbox() const								// Get the mbox

@@ -182,12 +182,18 @@ bool CMailboxTable::HandleChar(const int key, const JXKeyModifiers& modifiers)
 		HandleSpacebar(mods.Get(CKeyModifiers::eShift));
 		return true;
 
-	// Toggle delete
+	// Toggle delete; with Shift: to the Trash at once; with Ctrl-Shift:
+	// deleted for good at once
 	case kJDeleteKey:
 	case kJForwardDeleteKey:
 		if (mIsSelectionValid && GetMbox() && GetMbox()->HasAllowedFlag(NMessage::eDeleted))
 		{
-			DoFlagMailMessage(NMessage::eDeleted);
+			if (mods.Get(CKeyModifiers::eShift) && mods.Get(CKeyModifiers::eControl))
+				DoDeleteNow();
+			else if (mods.Get(CKeyModifiers::eShift))
+				DoMoveToTrash();
+			else
+				DoFlagMailMessage(NMessage::eDeleted);
 		}
 		return true;
 

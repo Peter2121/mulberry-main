@@ -960,6 +960,111 @@ void CMailboxTable::DoMessageCopy(CMbox* copy_mbox, bool option_key, bool force_
 	}
 }
 
+// The UIDs of the selected messages; false when there are none
+bool CMailboxTable::SelectedUIDs(ulvector& uids)
+{
+	ulvector nums;
+	GetSelectedRows(nums);
+	ulvector actual_nums;
+	GetMbox()->MapSorted(actual_nums, nums, true);
+	for(ulvector::const_iterator iter = actual_nums.begin(); iter != actual_nums.end(); iter++)
+	{
+		const CMessage* msg = GetMbox()->GetMessage(*iter);
+		if ((msg != NULL) && (msg->GetUID() != 0))
+			uids.push_back(msg->GetUID());
+	}
+	return !uids.empty();
+}
+
+// Shift-Delete (to be reviewed with the preferences): the selected messages
+// go to the account's Trash at once, the mailbox the server marks \Trash
+// (IMAP special use).  IMAP MOVE when the server has it; otherwise copied,
+// marked deleted and expunged, these messages only.  By UID, which does not
+// change when new mail arrives between the steps.
+void CMailboxTable::DoMoveToTrash()
+{
+	CMbox* mbox = GetMbox();
+	if ((mbox == NULL) || !mIsSelectionValid)
+		return;
+
+	CMbox* trash = (mbox->GetProtocol() != NULL) ? mbox->GetProtocol()->FindSpecialUse(CMbox::eSpecialTrash) : NULL;
+	if (trash == NULL)
+	{
+		CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "OK", NULL, NULL, NULL,
+			"No Trash mailbox was found for this account: the server marks none as Trash.", 1);
+		return;
+	}
+	if (trash == mbox)
+	{
+		CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "OK", NULL, NULL, NULL,
+			"These messages are in the Trash already: Ctrl+Shift+Delete deletes them for good.", 1);
+		return;
+	}
+
+	ulvector uids;
+	if (!SelectedUIDs(uids))
+		return;
+
+	try
+	{
+		StMailboxTablePostponeUpdate postpone(this);
+		if (!mbox->MoveMessage(uids, true, trash))
+		{
+			ulmap copied;
+			mbox->CopyMessage(uids, true, trash, copied);
+			mbox->SetFlagMessage(uids, true, NMessage::eDeleted, true);
+			mbox->ExpungeMessage(uids, true);
+		}
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+
+		// Ensure table display is consistent after a failed move
+		Refresh();
+		CLOG_LOGRETHROW;
+		throw;
+	}
+
+	// An open Trash window shows them
+	CMailboxView* aView = CMailboxView::FindView(trash);
+	if (aView)
+		aView->ResetTable();
+	UnselectAllCells();
+}
+
+// Ctrl-Shift-Delete (to be reviewed with the preferences): the selected
+// messages deleted for good at once, without the Trash: marked deleted and
+// expunged, these messages only (other messages marked deleted stay as they
+// are)
+void CMailboxTable::DoDeleteNow()
+{
+	CMbox* mbox = GetMbox();
+	if ((mbox == NULL) || !mIsSelectionValid || mbox->IsReadOnly())
+		return;
+
+	ulvector uids;
+	if (!SelectedUIDs(uids))
+		return;
+
+	try
+	{
+		StMailboxTablePostponeUpdate postpone(this);
+		mbox->SetFlagMessage(uids, true, NMessage::eDeleted, true);
+		mbox->ExpungeMessage(uids, true);
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+
+		// Ensure table display is consistent after a failed expunge
+		Refresh();
+		CLOG_LOGRETHROW;
+		throw;
+	}
+	UnselectAllCells();
+}
+
 #pragma mark ____________________________Speech
 
 #ifdef __use_speech

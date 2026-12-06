@@ -810,3 +810,14 @@ good, which section 8 advises against.
   since 2026-12-05; SMTP since task 4.4 of OAUTH2-PLAN.md, also for
   passwords); other passwords are still sent without TLS when the account
   says so.
+- **Deleting messages** (noted 2026-12-06, to be reviewed with the
+  preferences): in the mailbox list, Delete marks the selected messages
+  deleted (they go at expunge), **Shift-Delete** moves them to the account's
+  Trash at once (the mailbox the server marks `\Trash`; IMAP MOVE, else copy,
+  mark deleted and expunge only them), **Ctrl-Shift-Delete** deletes them for
+  good at once, without the Trash and without confirmation (marked deleted and
+  expunged, only them). Fixed keys today (`CMailboxTable::HandleChar`,
+  `DoMoveToTrash`, `DoDeleteNow`); with the new preferences: which action each
+  key does, a default "move to Trash on delete" as other clients have, a
+  confirmation for permanent deletion, the Trash chosen by hand when the
+  server marks none, and the same keys in the message window.
