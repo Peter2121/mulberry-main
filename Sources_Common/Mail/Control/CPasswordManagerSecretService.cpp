@@ -29,11 +29,16 @@ CPasswordManagerSecretService::CPasswordManagerSecretService()
 	std::unique_ptr<CSecretServiceStore> store(new CSecretServiceStore(CAppIdentity::Get().name));
 
 	// While a call waits: the main thread handles its events (and the
-	// user's cancel key); other threads only wait
+	// user's cancel key); other threads only wait.  Without the busy dialog
+	// and its time limits (allow_cancel false): this wait has no busy scope
+	// (StMailBusy) to remove the dialog afterwards, so it stayed on screen,
+	// empty, blocking the periodic check; and its context, started with the
+	// manager, made every wait after 5 minutes of running cancel at once.
+	// The keyring's own prompt is what the user sees during a long wait.
 	CBusyContext* busy = &mBusy;
 	mStore.reset(new CThreadedSecretServiceStore(std::move(store), [busy]()
 	{
-		return CTaskQueue::sTaskQueue.InMainThread() && CMailControl::ProcessBusy(busy);
+		return CTaskQueue::sTaskQueue.InMainThread() && CMailControl::ProcessBusy(busy, false);
 	}));
 }
 

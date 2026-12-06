@@ -58,6 +58,10 @@ void CPeriodicCheck::Perform(const Time delta, Time* maxSleepTime)
 
 	StValueChanger<unsigned long> _depth(mCallDepth, mCallDepth + 1);
 
+	// A busy dialog left on screen by a wait outside a busy scope: removed,
+	// it would block everything below for good
+	CMailControl::RemoveOrphanBusyDialog();
+
 	// Prevent any periodic tasks whilst busy dialog is on screen
 	if (CMailControl::BusyDialog() || mBlock)
 		return;

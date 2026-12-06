@@ -167,6 +167,7 @@ public:
 	// Busy processing
 	static void		StartBusy();
 	static void		StopBusy();
+	static void		RemoveOrphanBusyDialog();	// A busy dialog left without a busy operation
 	static bool		IsBusy()
 		{ return sBlockCount > 0; }
 	static void		BlockBusy(bool block)

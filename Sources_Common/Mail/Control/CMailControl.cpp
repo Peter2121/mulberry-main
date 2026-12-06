@@ -72,6 +72,8 @@
 #endif
 
 #if __dest_os == __linux_os
+#include <JXDisplay.h>
+#include <JXWindow.h>
 #include <jXGlobals.h>
 #endif
 
@@ -1843,6 +1845,18 @@ void CMailControl::DisplayBusyDialog(const CBusyContext& busy)
 	busyDialog->BeginDialog();
 	JXGetApplication()->DisplayInactiveCursor();
 	sBusyDialog = true;
+
+	// Drawn at once, whatever the next waits do: the X server maps the window
+	// (XSync), its pending events (map, expose) are handled, then it is
+	// painted.  Until now it was painted only by later calls of
+	// HandleBusyDialog(), so a wait that pumped no more left it empty.
+	JXWindow* window = busyDialog->GetWindow();
+	JXDisplay* display = window->GetDisplay();
+	display->Synchronize();
+	for (int i = 0; i < 10; i++)
+		JXGetApplication()->HandleOneEventForWindow(window, kFalse, kFalse);
+	display->Update();
+	display->Flush();
 }
 
 // Handle busy dialog event returning if cancelled
@@ -1854,8 +1868,11 @@ bool CMailControl::HandleBusyDialog(const CBusyContext& busy)
 	// Process an event
 	JXWindow* window = busyDialog->GetWindow();
 
-	// Handle an event (but without idle tasks)
+	// Handle an event (but without idle tasks), then repaint what changed
+	// (the seconds, the progress bar): without tasks JX repaints only when
+	// no event is pending
 	JXGetApplication()->HandleOneEventForWindow(window, kTrue, kFalse);
+	window->GetDisplay()->Update();
 	return (busyDialog->GetClosedState() == CDialogDirector::kDialogClosed_OK);
 }
 
@@ -1901,6 +1918,16 @@ void CMailControl::StartBusy()
 		// Record busy time start if its the first one
 		sBusyCount++;
 	}
+}
+
+// A busy dialog shown by a ProcessBusy() call outside a busy scope
+// (StMailBusy) is never removed by StopBusy(), and blocks the periodic check.
+// Called by the periodic check (main thread): such a dialog is removed when
+// no busy operation of the main thread is in progress.
+void CMailControl::RemoveOrphanBusyDialog()
+{
+	if (CTaskQueue::sTaskQueue.InMainThread() && sBusyDialog && (sBusyCount == 0))
+		RemoveBusyDialog();
 }
 
 // Stop busy processing
