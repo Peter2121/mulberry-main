@@ -373,10 +373,11 @@ void CMailboxView::OpenSubstitute(CMbox* mbox, bool select)
 		
 		mSubsList.push_back(subs);
 		
-		// Get aliased name of mailbox
+		// Get aliased name of mailbox, else its full name with the account
+		// ("GMail IMAP:INBOX"), so that tabs of several accounts differ
 		cdstring name = mbox->GetAccountName(true);
 		if (!CPreferences::sPrefs->MapMailboxAlias(name))
-			name = mbox->GetShortName();
+			name = mbox->GetAccountName(true);
 
 		// Broadcast change to add new tab item
 		SBroadcast_AddSubstitute add;
@@ -454,10 +455,10 @@ void CMailboxView::ChangeSubstitute(CMbox* oldmbox, CMbox* newmbox)
 	subs->mPreviewUID = 0;
 	subs->mLastAccess = mSubstituteAccess++;
 
-	// Get aliased name of new mailbox
+	// Get aliased name of new mailbox, else its full name with the account
 	cdstring name = newmbox->GetAccountName(true);
 	if (!CPreferences::sPrefs->MapMailboxAlias(name))
-		name = newmbox->GetShortName();
+		name = newmbox->GetAccountName(true);
 
 	// Broadcast change to change tab item
 	SBroadcast_ChangeSubstitute change;
@@ -532,7 +533,7 @@ void CMailboxView::RenameSubstitute(unsigned long index)
 	cdstring acctname = mbox->GetAccountName(true);
 	cdstring name = acctname;
 	if (!CPreferences::sPrefs->MapMailboxAlias(name))
-		name = mbox->GetShortName();
+		name = acctname;		// Its full name with the account
 
 	// Now prompt user for new name
 	if (CGetStringDialog::PoseDialog("Alerts::Mailbox::RenameSubstitute", name))
@@ -560,7 +561,7 @@ void CMailboxView::RenamedSubstitute(unsigned long index)
 	cdstring acctname = mbox->GetAccountName(true);
 	cdstring name = acctname;
 	if (!CPreferences::sPrefs->MapMailboxAlias(name))
-		name = mbox->GetShortName();
+		name = acctname;		// Its full name with the account
 
 	// Broadcast change to rename tab item
 	SBroadcast_ChangeSubstitute change;
