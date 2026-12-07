@@ -19,6 +19,8 @@
 
 #include "CMailboxTable.h"
 
+#include <algorithm>
+
 #include "CAddressBookManager.h"
 #include "CActionManager.h"
 #include "CErrorDialog.h"
@@ -1004,6 +1006,7 @@ void CMailboxTable::DoMoveToTrash()
 	ulvector uids;
 	if (!SelectedUIDs(uids))
 		return;
+	const CMessage* next = MessageAfterSelection();
 
 	try
 	{
@@ -1030,7 +1033,7 @@ void CMailboxTable::DoMoveToTrash()
 	CMailboxView* aView = CMailboxView::FindView(trash);
 	if (aView)
 		aView->ResetTable();
-	UnselectAllCells();
+	SelectAfterRemoval(next);
 }
 
 // Ctrl-Shift-Delete (to be reviewed with the preferences): the selected
@@ -1046,6 +1049,7 @@ void CMailboxTable::DoDeleteNow()
 	ulvector uids;
 	if (!SelectedUIDs(uids))
 		return;
+	const CMessage* next = MessageAfterSelection();
 
 	try
 	{
@@ -1062,7 +1066,54 @@ void CMailboxTable::DoDeleteNow()
 		CLOG_LOGRETHROW;
 		throw;
 	}
-	UnselectAllCells();
+	SelectAfterRemoval(next);
+}
+
+// The message to select once the selected ones are removed (Shift-Delete,
+// Ctrl-Shift-Delete), as Delete moves to the next one (SelectionNudge): the
+// first message after the selection in reading order (the sort direction and
+// the "next is newest" preference), skipping deleted, fake and selected ones;
+// else the nearest one before it; NULL when there is none
+const CMessage* CMailboxTable::MessageAfterSelection()
+{
+	ulvector nums;
+	GetSelectedRows(nums);
+	if (nums.empty())
+		return NULL;
+	const unsigned long first = *std::min_element(nums.begin(), nums.end());
+	const unsigned long last = *std::max_element(nums.begin(), nums.end());
+	const unsigned long count = GetItemCount();
+
+	// The same direction as SelectionNudge()
+	const bool decrease_row = ((GetMbox()->GetShowBy() == cShowMessageAscending) ^ CPreferences::sPrefs->mNextIsNewest.GetValue());
+
+	for (int pass = 0; pass < 2; pass++)
+	{
+		// Reading order first, then the other way
+		const bool down = (pass == 0) ? !decrease_row : decrease_row;
+		unsigned long row = down ? last : first;
+		while (down ? (row < count) : (row > 1))
+		{
+			row = down ? row + 1 : row - 1;
+			if (std::find(nums.begin(), nums.end(), row) != nums.end())
+				continue;
+			const CMessage* msg = GetMbox()->GetMessage(row, true);
+			if ((msg != NULL) && !msg->IsDeleted() && !msg->IsFake())
+				return msg;
+		}
+	}
+	return NULL;
+}
+
+// After the removal: the message chosen before it selected and shown, as
+// the arrow keys do; nothing selected when it is gone too
+void CMailboxTable::SelectAfterRemoval(const CMessage* next)
+{
+	const unsigned long row = (next != NULL) ? GetMbox()->GetMessageIndex(const_cast<CMessage*>(next), true) : 0;
+	if (row != 0)
+		ScrollToRow(row, true, true, eScroll_Center);
+	else
+		UnselectAllCells();
 }
 
 #pragma mark ____________________________Speech

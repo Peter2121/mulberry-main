@@ -178,6 +178,8 @@ protected:
 			void	DoMoveToTrash();
 			void	DoDeleteNow();
 			bool	SelectedUIDs(ulvector& uids);
+			const CMessage*	MessageAfterSelection();
+			void	SelectAfterRemoval(const CMessage* next);
 
 public:
 	virtual	void	SetMbox(CMbox* anMbox);					// Set the mbox
