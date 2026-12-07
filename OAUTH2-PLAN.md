@@ -62,12 +62,22 @@ provider requires or offers it.
 |---|---|---|---|
 | **G** | Google, personal (Gmail) | Own Google Cloud project in **Personal mode**, Desktop client (`docs/oauth2/register-google.md`) | Nothing for IMAP (always on since 2025); POP enabled for the POP test; a test calendar and test contacts |
 | **MP** | Microsoft, personal (Outlook.com) | The Mulberry test app, "any Entra ID tenant + personal Microsoft accounts" (`docs/oauth2/register-microsoft.md`). A personal account alone can no longer register apps: the app lives in the Default Directory of an Azure free account opened with the personal Microsoft account (chosen 2026-11-25) | **IMAP and POP are off by default** on Outlook.com: turn them on in Settings → Mail → Forwarding and IMAP |
-| **MW** (later) | Microsoft 365, work | The same app registration, which lives outside the work tenant | IMAP, POP and authenticated SMTP enabled for the mailbox (admin). **Admin consent is probably needed**: the default managed consent policy forbids users to consent to `IMAP.AccessAsUser.All` and `POP.AccessAsUser.All`. As the app is not in the work tenant, the admin grants it through the admin-consent URL of the guide, not the portal button |
+| **MW** (**dropped 2026-12-07**, see below) | Microsoft 365, work | The same app registration, which lives outside the work tenant | IMAP, POP and authenticated SMTP enabled for the mailbox (admin). **Admin consent is probably needed**: the default managed consent policy forbids users to consent to `IMAP.AccessAsUser.All` and `POP.AccessAsUser.All`. As the app is not in the work tenant, the admin grants it through the admin-consent URL of the guide, not the portal button |
 | **Y** (later) | Yahoo, personal, free | Yahoo app; mail scopes only after Yahoo approves (`docs/oauth2/register-yahoo.md`). The account works with OAuth2 in Thunderbird only because Mozilla is an approved Yahoo partner, with its own client ID and a redirect Yahoo set for it; Mulberry may not reuse them. Evolution (approved in 2021) and Alpine also use their own registrations; KMail uses app passwords (checked 2026-11-27, `register-yahoo.md`) | App password for the regression tests |
 
-**MW and Y later (decided 2026-11-25).** The work account waits for the
-admin consent and the mailbox settings (task 0.3); Yahoo is configured later
-(task 0.4). Until then:
+**MW dropped (decided 2026-12-07).** The tenant's administrator refused the
+admin consent: after a mailbox of the organisation was compromised, access to
+its mailboxes is restricted (the sign-in from Mulberry had ended with
+AADSTS65004). So there is no MW catch-up: the tasks' MW checks are not run,
+and the MW column of section 8 is closed. Microsoft is checked with MP only;
+what only a work tenant shows stays untested (admin consent and its errors
+AADSTS90094/90095/65004, SMTP AUTH turned off for the tenant or the mailbox,
+`5.7.139`, tenant-specific `tenant` values). The rows below and the tasks'
+"live" checks that still name MW are kept as written, for the record.
+
+**MW and Y later (decided 2026-11-25; MW dropped since, above).** The work
+account waits for the admin consent and the mailbox settings (task 0.3);
+Yahoo is configured later (task 0.4). Until then:
 
 - the work starts with **G and MP only**;
 - a task is done when its checks with G and MP pass. Its MW and Y checks
@@ -87,7 +97,7 @@ approval or settings):
 |---|---|---|---|---|---|---|---|
 | G | ✓ | ✓ | ✓ | — | ✓ | ✓ | — (not for mail scopes) |
 | MP | ✓ | ✓ | ✓ | — | — (Graph) | — (Graph) | ✓ |
-| MW | ✓ | ? (tenant SMTP AUTH; off by default from end-2026) | ? (per mailbox) | — | — (Graph) | — (Graph) | ✓ |
+| MW (dropped 2026-12-07) | — | — | — | — | — | — | — |
 | Y | ? | ? | ? | — | — | — | — |
 | Y with app password | ✓ regression of PLAIN/LOGIN | ✓ | ✓ | — | — | — | — |
 
@@ -174,7 +184,7 @@ ManageSieve with OAuth2 has no test server among these accounts (task 4.6).
 |---|---|---|---|
 | 0.1 | **Google:**<br>• a **Personal-mode** project (only the creator's account can sign in; no warning screen, no 100-user cap, no 7-day expiry; the choice is permanent);<br>• client of type **Desktop app**; its secret is shown only once;<br>• Gmail, CalDAV and CardDAV/People APIs enabled;<br>• scopes `https://mail.google.com/`, `…/auth/calendar`, `…/auth/carddav` declared.<br>An External project in Testing is created only for task 4.3 (`docs/oauth2/register-google.md`) | client ID and secret saved in the user provider file (section 7) | S |
 | 0.2 | **Microsoft:**<br>• directory: **the Default Directory of an Azure free account** opened with the personal Microsoft account (decided 2026-11-25, done the same day: faster than an approval in the work tenant, which can take several days); the work tenant stays possible later;<br>• one registration for "any Entra ID tenant + personal Microsoft accounts", a public client without a secret;<br>• redirect `http://localhost`; `http://127.0.0.1` tried through the manifest;<br>• public client flows on;<br>• delegated permissions `IMAP.AccessAsUser.All`, `POP.AccessAsUser.All`, `SMTP.Send`, `offline_access`, `openid`, `email`, `profile` (`docs/oauth2/register-microsoft.md`) | application (client) ID saved in the user provider file; whether `127.0.0.1` was accepted recorded (decision D5) | S |
-| 0.3 | **Accounts:**<br>• MP: IMAP and POP turned on in Outlook.com's settings;<br>• MW (**later**, section 2): IMAP, POP and authenticated SMTP enabled for the mailbox, and admin consent granted (through the admin-consent URL from the guide, since the app is not registered in the work tenant) unless the tenant allows user consent | answers recorded in section 8 | S (depends on the admin) |
+| 0.3 | **Accounts:**<br>• MP: IMAP and POP turned on in Outlook.com's settings;<br>• MW (**dropped 2026-12-07**, section 2; was "later"): IMAP, POP and authenticated SMTP enabled for the mailbox, and admin consent granted (through the admin-consent URL from the guide, since the app is not registered in the work tenant) unless the tenant allows user consent | answers recorded in section 8 | S (depends on the admin) |
 | 0.4 | Yahoo (**later**, section 2): app created; mail access requested through Yahoo's form; app password generated for Y (`docs/oauth2/register-yahoo.md`) | request sent (answer may take long or never come); app password works with today's Mulberry (baseline) | S |
 | 0.5 | Baseline: each server's advertised mechanisms recorded (`openssl s_client`, `CAPABILITY`, `EHLO`, `CAPA`) for Gmail, Outlook.com, Office 365, Yahoo (the servers answer before login, so no account is needed and this part is done now); today's Mulberry tested with Y's app password (IMAP, SMTP, POP), "Save password" left unticked (**later**, with Y) | the table "Baseline mechanisms" in section 8, used to check later stages | S |
 | 0.6 | Decisions D1–D6 (section 6) taken | marked "Decided" | — |
@@ -548,9 +558,9 @@ Filled in at stage 0 (tasks 0.1–0.4), following the guides in `docs/oauth2/`.
 | Microsoft: directory where the app is registered | Azure free | 25/11/2026 |
 | Microsoft: manifest accepted `http://127.0.0.1` (yes/no) | yes | 25/11/2026 |
 | MP: IMAP and POP turned on in Outlook.com | yes | 25/11/2026 |
-| MW: consent state (user consent, admin consent granted, request pending) | later | 25/11/2026 |
-| MW: mailbox settings (IMAP, POP, Authenticated SMTP) | later | 25/11/2026 |
-| MW: SMTP AUTH blocked tenant-wide or by security defaults (yes/no) | later | 25/11/2026 |
+| MW: consent state (user consent, admin consent granted, request pending) | **refused**: the sign-in from Mulberry ended with AADSTS65004 (consent not given: the user cannot consent to IMAP/POP); admin consent asked and refused on 07/12/2026 (access to the organisation's mailboxes restricted after a security incident). **MW dropped** (section 2) | 07/12/2026 |
+| MW: mailbox settings (IMAP, POP, Authenticated SMTP) | — (MW dropped) | 07/12/2026 |
+| MW: SMTP AUTH blocked tenant-wide or by security defaults (yes/no) | — (MW dropped) | 07/12/2026 |
 | Y: app password created | later | 25/11/2026 |
 | Y: Yahoo app created; redirect form accepted | later | 25/11/2026 |
 | Y: mail access request sent; Yahoo's answer | later | 25/11/2026 |
@@ -584,14 +594,15 @@ What this shows:
 
 ### Test results
 
-✓ passed, ✗ failed with a note, — not applicable.
+✓ passed, ✗ failed with a note, — not applicable; MW: dropped on 2026-12-07
+(section 2), its column stays empty.
 
 | Task | G | MP | MW | Y | Date | Notes |
 |---|---|---|---|---|---|---|
 | 0.5 baseline | | | | | | |
-| 1.6 login | ✓ | ✓ | later | — | 26/11/2026 | G: login, calendar unticked shown as "not granted", refresh (calendar left out, refresh token unchanged), wrong client ID refused before the browser (`invalid_client`). One unexplained Google `invalid_request` (only "flowName=GeneralOAuthFlow") on the first try; the identical retry worked (`tests/google-error-decode.sh` reads the reason if it recurs). MP: login, refresh (refresh token replaced each time). Microsoft checks the code before the client, so the invalid-code check let a wrong client ID through: fixed with `client_id_format` (offline) and `client_check` "device_authorization" (AADSTS50059/700016), then passed. Y: stage 7 |
-| 1.7 device | — | ✓ | later | — | 27/11/2026 | MP: code entered on another device, tokens saved; `refresh` with the saved token works. "Allow public client flows" turned on in the registration (AADSTS7000218 otherwise). A refusal could not be tested live: Microsoft's page offers no Cancel; covered by the mock tests (`access_denied`, `authorization_declined`, `expired_token`, `slow_down`, expiry, Ctrl-C) |
-| 1.8 imap/smtp-check | ✓ | ✓ | later | — | 27/11/2026 | G: IMAP and SMTP with OAUTHBEARER and XOAUTH2, `--bad-token` decoded. MP: SMTP (XOAUTH2) at once; IMAP (XOAUTH2) **intermittent**: 4 successes in 11 runs, the failures answer `AUTHENTICATE` with "NO User is authenticated but not connected." (token accepted, mailbox not attached). Same on outlook.office365.com and imap-mail.outlook.com; it depends on the Microsoft front end named in the greeting (failed: MR1P264CA0130, worked: MR1P264CA0204), as in Microsoft Q&A 5673167 (no Microsoft answer). Thunderbird sends the same command (XOAUTH2 inline) and works on the same mailbox, probably by reconnecting. Stage 4: retry on a new connection after this reply |
+| 1.6 login | ✓ | ✓ | dropped | — | 26/11/2026 | G: login, calendar unticked shown as "not granted", refresh (calendar left out, refresh token unchanged), wrong client ID refused before the browser (`invalid_client`). One unexplained Google `invalid_request` (only "flowName=GeneralOAuthFlow") on the first try; the identical retry worked (`tests/google-error-decode.sh` reads the reason if it recurs). MP: login, refresh (refresh token replaced each time). Microsoft checks the code before the client, so the invalid-code check let a wrong client ID through: fixed with `client_id_format` (offline) and `client_check` "device_authorization" (AADSTS50059/700016), then passed. Y: stage 7 |
+| 1.7 device | — | ✓ | dropped | — | 27/11/2026 | MP: code entered on another device, tokens saved; `refresh` with the saved token works. "Allow public client flows" turned on in the registration (AADSTS7000218 otherwise). A refusal could not be tested live: Microsoft's page offers no Cancel; covered by the mock tests (`access_denied`, `authorization_declined`, `expired_token`, `slow_down`, expiry, Ctrl-C) |
+| 1.8 imap/smtp-check | ✓ | ✓ | dropped | — | 27/11/2026 | G: IMAP and SMTP with OAUTHBEARER and XOAUTH2, `--bad-token` decoded. MP: SMTP (XOAUTH2) at once; IMAP (XOAUTH2) **intermittent**: 4 successes in 11 runs, the failures answer `AUTHENTICATE` with "NO User is authenticated but not connected." (token accepted, mailbox not attached). Same on outlook.office365.com and imap-mail.outlook.com; it depends on the Microsoft front end named in the greeting (failed: MR1P264CA0130, worked: MR1P264CA0204), as in Microsoft Q&A 5673167 (no Microsoft answer). Thunderbird sends the same command (XOAUTH2 inline) and works on the same mailbox, probably by reconnecting. Stage 4: retry on a new connection after this reply |
 | 3.4 sign-in in Mulberry | | | | | | |
 | 4.1 IMAP | | | | | | |
 | 4.3 IMAP over time | | | | | | |
