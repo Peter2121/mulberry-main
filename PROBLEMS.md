@@ -7,6 +7,13 @@ design decision first.
 
 ---
 
+Valgrind runs: `tools/start-valgrind.sh [--track-origins]` starts
+`Linux/mulberry` (the unstripped build of this repository) under memcheck,
+with the report in `~/.mulberry/Logs/valgrind.<pid>.log`. Quit any other
+Mulberry first: both use `~/.mulberry`.
+
+---
+
 ## 1. Stale message numbers when another client expunges (wrong message fetched or deleted)
 
 ### What happens
@@ -87,7 +94,7 @@ changes, and the response handling must map UIDs back to messages.
 Either way, storing FETCH data should check the UID in the response against
 the message it is stored on, and ignore a mismatch.
 
-### How to test (Valgrind, `start-valgrind.sh`)
+### How to test (Valgrind, `tools/start-valgrind.sh`)
 
 Use a **test mailbox** (this can delete the wrong message). With IDLE on,
 expunge several older messages from another client; within a few seconds
@@ -142,7 +149,7 @@ freed address reused by a new message would pass the check.
 
 ### How to test
 
-Under Valgrind: start dragging a selection of messages, and while holding
+Under Valgrind (`tools/start-valgrind.sh`): start dragging a selection of messages, and while holding
 the drag let a remote expunge of those messages be processed (wait for a
 mail check / IDLE update), then drop on a mailbox or a draft.
 
@@ -182,8 +189,8 @@ first.
 
 ### Proposed next step
 
-Run once with `--track-origins=yes` (about twice as slow again; add it to
-`~/Programming/mulberry-asan/start-valgrind.sh` as an option), reproduce the
+Run once with `tools/start-valgrind.sh --track-origins` (Valgrind's
+`--track-origins=yes`, about twice as slow again), reproduce the
 same scrolling, and read the "Uninitialised value was created by a heap
 allocation / stack allocation" part of each report. That names the buffer
 and the code that filled it; the fix is then local (a length computed from
