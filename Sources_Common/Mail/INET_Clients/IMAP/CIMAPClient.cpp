@@ -73,6 +73,34 @@
 #include <cstdlib>
 #include <strstream>
 
+namespace
+{
+
+// Nesting limit of the recursive parsers (BODYSTRUCTURE, THREAD): a server
+// sending absurdly nested lists must not exhaust the stack
+const unsigned long cMaxParseNesting = 500;
+thread_local unsigned long sParseNesting = 0;
+
+class StParseNesting
+{
+public:
+	StParseNesting()
+	{
+		if (++sParseNesting > cMaxParseNesting)
+		{
+			--sParseNesting;
+			CLOG_LOGTHROW(CINETClient::CINETException, CINETClient::CINETException::err_BadParse);
+			throw CINETClient::CINETException(CINETClient::CINETException::err_BadParse);
+		}
+	}
+	~StParseNesting()
+	{
+		--sParseNesting;
+	}
+};
+
+}
+
 #pragma mark -
 
 // C O N S T R U C T I O N / D E S T R U C T I O N  M E T H O D S
@@ -5000,10 +5028,12 @@ void CIMAPClient::IMAPParseMailbox(char** txt, char delim, NMbox::EFlags mbox_fl
 	}
 	else
 	{
-		// Look for CR and terminate
+		// Look for CR and terminate (the line reader has usually removed
+		// it: then stop at the end, not one past it)
 		while(**txt && (**txt != '\r'))
 			(*txt)++;
-		*(*txt)++ = 0;
+		if (**txt)
+			*(*txt)++ = 0;
 	}
 
 	// Check for actual name and not doing delimiter descovery
@@ -5915,6 +5945,7 @@ void CIMAPClient::IMAPParseBody(char** txt)
 // Parse IMAP BODY/BODYSTRUCTURE item
 CAttachment* CIMAPClient::IMAPParseBodyItem(char** txt, CAttachment* parent)
 {
+	StParseNesting nesting;
 	char* p = *txt;
 
 	// Step over white space
@@ -6239,7 +6270,7 @@ void CIMAPClient::IMAPParseBodyParameter(char** txt, CMIMEContent& content, bool
 			}
 		}
 
-		p++;	// End )
+		if (*p) p++;	// End )
 	}
 	else
 
@@ -6269,7 +6300,7 @@ void CIMAPClient::IMAPParseBodyDisposition(char** txt, CMIMEContent& content)
 		// Get parameter - will ignore for now
 		IMAPParseBodyParameter(&p, content, false, true);
 
-		p++;	// End )
+		if (*p) p++;	// End )
 	}
 	else
 		// Must have NIL string
@@ -6306,7 +6337,7 @@ void CIMAPClient::IMAPParseBodyLanguage(char** txt, CMIMEContent& content)
 				throw CINETException(CINETException::err_BadParse);
 			}
 		}
-		p++;	// End )
+		if (*p) p++;	// End )
 	}
 	else
 		// Must have nstring
@@ -6339,7 +6370,7 @@ void CIMAPClient::IMAPParseBodyExtension(char** txt, CMIMEContent& content)
 				throw CINETException(CINETException::err_BadParse);
 			}
 		}
-		p++;	// End )
+		if (*p) p++;	// End )
 	}
 	else
 		// Must have nstring / number
@@ -6735,6 +6766,8 @@ void CIMAPClient::IMAPParseThread(char** txt)
 // Parse IMAP THREAD reply
 void CIMAPClient::IMAPParseThreadItem(char** txt, unsigned long depth)
 {
+	StParseNesting nesting;
+
 	// Punt over paren
 	char* p = *txt;
 
@@ -6821,6 +6854,13 @@ void CIMAPClient::IMAPParseThreadItem(char** txt, unsigned long depth)
 // Parse ACL list
 void CIMAPClient::IMAPParseACL(char** txt)
 {
+	// Unsolicited (no mailbox or ACL asked for): ignore the line
+	if (!mTargetMbox)
+	{
+		while(*txt && **txt) (*txt)++;
+		return;
+	}
+
 	// Get mbox name (not used)
 	delete INETParseString(txt);
 
@@ -6848,6 +6888,13 @@ void CIMAPClient::IMAPParseACL(char** txt)
 // Parse ACL list rights
 void CIMAPClient::IMAPParseListRights(char** txt)
 {
+	// Unsolicited (no mailbox or ACL asked for): ignore the line
+	if (!mACL)
+	{
+		while(*txt && **txt) (*txt)++;
+		return;
+	}
+
 	// Get mbox name (not used)
 	delete INETParseString(txt);
 
@@ -6860,13 +6907,20 @@ void CIMAPClient::IMAPParseListRights(char** txt)
 	mACL->SetAllowedRights(allowed);
 
 	// Bump to end of line
-	while(**txt) txt++;
+	while(**txt) (*txt)++;
 
 } // CIMAPClient::IMAPParseQuota
 
 // Parse ACL user rights
 void CIMAPClient::IMAPParseMyRights(char** txt)
 {
+	// Unsolicited (no mailbox or ACL asked for): ignore the line
+	if (!mTargetMbox)
+	{
+		while(*txt && **txt) (*txt)++;
+		return;
+	}
+
 	// Get mbox name (not used)
 	delete INETParseString(txt);
 
@@ -6905,6 +6959,13 @@ void CIMAPClient::IMAPParseQuota(char** txt)
 // Parse quotaroot message
 void CIMAPClient::IMAPParseQuotaRoot(char** txt)
 {
+	// Unsolicited (no mailbox or ACL asked for): ignore the line
+	if (!mTargetMbox)
+	{
+		while(*txt && **txt) (*txt)++;
+		return;
+	}
+
 	// Get mailbox name
 	char* mbox_name = INETParseString(txt);
 	if (mVersion >= eIMAP4rev1 && !mUTF8Accepted && mVersion < eIMAP4rev2)
@@ -6918,7 +6979,7 @@ void CIMAPClient::IMAPParseQuotaRoot(char** txt)
 	}
 
 	// Must match mailbox names to be safe
-	bool matched = (mTargetMbox->GetName() == mbox_name);
+	bool matched = mbox_name && (mTargetMbox->GetName() == mbox_name);
 	delete mbox_name;
 
 	// Add each root to target mailbox if matched
@@ -6966,7 +7027,8 @@ void CIMAPClient::IMAPParseNamespaceItem(cdstrpairvect* names, char** txt)
 	}
 
 	// Must be bracket
-	p++;
+	if (*p)
+		p++;
 
 	// Look for multiple items (...)(...)...
 	while(*p == '(')
@@ -7032,12 +7094,14 @@ void CIMAPClient::IMAPParseNamespaceItem(cdstrpairvect* names, char** txt)
 						throw CINETException(CINETException::err_BadParse);
 					}
 				}
-				p++;
+				if (*p)
+					p++;
 			}
 		}
 
 		// Punt past item ')'
-		p++;
+		if (*p)
+			p++;
 	}
 
 	// Punt past end ')'
@@ -7069,6 +7133,7 @@ void CIMAPClient::IMAPParseLanguage(char** txt)
 		if (**txt == ')')
 			break;
 
+		char* before = *txt;
 		char* tag = INETParseString(txt);
 		if (tag)
 		{
@@ -7079,6 +7144,10 @@ void CIMAPClient::IMAPParseLanguage(char** txt)
 		}
 
 		while (**txt == ' ') (*txt)++;
+
+		// Nothing parsed (bad syntax): stop rather than loop for ever
+		if (*txt == before)
+			break;
 	}
 
 	if (**txt == ')')
@@ -7333,6 +7402,7 @@ void CIMAPClient::IMAPParseGenUrlAuth(char** txt)
 
 	while (**txt)
 	{
+		char* before = *txt;
 		char* url = INETParseString(txt);
 		if (url)
 		{
@@ -7340,6 +7410,10 @@ void CIMAPClient::IMAPParseGenUrlAuth(char** txt)
 			delete[] url;
 		}
 		while (**txt == ' ') (*txt)++;
+
+		// Nothing parsed (bad syntax): stop rather than loop for ever
+		if (*txt == before)
+			break;
 	}
 }
 

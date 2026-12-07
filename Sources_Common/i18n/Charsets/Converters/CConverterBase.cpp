@@ -44,6 +44,28 @@ static const char* LookupTypographic(wchar_t wc)
 
 using namespace i18n;
 
+// Decode the next character without reading past q.  The decoders read
+// their whole sequence length (2 or 4 bytes for UTF-16/UCS, 2 for CJK...),
+// so near the end of a text whose last character is cut short they decode
+// a zero-padded copy of the tail instead of the bytes after the text.
+static wchar_t DecodeBounded(CConverterBase* conv, const unsigned char*& p, const unsigned char* q)
+{
+	const size_t cMargin = 8;
+	const size_t n = q - p;
+	if (n >= cMargin)
+		return conv->c_2_w(p);
+
+	unsigned char tail[2 * cMargin] = {0};
+	::memcpy(tail, p, n);
+	const unsigned char* t = tail;
+	wchar_t wc = conv->c_2_w(t);
+	size_t used = t - tail;
+	if (used == 0)
+		used = 1;
+	p += (used < n) ? used : n;
+	return wc;
+}
+
 static const char* LookupSmiley(wchar_t wc)
 {
 	size_t lo = 0, hi = cSmileySubsSize;
@@ -105,7 +127,7 @@ static const char* LookupEmoji(wchar_t wc, const unsigned char*& p,
 						match = false;
 						break;
 					}
-					wchar_t next = conv->c_2_w(save_p);
+					wchar_t next = DecodeBounded(conv, save_p, q);
 					if ((uint32_t)next != cEmojiTable[i].codepoints[j])
 					{
 						match = false;
@@ -167,7 +189,7 @@ void CConverterBase::ToUnicode(const char* str, size_t len, std::ostream& wout)
 	const unsigned char* q = p + len;
 	while(p < q)
 	{
-		wchar_t wc = c_2_w(p);
+		wchar_t wc = DecodeBounded(this, p, q);
 #ifdef big_endian
 		wout.put(wc >> 8);
 		wout.put(wc & 0x00FF);
@@ -213,7 +235,7 @@ void CConverterBase::ToUTF16(const char* str, size_t len, std::ostream& wout)
 	const unsigned char* q = p + len;
 	while(p < q)
 	{
-		wchar_t wc = c_2_w(p);
+		wchar_t wc = DecodeBounded(this, p, q);
 		if ((wc < 0x100) || IsDirectlyDisplayable(wc))
 		{
 			// Latin-1, Euro, or a letter of any script — render natively
@@ -381,7 +403,7 @@ void CConverterBase::ToUTF8(const char* str, size_t len, std::ostream& out)
 	const unsigned char* q = p + len;
 	while(p < q)
 	{
-		wchar_t wp = c_2_w(p);
+		wchar_t wp = DecodeBounded(this, p, q);
 		if (wp < 0x80)
 		{
 			// Write 1 to buffer

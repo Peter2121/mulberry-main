@@ -22,6 +22,13 @@
 
 #include <string.h>
 
+// strtok_r: strtok keeps its position in one place shared by all threads,
+// so code that may run off the main thread uses strtok_r (POSIX); Windows
+// has the same function as strtok_s
+#if __dest_os == __win32_os
+#define strtok_r	strtok_s
+#endif
+
 #define	LEFT_BRACE_SPACE			" ("
 #define	LEFT_BRACKETS_SPACE			" ({["
 #define	RIGHT_BRACKETS_SPACE		" )}]"

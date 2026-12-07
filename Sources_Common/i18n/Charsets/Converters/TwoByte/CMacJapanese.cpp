@@ -1097,10 +1097,15 @@ wchar_t CMacJapanese::tabledata(size_t i, size_t j) const
 {
 	// Table is split into two sections because there is a whole
 	// range of i that is just null
+	// (i is already relative to cTableOffset11: the second section starts
+	// at cTableOffset12 - cTableOffset11; subtracting cTableOffset12 again
+	// wrapped round to an index far outside the table)
+	if (j >= cTableSize2)
+		return 0x0000;
 	if (i < cTableSize11)
 		return cTableData1[i][j];
-	else if (i >= cTableOffset12 - cTableOffset11)
-		return cTableData2[i - cTableOffset12][j];
+	else if ((i >= cTableOffset12 - cTableOffset11) && (i - (cTableOffset12 - cTableOffset11) < cTableSize12))
+		return cTableData2[i - (cTableOffset12 - cTableOffset11)][j];
 	else
 		return 0x0000;
 }

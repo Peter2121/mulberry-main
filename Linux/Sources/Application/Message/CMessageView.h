@@ -123,8 +123,8 @@ private:
 	bool			mWasUnseen;							// Was it unseen before being displayed
 	bool			mItsMsgError;						// Flag for cleared out message
 	const char*		mShowText;							// Text to show
-	std::unique_ptr<unichar_t>		mUTF16Text;					// UTF16 text
-	std::unique_ptr<unichar_t>		mRawUTF16Text;				// Raw UTF16 text
+	std::unique_ptr<unichar_t[]>		mUTF16Text;					// UTF16 text
+	std::unique_ptr<unichar_t[]>		mRawUTF16Text;				// Raw UTF16 text
 	bool			mShowHeader;						// Show header
 	bool			mShowAddressCaption;				// Show address caption area
 	bool			mShowParts;							// Show parts area

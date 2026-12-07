@@ -24,6 +24,35 @@ using namespace i18n;
 #include "CConverterBase.h"
 #include "CStringUtils.h"
 
+#include <cstring>
+
+namespace
+{
+
+// Decode the next character without reading past end: the decoders read
+// their whole sequence length, so near the end of a text whose last
+// character is cut short they decode a zero-padded copy of the tail
+// (as in CConverterBase.cpp)
+wchar_t DecodeBounded(CConverterBase* conv, const unsigned char*& p, const unsigned char* end)
+{
+	const size_t cMargin = 8;
+	const size_t n = end - p;
+	if (n >= cMargin)
+		return conv->c_2_w(p);
+
+	unsigned char tail[2 * cMargin] = {0};
+	std::memcpy(tail, p, n);
+	const unsigned char* t = tail;
+	wchar_t wc = conv->c_2_w(t);
+	size_t used = t - tail;
+	if (used == 0)
+		used = 1;
+	p += (used < n) ? used : n;
+	return wc;
+}
+
+}
+
 // Converters
 #include "CASCII.h"
 #include "CConverterOneByte.h"
@@ -459,7 +488,7 @@ bool CCharsetManager::Transcode(ECharsetCode from, ECharsetCode to, const char* 
 	from_unicode->init_w_2_c(sout);
 	while(p < end)
 	{
-		wchar_t wc = to_unicode->c_2_w(p);
+		wchar_t wc = DecodeBounded(to_unicode.get(), p, end);
 		
 		// Don't allow NULL's (which may come back for illegal chars)
 		if (wc)

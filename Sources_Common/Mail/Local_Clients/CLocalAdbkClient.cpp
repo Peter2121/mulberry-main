@@ -226,6 +226,7 @@ void CLocalAdbkClient::_FindAllAdbks(const cdstring& path)
 // Create adbk
 void CLocalAdbkClient::_CreateAdbk(const CAddressBook* adbk)
 {
+	char* strtok_save = NULL;	// for strtok_r: strtok's position is shared by all threads
 	StINETClientAction action(this, "Status::IMSP::CreateAddressBook", "Error::IMSP::OSErrCreateAddressBook", "Error::IMSP::NoBadCreateAddressBook");
 
 	// Must ensure entire path exists
@@ -233,15 +234,15 @@ void CLocalAdbkClient::_CreateAdbk(const CAddressBook* adbk)
 		cdstring convert = LocalFileName(adbk->GetName(), '.', GetAdbkOwner()->IsDisconnected());
 		cdstring abdk_name = mCWD;
 		cdstring dir_delim = os_dir_delim;
-		char* dir = ::strtok(convert.c_str_mod(), dir_delim);
-		char* next_dir = ::strtok(NULL, dir_delim);
+		char* dir = ::strtok_r(convert.c_str_mod(), dir_delim, &strtok_save);
+		char* next_dir = ::strtok_r(NULL, dir_delim, &strtok_save);
 		while(dir && next_dir)
 		{
 			abdk_name += dir;
 			::chkdir(abdk_name);
 			abdk_name += os_dir_delim;
 			dir = next_dir;
-			next_dir = ::strtok(NULL, dir_delim);
+			next_dir = ::strtok_r(NULL, dir_delim, &strtok_save);
 		}
 	}
 

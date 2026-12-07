@@ -314,20 +314,23 @@ ExceptionCode CUUFilter::PutBytes(const void *inBuffer, SInt32& inByteCount)
 					break;
 			}
 
-			char* fname = (char*) p;
-			while((*p != '\r') && (*p != '\n'))
+			// The name is copied, not terminated in place: its line may
+			// end the buffer (writing the terminator went past it)
+			const unsigned char* buf_end = reinterpret_cast<const unsigned char*>(inBuffer) + inByteCount;
+			const unsigned char* fname = p;
+			while((p < buf_end) && (*p != '\r') && (*p != '\n'))
 				p++;
-			*p++ = 0;
-			while((*p == '\r') || (*p == '\n'))
+			const unsigned char* fname_end = p;
+			while((p < buf_end) && ((*p == '\r') || (*p == '\n')))
 				p++;
 			total = p - reinterpret_cast<const unsigned char*>(inBuffer);
 
 			// Set up file info for create
-			mDecodedName = fname;
+			mDecodedName = cdstring(reinterpret_cast<const char*>(fname), fname_end - fname);
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 			// Try to map file extension to creator/type
 			ICMapEntry entry;
-			CICSupport::ICMapFileName(fname, entry);
+			CICSupport::ICMapFileName(mDecodedName.c_str(), entry);
 			mDecodedInfo.file.fileCreator = entry.fileCreator;
 			mDecodedInfo.file.fileType = entry.fileType;
 #endif

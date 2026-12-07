@@ -129,19 +129,20 @@ void CINETClient::CINETClientResponse::AddUntagged(const char* untagged)
 // Find some text in an untagged response
 bool CINETClient::CINETClientResponse::CheckUntagged(const char* key, bool token) const
 {
+	char* strtok_save = NULL;	// for strtok_r: strtok's position is shared by all threads
 	for(cdstrvect::const_iterator iter = untag_msgs.begin(); iter != untag_msgs.end(); iter++)
 	{
 		cdstring temp = *iter;
 		::strupper(temp);
 		if (token)
 		{
-			const char* tok = ::strtok(temp, " ");
+			const char* tok = ::strtok_r(temp, " ", &strtok_save);
 			while(tok)
 			{
 				if (!::strcmp(tok, key))
 					return true;
 				
-				tok = ::strtok(NULL, " ");
+				tok = ::strtok_r(NULL, " ", &strtok_save);
 			}
 		}
 		else if (::strstr(temp.c_str(), key) != NULL)
@@ -2232,7 +2233,9 @@ void CINETClient::INETProcess()
 		char* alrt_msg = ::strstrnocase(alert, cALERT);
 		if (alrt_msg)
 		{
-			alrt_msg += ::strlen(cALERT) + 1;
+			alrt_msg += ::strlen(cALERT);
+			if (*alrt_msg)
+				alrt_msg++;		// the space after [ALERT], when there is text
 			cdstring txt(alrt_msg, ::strlen(alrt_msg));
 			CMailControl::PushAlert(txt);
 		}
@@ -2552,7 +2555,9 @@ void CINETClient::INETHandleError(std::exception& ex, const char* err_id, const 
 			char* alrt_msg = ::strstrnocase(alert, cALERT);
 			if (alrt_msg)
 			{
-				alrt_msg += ::strlen(cALERT) + 1;
+				alrt_msg += ::strlen(cALERT);
+				if (*alrt_msg)
+					alrt_msg++;		// the space after [ALERT], when there is text
 				cdstring txt(alrt_msg, ::strlen(alrt_msg));
 				CMailControl::PushAlert(txt);
 			}

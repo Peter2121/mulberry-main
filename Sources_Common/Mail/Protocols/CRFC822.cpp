@@ -1479,6 +1479,9 @@ bool CRFC822::TextFrom1522(cdstring& str)
 			// strip NUL bytes and C0 control characters that could
 			// enable display spoofing (Mailsploit defense)
 			size_t raw_len = out->pcount();
+			*out << std::ends;			// room for the terminator below:
+										// without it '\0' went past the buffer
+										// when the text filled it
 			char* raw = out->str();
 			char* w = raw;
 			for (size_t i = 0; i < raw_len; i++)
@@ -1768,6 +1771,7 @@ cdstring CRFC822::GetDate(const char* format, time_t use_date, long use_zone, bo
 // Set date from text
 void CRFC822::SetDate(char* theDate, time_t& date, long& zone)
 {
+	char* strtok_save = NULL;	// for strtok_r: strtok's position is shared by all threads
 	// Make sure string exists
 	if (!theDate)
 		return;
@@ -1811,16 +1815,16 @@ void CRFC822::SetDate(char* theDate, time_t& date, long& zone)
 		// Get day in month from next field or previous if no match
 		if (dayOfWeek)
 		{
-			p = ::strtok(p, WHITE_SPACE ",");
+			p = ::strtok_r(p, WHITE_SPACE ",", &strtok_save);
 			if (!p)
 			{
 				CLOG_LOGTHROW(CGeneralException, -1L);
 				throw CGeneralException(-1L);
 			}
-			p = ::strtok(NULL, DATE_DELIM);
+			p = ::strtok_r(NULL, DATE_DELIM, &strtok_save);
 		}
 		else
-			p = ::strtok(p, DATE_DELIM);
+			p = ::strtok_r(p, DATE_DELIM, &strtok_save);
 		if (!p)
 		{
 			CLOG_LOGTHROW(CGeneralException, -1L);
@@ -1839,7 +1843,7 @@ void CRFC822::SetDate(char* theDate, time_t& date, long& zone)
 			}
 
 			// Get month
-			p = ::strtok(NULL, DATE_DELIM);
+			p = ::strtok_r(NULL, DATE_DELIM, &strtok_save);
 			if (!p)
 			{
 				CLOG_LOGTHROW(CGeneralException, -1L);
@@ -1851,7 +1855,7 @@ void CRFC822::SetDate(char* theDate, time_t& date, long& zone)
 		{
 			// Get month
 			tms.tm_mon = GetMonth(p) - 1;
-			p = ::strtok(NULL, DATE_DELIM);
+			p = ::strtok_r(NULL, DATE_DELIM, &strtok_save);
 			if (!p)
 			{
 				CLOG_LOGTHROW(CGeneralException, -1L);
@@ -1868,7 +1872,7 @@ void CRFC822::SetDate(char* theDate, time_t& date, long& zone)
 		}
 
 		// Get year
-		p = ::strtok(NULL, DATE_DELIM);
+		p = ::strtok_r(NULL, DATE_DELIM, &strtok_save);
 		if (!p)
 		{
 			CLOG_LOGTHROW(CGeneralException, -1L);
@@ -1890,7 +1894,7 @@ void CRFC822::SetDate(char* theDate, time_t& date, long& zone)
 			tms.tm_year -= 1900;
 
 		// Next field should be time, separated by a space
-		p = ::strtok(NULL, " ");
+		p = ::strtok_r(NULL, " ", &strtok_save);
 		if (!p)
 		{
 			CLOG_LOGTHROW(CGeneralException, -1L);
@@ -1934,7 +1938,7 @@ void CRFC822::SetDate(char* theDate, time_t& date, long& zone)
 			tms.tm_sec = 0;
 
 		// Next field should be
-		p = ::strtok(NULL, " ");
+		p = ::strtok_r(NULL, " ", &strtok_save);
 
 		// Try to get time zone
 		if (p && *p)
@@ -2255,6 +2259,7 @@ cdstring CRFC822::GetTextDate(time_t date, long zone, bool for_display, bool lon
 // Parse search item date
 unsigned long CRFC822::ParseDate(char* txt)
 {
+	char* strtok_save = NULL;	// for strtok_r: strtok's position is shared by all threads
 	// This maybe in dd-mmm-yyyy format or a single number
 	if (txt && *txt && ::strchr(txt, '-'))
 	{
@@ -2262,15 +2267,15 @@ unsigned long CRFC822::ParseDate(char* txt)
 		long month = 0;
 		long year = 0;
 
-		char* p = ::strtok(txt, "-");
+		char* p = ::strtok_r(txt, "-", &strtok_save);
 		if (!p) return 0;
 		day = ::atol(p);
 
-		p = ::strtok(NULL, "-");
+		p = ::strtok_r(NULL, "-", &strtok_save);
 		if (!p) return 0;
 		month = GetMonth(p);
 
-		p = ::strtok(NULL, "-");
+		p = ::strtok_r(NULL, "-", &strtok_save);
 		if (!p) return 0;
 		year = ::atol(p);
 

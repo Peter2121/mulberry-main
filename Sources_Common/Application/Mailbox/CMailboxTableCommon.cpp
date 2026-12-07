@@ -268,11 +268,24 @@ void CMailboxTable::PreviewMessage(bool clear)
 		}
 
 		// Check message size first
-		if (msg && (new_uid != mPreviewUID) && !CMailControl::CheckSizeWarning(msg))
+		if (msg && (new_uid != mPreviewUID))
 		{
-			// If user does not want to diplay it, empty out the preview
-			msg = NULL;
-			new_uid = 0;
+			if (!CMailControl::CheckSizeWarning(msg))
+			{
+				// If user does not want to diplay it, empty out the preview
+				msg = NULL;
+				new_uid = 0;
+			}
+			else
+			{
+				// The mail check may have run during the warning and removed
+				// the message: use it only if it is still in the mailbox
+				if (!GetMbox()->IsFullOpen() || !GetMbox()->GetMessageIndex(msg))
+				{
+					msg = NULL;
+					new_uid = 0;
+				}
+			}
 		}
 
 		// Check whether different (also check to see whether preview currently empty) and indicate a change

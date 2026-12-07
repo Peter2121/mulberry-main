@@ -22,6 +22,7 @@
 */
 
 #include "CWebDAVOptions.h"
+#include "CStringUtils.h"		// strtok_r
 
 #include <cstring>
 
@@ -38,6 +39,7 @@ CWebDAVOptions::~CWebDAVOptions()
 
 void CWebDAVOptions::GetAllowed(cdstrvect& methods) const
 {
+	char* strtok_save = NULL;	// for strtok_r: strtok's position is shared by all threads
 	// Get the ETag header from response headers
 	if (GetResponseHeaders().count(cHeaderAllow) != 0)
 	{
@@ -45,11 +47,11 @@ void CWebDAVOptions::GetAllowed(cdstrvect& methods) const
 		for(cdstrmultimapcasei::const_iterator iter = GetResponseHeaders().lower_bound(cHeaderAllow); iter != GetResponseHeaders().upper_bound(cHeaderAllow); iter++)
 		{
 			cdstring hdr = (*iter).second;
-			const char* p = std::strtok(hdr.c_str_mod(), ", \t");
+			const char* p = ::strtok_r(hdr.c_str_mod(), ", \t", &strtok_save);
 			while(p && *p)
 			{
 				methods.push_back(p);
-				p = std::strtok(NULL, ", \t");
+				p = ::strtok_r(NULL, ", \t", &strtok_save);
 			}
 		}
 	}
@@ -57,6 +59,7 @@ void CWebDAVOptions::GetAllowed(cdstrvect& methods) const
 
 bool CWebDAVOptions::IsAllowed(const cdstring& method) const
 {
+	char* strtok_save = NULL;	// for strtok_r: strtok's position is shared by all threads
 	// Get the ETag header from response headers
 	if (GetResponseHeaders().count(cHeaderAllow) != 0)
 	{
@@ -64,12 +67,12 @@ bool CWebDAVOptions::IsAllowed(const cdstring& method) const
 		for(cdstrmultimapcasei::const_iterator iter = GetResponseHeaders().lower_bound(cHeaderAllow); iter != GetResponseHeaders().upper_bound(cHeaderAllow); iter++)
 		{
 			cdstring hdr = (*iter).second;
-			const char* p = std::strtok(hdr.c_str_mod(), ", \t");
+			const char* p = ::strtok_r(hdr.c_str_mod(), ", \t", &strtok_save);
 			while(p && *p)
 			{
 				if (method.compare(p, true) == 0)
 					return true;
-				p = std::strtok(NULL, ", \t");
+				p = ::strtok_r(NULL, ", \t", &strtok_save);
 			}
 		}
 	}

@@ -166,8 +166,10 @@ void CSequence::ParseSequence(const char** txt, unsigned long size_estimate)
 			unsigned long temp2 = ::strtoul(p, const_cast<char**>(&p), 10);
 			if (temp2 >= temp1)
 			{
-				for (unsigned long i = temp1 + 1; i <= temp2; i++)
-					push_back(i);
+				// Not "i <= temp2": that never ends when temp2 is the
+				// largest unsigned long
+				for (unsigned long i = temp1; i != temp2; )
+					push_back(++i);
 			}
 			else
 			{

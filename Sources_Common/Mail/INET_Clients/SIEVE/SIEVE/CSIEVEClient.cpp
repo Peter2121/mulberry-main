@@ -550,7 +550,8 @@ void CSIEVEClient::SIEVEParseResponseCode(char** txt, CINETClientResponse* respo
 				SIEVEParseExtensionItem(&p);
 		}
 		
-		p++;
+		if (*p)
+			p++;
 	}
 	
 	// Get response descriptor

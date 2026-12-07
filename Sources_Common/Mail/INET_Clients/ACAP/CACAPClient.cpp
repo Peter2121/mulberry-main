@@ -1501,7 +1501,8 @@ void CACAPClient::ACAPParseResponseCode(char** txt, CINETClientResponse* respons
 				ACAPParseExtensionItem(&p);
 		}
 		
-		p++;
+		if (*p)
+			p++;
 	}
 	
 	// Copy the quoted message text
@@ -1593,7 +1594,8 @@ void CACAPClient::ACAPParseFindAllAttributes(char** txt)
 		}
 
 		// Must be at trailing ')'
-		p++;
+		if (*p)
+			p++;
 	}
 
 	// Update return pointer
@@ -1626,7 +1628,8 @@ void CACAPClient::ACAPParseMetaList(char** txt)
 		(*result.first).second = value;
 
 	// Punt past last ')'
-	p++;
+	if (*p)
+		p++;
 
 	// Update return pointer
 	*txt = p;

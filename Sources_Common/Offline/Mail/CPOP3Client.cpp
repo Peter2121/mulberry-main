@@ -885,7 +885,8 @@ void CPOP3Client::PopMessages(CMbox* mbox, const ulvector& msgs, const ulvector&
 
 		// Start progress
 		progress.Reset();
-		progress.SetTotal(sizes[*iter - 1]);
+		// The server's UIDL/STAT and LIST counts may disagree
+		progress.SetTotal(((*iter > 0) && (*iter <= sizes.size())) ? sizes[*iter - 1] : 0);
 
 		// Seek to end of mailbox stream
 		mMailbox.seekp(0, std::ios_base::end);
@@ -982,7 +983,7 @@ void CPOP3Client::PopMessages(CMbox* mbox, const ulvector& msgs, const ulvector&
 
 		index_item.Flags() = NMessage::eRecent;	// POP'd messages always recent
 		index_item.UID() = hdr.LastUID() + 1;
-		index_item.LocalUID() = uidls[*iter - 1];
+		index_item.LocalUID() = ((*iter > 0) && (*iter <= uidls.size())) ? uidls[*iter - 1] : 0;
 		index_item.Sequence() = mIndexList.size() + 1;
 		index_item.MessageStart() = start;
 
@@ -1216,7 +1217,7 @@ void CPOP3Client::GetResponseLines(CINETClientResponse* response)
 		// Clean up any long lines
 		if (mLongLine)
 		{
-			delete mLongLine;
+			delete[] mLongLine;
 			mLongLine = NULL;
 		}
 	}
@@ -1279,7 +1280,7 @@ void CPOP3Client::GetResponseStream()
 		// Clean up any long lines
 		if (mLongLine)
 		{
-			delete mLongLine;
+			delete[] mLongLine;
 			mLongLine = NULL;
 		}
 	}

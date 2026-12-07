@@ -22,6 +22,7 @@
 */
 
 #include "CLocalVCardClient.h"
+#include "CStringUtils.h"		// strtok_r
 
 #include "CAddressAccount.h"
 #include "CAdbkProtocol.h"
@@ -254,6 +255,7 @@ void CLocalVCardClient::ListAddressBooks(CAddressBook* root, const cdstring& pat
 
 void CLocalVCardClient::_CreateAdbk(const CAddressBook* adbk)
 {
+	char* strtok_save = NULL;	// for strtok_r: strtok's position is shared by all threads
 	StINETClientAction action(this, "Status::IMSP::CreateAddressBook", "Error::IMSP::OSErrCreateAddressBook", "Error::IMSP::NoBadCreateAddressBook");
 
 	// Get name for new file
@@ -273,15 +275,15 @@ void CLocalVCardClient::_CreateAdbk(const CAddressBook* adbk)
 			convert += cVCardExtension;
 		cdstring adbk_name = mCWD;
 		cdstring dir_delim = os_dir_delim;
-		char* dir = ::strtok(convert.c_str_mod(), dir_delim);
-		char* next_dir = ::strtok(NULL, dir_delim);
+		char* dir = ::strtok_r(convert.c_str_mod(), dir_delim, &strtok_save);
+		char* next_dir = ::strtok_r(NULL, dir_delim, &strtok_save);
 		while(dir && next_dir)
 		{
 			adbk_name += dir;
 			::chkdir(adbk_name);
 			adbk_name += os_dir_delim;
 			dir = next_dir;
-			next_dir = ::strtok(NULL, dir_delim);
+			next_dir = ::strtok_r(NULL, dir_delim, &strtok_save);
 		}
 	}
 

@@ -995,6 +995,13 @@ void CTCPSocket::TCPCreateSocket()
 #ifdef TCP_USER_TIMEOUT
 				unsigned int user_timeout = (sKeepaliveIdle + sKeepaliveInterval * sKeepaliveCount) * 1000;
 				::setsockopt(mSocket, IPPROTO_TCP, TCP_USER_TIMEOUT, &user_timeout, sizeof(user_timeout));
+#elif defined(TCP_MAXUNACKTIME)
+				// FreeBSD's equivalent, in seconds: without it a connection
+				// lost while a command was on its way was waited on for
+				// TCP's 12 retransmissions (6-8 minutes), keeping the busy
+				// dialog on screen after the network came back
+				int max_unack_time = sKeepaliveIdle + sKeepaliveInterval * sKeepaliveCount;
+				::setsockopt(mSocket, IPPROTO_TCP, TCP_MAXUNACKTIME, &max_unack_time, sizeof(max_unack_time));
 #endif
 #elif __dest_os == __mac_os_x
 				int keepalive = sKeepaliveIdle;
@@ -1052,7 +1059,9 @@ void CTCPSocket::TCPCreateSocket()
 			throw CTCPException(err);
 		}
 
-		// Bind socket
+		// Bind socket; zeroed first so that the fields not set here
+		// (sin_len on BSD, sin_zero) are not left uninitialised
+		::memset(&sa, 0, sizeof(sa));
 		sa.sin_family = AF_INET;
 		sa.sin_port = htons(mLocalPort);
 		sa.sin_addr.s_addr = htonl(INADDR_ANY);

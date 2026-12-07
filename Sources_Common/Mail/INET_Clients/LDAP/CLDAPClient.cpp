@@ -114,6 +114,7 @@ CLDAPClient::~CLDAPClient()
 
 void CLDAPClient::Lookup(const cdstring& item, CAdbkAddress::EAddressMatch match, CAdbkAddress::EAddressField field, CAddressList& addr_list)
 {
+	char* strtok_save = NULL;	// for strtok_r: strtok's position is shared by all threads
 #if __dest_os != __win32_os
 	LDAP* ld = NULL;
 	LDAPMessage* res = NULL;
@@ -177,11 +178,11 @@ void CLDAPClient::Lookup(const cdstring& item, CAdbkAddress::EAddressMatch match
 	{
 		// Tokenise user item into root tokens - ignore first item which is the field name
 		cdstring item_tok = item;
-		const char* t = ::strtok(item_tok.c_str_mod(), ";");
+		const char* t = ::strtok_r(item_tok.c_str_mod(), ";", &strtok_save);
 		cdstrvect items;
 		if (*item.c_str() == ';')
 			items.push_back(t);
-		while((t = ::strtok(NULL, ";")) != NULL)
+		while((t = ::strtok_r(NULL, ";", &strtok_save)) != NULL)
 			items.push_back(t);
 
 		cdstring temp;

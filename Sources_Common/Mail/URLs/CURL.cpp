@@ -50,6 +50,7 @@ const char* cSchemes[] =
 	cMailtoURLScheme,
 	cFileURLScheme,
 	cURLLocalhost,
+	cMboxURLScheme,		// eMbox: was missing, shifting every later scheme
 	cIMAPURLScheme,
 	cPOPURLScheme,
 	cIMSPURLScheme,

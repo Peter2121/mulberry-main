@@ -84,7 +84,7 @@ CParserHTML::CParserHTML()
 
 CParserHTML::~CParserHTML()
 {
-	delete mTxt;
+	delete[] mTxt;
 }
 
 void CParserHTML::InitParserHTML()
@@ -375,7 +375,9 @@ long CParserHTML::FindParam(const unichar_t* param, cdustring& response, bool qu
 		response.steal(reinterpret_cast<unichar_t*>(output.str()));
 	}
 
-	return eaten;
+	// The closing quote is counted twice above; at the end of the string
+	// that made callers (param += eaten - 1, then ++) step past its '\0'
+	return (eaten > i) ? i : eaten;
 }
 
 bool CParserHTML::GetLatinChar(unichar_t* format, std::ostream* out, unsigned long* added)
@@ -522,7 +524,8 @@ long CParserHTML::FindParamUTF8(const char* param, cdstring &response, bool quot
 		response.steal(output.str());
 	}
 
-	return eaten;
+	// As in FindParam: never past the end of the string
+	return (eaten > i) ? i : eaten;
 }
 
 bool CParserHTML::GetLatinCharUTF8(char* format, std::ostream* sout, unsigned long* added)
@@ -622,7 +625,9 @@ void CParserHTML::HandleBody(unichar_t* param)
 			while(*p == ' ') p++;
 			if (*p != '=')
 			{
-				param += 7;
+				// Next look just after the name: the loop's ++ does the
+				// last step (+7 then ++ went past the end of "<body bgcolor>")
+				param += 6;
 				continue;
 			}
 
@@ -647,7 +652,8 @@ void CParserHTML::HandleBody(unichar_t* param)
 			while(*p == ' ') p++;
 			if (*p != '=')
 			{
-				param += 4;
+				// As for bgcolor: not past the end of "<body text>"
+				param += 3;
 				continue;
 			}
 
@@ -1522,7 +1528,7 @@ const unichar_t* CParserHTML::Parse(int offset, bool for_display, bool quote, bo
 					stop = start;
 					while (*stop && (*stop != ';') && !isuspace(*stop))
 						stop++;
-					std::unique_ptr<unichar_t> format(::unistrndup(start, stop - start));
+					std::unique_ptr<unichar_t[]> format(::unistrndup(start, stop - start));
 					
 					if (HandleAmpChar(format.get(), &out, &finalCount))
 					{
@@ -1588,10 +1594,10 @@ const unichar_t* CParserHTML::Parse(int offset, bool for_display, bool quote, bo
 				if (*p)
 					p++;
 
-				std::unique_ptr<unichar_t> format(::unistrndup(start, stop - start));
+				std::unique_ptr<unichar_t[]> format(::unistrndup(start, stop - start));
 				if (format.get() != NULL)
 				{
-					std::unique_ptr<unichar_t> lformat(::unistrdup(format.get()));
+					std::unique_ptr<unichar_t[]> lformat(::unistrdup(format.get()));
 					::unistrlower(lformat.get());
 
 					// Skip elements with display:none (preheader text, hidden content)

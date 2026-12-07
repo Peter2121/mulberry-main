@@ -22,6 +22,7 @@
 */
 
 #include "CLocalCalendarClient.h"
+#include "CStringUtils.h"		// strtok_r
 
 #include "CCalendarAccount.h"
 #include "CCalendarProtocol.h"
@@ -229,6 +230,7 @@ void CLocalCalendarClient::ListCalendars(CCalendarStoreNode* root, const cdstrin
 
 void CLocalCalendarClient::_CreateCalendar(const CCalendarStoreNode& node)
 {
+	char* strtok_save = NULL;	// for strtok_r: strtok's position is shared by all threads
 	// Get name for new file
 	cdstring fpath = MapName(node);
 	
@@ -246,15 +248,15 @@ void CLocalCalendarClient::_CreateCalendar(const CCalendarStoreNode& node)
 			convert += ".ics";
 		cdstring mbox_name = mCWD;
 		cdstring dir_delim = os_dir_delim;
-		char* dir = ::strtok(convert.c_str_mod(), dir_delim);
-		char* next_dir = ::strtok(NULL, dir_delim);
+		char* dir = ::strtok_r(convert.c_str_mod(), dir_delim, &strtok_save);
+		char* next_dir = ::strtok_r(NULL, dir_delim, &strtok_save);
 		while(dir && next_dir)
 		{
 			mbox_name += dir;
 			::chkdir(mbox_name);
 			mbox_name += os_dir_delim;
 			dir = next_dir;
-			next_dir = ::strtok(NULL, dir_delim);
+			next_dir = ::strtok_r(NULL, dir_delim, &strtok_save);
 		}
 	}
 

@@ -2810,7 +2810,8 @@ void CMbox::CacheMessage(unsigned long msg_num,	unsigned long count)
 			for(ulvector::iterator iter = difference.begin();
 					num_to_remove && (iter != difference.end()); iter++)
 			{
-				if (mOpenInfo->mMessages->at(*iter)->IsCached())
+				// Message numbers start at 1; UncacheMessage takes a number
+				if ((*iter > 0) && mOpenInfo->mMessages->at(*iter - 1)->IsCached())
 				{
 					UncacheMessage(*iter);
 					num_to_remove--;
@@ -3390,7 +3391,13 @@ CMessage* CMbox::GetCacheMessage(unsigned long msg_num, bool sorted)
 
 	// Try caching (use actual message num)
 	if (theMsg && !theMsg->GetEnvelope())
+	{
 		CacheMessage(theMsg->GetMessageNumber());
+
+		// The fetch may have processed an EXPUNGE that deleted the message
+		// or closed the mailbox: look the row up again
+		theMsg = GetMessage(msg_num, sorted);
+	}
 
 	return theMsg;
 
@@ -3408,7 +3415,13 @@ CMessage* CMbox::GetPrevMessage(CMessage* aMsg, bool sorted, bool cache)
 
 	// Try caching (use actual message num)
 	if (cache && msg && !msg->GetEnvelope())
+	{
 		CacheMessage(msg->GetMessageNumber());
+
+		// The fetch may have processed an EXPUNGE that deleted it
+		if (!IsFullOpen() || !mOpenInfo->mMessages->FetchIndexOf(msg))
+			msg = NULL;
+	}
 
 	return msg;
 }
@@ -3425,7 +3438,13 @@ CMessage* CMbox::GetNextMessage(CMessage* aMsg, bool sorted, bool cache)
 
 	// Try caching (use actual message num)
 	if (cache && msg && !msg->GetEnvelope())
+	{
 		CacheMessage(msg->GetMessageNumber());
+
+		// The fetch may have processed an EXPUNGE that deleted it
+		if (!IsFullOpen() || !mOpenInfo->mMessages->FetchIndexOf(msg))
+			msg = NULL;
+	}
 
 	return msg;
 }
@@ -3716,10 +3735,17 @@ void CMbox::RemoveMessage(unsigned long msg_num)
 	// Determine message or missing status
 	CMessage* theMsg = NULL;
 	bool new_expunge = false;
+	if (msg_num == 0)
+		return;					// no such message: a server error
 	if ((msg_num <= GetNumberFound()) && (msg_num > mOpenInfo->mMessages->size()))		// test for newly arrived message that is not yet cached
 		new_expunge = true;
 	else
 		theMsg = GetMessage(msg_num);
+
+	// A number beyond the mailbox (server error): erasing it would
+	// corrupt the message list
+	if (IsFullOpen() && !new_expunge && !theMsg)
+		return;
 
 	// Adjust flag counters
 	if (theMsg)
@@ -3793,6 +3819,19 @@ void CMbox::RemoveMessageUID(unsigned long uid)
 	CMessage* theMsg = GetMessageUID(uid);
 	if (!theMsg)
 		return;
+
+	// Removed as an EXPUNGE of its number: that also unlinks it from the
+	// threads (SortRemove) and adjusts the search results; without it the
+	// thread neighbours kept pointing at the deleted message
+	if (IsFullOpen())
+	{
+		unsigned long msg_num = GetMessageIndex(theMsg);
+		if (msg_num)
+		{
+			RemoveMessage(msg_num);
+			return;
+		}
+	}
 
 	// Adjust flag counters
 	if (IsFullOpen() && theMsg->IsMboxRecent())

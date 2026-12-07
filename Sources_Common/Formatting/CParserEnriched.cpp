@@ -53,7 +53,7 @@ CParserEnriched::CParserEnriched()
 CParserEnriched::~CParserEnriched()
 {
 	//delete mFormatList;
-	delete mTxt;
+	delete[] mTxt;
 	delete mStack;
 	mStack = NULL;
 }
@@ -303,7 +303,7 @@ void CParserEnriched::HandleScaledSize(long start, long stop, long relsize, bool
 
 const unichar_t* CParserEnriched::Parse(int offset, bool for_display, bool quote, bool forward)
 {
-	CParserEnrichedStackElement* tempElement;
+	CParserEnrichedStackElement* tempElement = NULL;
 	int finalCount = 0;
 	int nofill = 0;
 	unsigned long quote_depth = 0;
@@ -369,7 +369,7 @@ const unichar_t* CParserEnriched::Parse(int offset, bool for_display, bool quote
 					stop = p;
 					if (*p) p++;
 
-					std::unique_ptr<unichar_t> format(::unistrndup(start, stop-start));
+					std::unique_ptr<unichar_t[]> format(::unistrndup(start, stop-start));
 					if (format.get())
 					{
 						::unistrlower(format.get());
@@ -381,8 +381,11 @@ const unichar_t* CParserEnriched::Parse(int offset, bool for_display, bool quote
 							start = p;
 							while(*p && (*p != '<')) p++;
 							stop = p;
-							p++;
-							if (mFormatList)
+							if (*p)		// not past the end of an unclosed <param>
+								p++;
+
+							// A <param> with no command before it has nothing to apply to
+							if (mFormatList && tempElement)
 							{
 								tempElement->mParam = cdustring(start, stop-start);
 								mStack->push(tempElement);
@@ -522,7 +525,7 @@ void CParserEnriched::RawParse(int offset)
 					currPos++;
 				}
 
-				std::unique_ptr<unichar_t> format(::unistrndup(start, stop-start));
+				std::unique_ptr<unichar_t[]> format(::unistrndup(start, stop-start));
 				if (format.get())
 				{
 					::unistrlower(format.get());
@@ -538,8 +541,11 @@ void CParserEnriched::RawParse(int offset)
 
 						stop = p;
 
-						p++;
-						currPos++;
+						if (*p)		// not past the end of an unclosed <param>
+						{
+							p++;
+							currPos++;
+						}
 
 						while(*p && (*p != '>'))
 						{

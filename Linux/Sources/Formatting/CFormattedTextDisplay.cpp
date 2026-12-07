@@ -256,7 +256,7 @@ const unichar_t* CFormattedTextDisplay::ParseBody(const unichar_t* body, EConten
 													(mHandleClick && (parsing == eViewFormatted)) ? mClickList : NULL,
 													(mHandleClick && (parsing == eViewFormatted)) ? mAnchorMap : NULL, use_styles));
 					HParser->SetFontScale(mFontScale);
-					std::unique_ptr<const unichar_t> data(HParser->Parse(mText.length(), true));
+					std::unique_ptr<const unichar_t[]> data(HParser->Parse(mText.length(), true));
 					if (parsing == eViewFormatted)
 					{
 						mBackground = mColorList.Add(HParser->GetBackgroundColor());
@@ -280,7 +280,7 @@ const unichar_t* CFormattedTextDisplay::ParseBody(const unichar_t* body, EConten
 				{
 					std::unique_ptr<CParserEnriched> EParser(new CParserEnriched(body, mList, use_styles));
 					EParser->SetFontScale(mFontScale);
-					std::unique_ptr<const unichar_t> data(EParser->Parse(mText.length(), true));
+					std::unique_ptr<const unichar_t[]> data(EParser->Parse(mText.length(), true));
 					EParser.reset();
 					
 					if (mHandleClick)
@@ -314,7 +314,7 @@ const unichar_t* CFormattedTextDisplay::ParseBody(const unichar_t* body, EConten
 				std::unique_ptr<CParserPlain> PParser(new CParserPlain(body, NULL, NULL));
 				if (parsing == eViewFormatted)
 					PParser->SetQuoteDepth(quote);
-				std::unique_ptr<const unichar_t> data(PParser->Parse(mText.length()));
+				std::unique_ptr<const unichar_t[]> data(PParser->Parse(mText.length()));
 				PParser.reset();
 
 				// URLs only if formatted display
@@ -446,7 +446,7 @@ void CFormattedTextDisplay::InsertFormattedText(const unichar_t* body, EContentS
 	{
 		// Create styler list
 		std::unique_ptr<CFormatList> flist(new CFormatList);
-		std::unique_ptr<const unichar_t> data;
+		std::unique_ptr<const unichar_t[]> data;
 
 		// Get pos of insert cursor
 		JIndex selStart;

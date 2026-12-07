@@ -47,7 +47,7 @@ CParserPlain::CParserPlain(const unichar_t* st, CFormatList* format, CClickList*
 CParserPlain::~CParserPlain()
 {
 	if (mDeleteData)
-		delete mTxt;
+		delete[] mTxt;
 }
 
 const unichar_t* CParserPlain::Parse(int offset)

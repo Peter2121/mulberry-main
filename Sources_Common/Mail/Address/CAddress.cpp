@@ -333,12 +333,13 @@ void CAddress::CopyName(const char* copy, bool prefix)
 	if (copy && *copy)
 	{
 		const char* copy_start = copy;
-		short copy_length = ::strlen(copy);
+		// size_t: a short went negative for names of 32K chars or more
+		size_t copy_length = ::strlen(copy);
 
 		// Strip leading bracket if its a trailing phrase
 		if (!prefix && (*copy == '('))
 		{
-			copy_length -= 2;
+			copy_length = (copy_length >= 2) ? copy_length - 2 : 0;
 			copy_start++;
 		}
 

@@ -1467,6 +1467,7 @@ void CIMSPClient::IMSPParseSearchAddress(char** txt)
 // Parse IMSP FETCHADDRESS reply
 void CIMSPClient::IMSPParseFetchAddress(char** txt)
 {
+	char* strtok_save = NULL;	// for strtok_r: strtok's position is shared by all threads
 	// Do counter bits here as IMSPParseFetchAddress also gets called for from various locations
 	BumpItemCtr(mItemTotal ? "Status::IMSP::FetchAddressCount2" : "Status::IMSP::FetchAddressCount1");
 
@@ -1612,11 +1613,11 @@ void CIMSPClient::IMSPParseFetchAddress(char** txt)
 		grp->SetEntry(name);
 
 		// Parse list of members
-		p = ::strtok(members, "\r\n");
+		p = ::strtok_r(members, "\r\n", &strtok_save);
 		while(p)
 		{
 			grp->AddAddress(p);
-			p = ::strtok(NULL, "\r\n");
+			p = ::strtok_r(NULL, "\r\n", &strtok_save);
 		}
 
 		// Add group to members if not searching
@@ -1639,11 +1640,11 @@ void CIMSPClient::IMSPParseFetchAddress(char** txt)
 		// Parse list of emails
 		if (email)
 		{
-			p = ::strtok(email, "\r\n");
+			p = ::strtok_r(email, "\r\n", &strtok_save);
 			while(p)
 			{
 				grp->AddAddress(p);
-				p = ::strtok(NULL, "\r\n");
+				p = ::strtok_r(NULL, "\r\n", &strtok_save);
 			}
 		}
 

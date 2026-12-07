@@ -457,10 +457,13 @@ void CHTMLUtils::ConvertFontTag(std::ostrstream& output, const char* param, int&
 
 	if (!faceStr.empty())
 	{
+		// The first face of the list (strtok gives NULL for a face of
+		// only commas, and NULL must not be streamed)
 		char *tmpStr = ::strtok((char*) faceStr.c_str(), ",");
 
 		output << "<fontfamily><param>";
-		output << tmpStr;
+		if (tmpStr)
+			output << tmpStr;
 		output << "</param>";
 	}
 

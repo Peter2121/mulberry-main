@@ -22,6 +22,7 @@
 */
 
 #include "CWebDAVSession.h"
+#include "CStringUtils.h"		// strtok_r
 
 #include "CHTTPAuthorization.h"
 #include "CHTTPDataString.h"
@@ -52,6 +53,7 @@ CWebDAVSession::~CWebDAVSession()
 // Also check whether authorization is required
 bool CWebDAVSession::Initialise(const cdstring& host, const cdstring& base_uri)
 {
+	char* strtok_save = NULL;	// for strtok_r: strtok's position is shared by all threads
 	// Set host change
 	SetHost(host);
 	
@@ -117,7 +119,7 @@ bool CWebDAVSession::Initialise(const cdstring& host, const cdstring& base_uri)
 				cdstring dav_version = (*iter).second;
 
 				// Tokenize on commas
-				const char* p = ::strtok(dav_version.c_str_mod(), ",");
+				const char* p = ::strtok_r(dav_version.c_str_mod(), ",", &strtok_save);
 				while(p != NULL)
 				{
 					cdstring temp(p);
@@ -137,7 +139,7 @@ bool CWebDAVSession::Initialise(const cdstring& host, const cdstring& base_uri)
 					else if (temp == carddav::cHeaderAddressBook)
 						mVersion |= eCARDDAV;
 					
-					p = ::strtok(NULL, ",");
+					p = ::strtok_r(NULL, ",", &strtok_save);
 				}
 			}
 			SetServerType(mVersion);

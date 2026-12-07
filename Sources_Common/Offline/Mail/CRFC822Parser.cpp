@@ -788,7 +788,7 @@ void CRFC822Parser::ParseHeader(CLocalMessage* msg, char* str)
 			char* r = q++;
 			*r = 0;
 			while(*q == ' ') q++;
-			while(*--r == ' ') *r = 0;
+			while((r > line) && (*--r == ' ')) *r = 0;	// not before the line
 
 			switch(toupper(*line))
 			{
@@ -937,7 +937,7 @@ void CRFC822Parser::ParseHeader(CLocalAttachment* attach, char* str)
 			char* r = q++;
 			*r = 0;
 			while(*q == ' ') q++;
-			while(*--r == ' ') *r = 0;
+			while((r > line) && (*--r == ' ')) *r = 0;	// not before the line
 
 			// Only interested in Content-xxx headers
 			switch(toupper(*line))
@@ -1657,7 +1657,9 @@ CAddress* CRFC822Parser::ParseAddrSpec(char *string, char **ret)
 			string = end;		/* start of domain literal */
 			if ((end = ParseWord(string + 1, "]\\")) != NULL)
 			{
-				size_t len = ++end - string;
+				if (*end)		// past the ']', unless it is missing
+					++end;
+				size_t len = end - string;
 				cdstring dup(string, len);
 				adr->SetHost(dup);
 			}

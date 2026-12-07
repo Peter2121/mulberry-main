@@ -821,3 +821,16 @@ good, which section 8 advises against.
   key does, a default "move to Trash on delete" as other clients have, a
   confirmation for permanent deletion, the Trash chosen by hand when the
   server marks none, and the same keys in the message window.
+- **A persistent envelope cache for online IMAP mailboxes** (noted
+  2026-12-07): sorting a large mailbox by anything but the message number
+  needs every message's envelope; without server `SORT` (Gmail has none),
+  Mulberry downloads them into memory only (`CMbox::ValidSort`,
+  `CacheAllMessages`), asking first above the "Sort Warning" preference
+  (default 100), so every start asks or downloads again (an 8,008-message
+  Gmail INBOX). To do with the mailbox code refactoring: keep the envelopes,
+  flags and body structures of each mailbox on disk, keyed by UIDVALIDITY and
+  UID, and update them incrementally with `CONDSTORE`/`QRESYNC` (Gmail has
+  CONDSTORE) instead of downloading them again; "Allow Disconnected
+  Operations" keeps a copy for working offline only, not used as a cache
+  while connected. Workarounds today: a higher "Sort Warning", or sorting by
+  message number.

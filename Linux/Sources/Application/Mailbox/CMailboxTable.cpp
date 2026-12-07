@@ -1468,9 +1468,16 @@ bool CMailboxTable::RenderSelectionData(CMulSelectionData* seldata, Atom type)
 		// Add text of each message
 		for(CMessageList::const_iterator iter = msgs->begin(); iter != msgs->end(); iter++)
 		{
+			// The size warning and the reads run the event loop and network
+			// commands: a message removed meanwhile is skipped
+			if (!GetMbox()->IsFullOpen() || !GetMbox()->GetMessageIndex(*iter))
+				continue;
+
 			// Check message size first
 			if (!CMailControl::CheckSizeWarning(*iter))
 				return false;
+			if (!GetMbox()->IsFullOpen() || !GetMbox()->GetMessageIndex(*iter))
+				continue;
 
 			// Read in message first
 			CMailControl::BlockBusy(true);
@@ -1490,7 +1497,9 @@ bool CMailboxTable::RenderSelectionData(CMulSelectionData* seldata, Atom type)
 				throw;
 			}
 			CMailControl::BlockBusy(false);
-			
+			if (!GetMbox()->IsFullOpen() || !GetMbox()->GetMessageIndex(*iter))
+				continue;
+
 			// Add header to stream if required
 			if (CPreferences::sPrefs->saveMessageHeader.GetValue())
 				txt += (*iter)->GetHeader();

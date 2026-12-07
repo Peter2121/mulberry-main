@@ -517,6 +517,7 @@ void CLocalClient::_PostProcess()
 // Create a new mbox
 void CLocalClient::_CreateMbox(CMbox* mbox)
 {
+	char* strtok_save = NULL;	// for strtok_r: strtok's position is shared by all threads
 	StINETClientAction action(this, "Status::IMAP::Creating", "Error::IMAP::OSErrCreate", "Error::IMAP::NoBadCreate", mbox->GetName());
 	StLocalProcess process(this);
 
@@ -527,15 +528,15 @@ void CLocalClient::_CreateMbox(CMbox* mbox)
 			cdstring convert = LocalFileName(mbox->GetName(), mbox->GetDirDelim(), GetMboxOwner()->IsDisconnected());
 			cdstring mbox_name = mCWD;
 			cdstring dir_delim = os_dir_delim;
-			char* dir = ::strtok(convert.c_str_mod(), dir_delim);
-			char* next_dir = ::strtok(NULL, dir_delim);
+			char* dir = ::strtok_r(convert.c_str_mod(), dir_delim, &strtok_save);
+			char* next_dir = ::strtok_r(NULL, dir_delim, &strtok_save);
 			while(dir && next_dir)
 			{
 				mbox_name += dir;
 				::chkdir(mbox_name);
 				mbox_name += os_dir_delim;
 				dir = next_dir;
-				next_dir = ::strtok(NULL, dir_delim);
+				next_dir = ::strtok_r(NULL, dir_delim, &strtok_save);
 			}
 		}
 
@@ -1803,6 +1804,7 @@ void CLocalClient::_FetchItems(const ulvector& nums, bool uids, CMboxProtocol::E
 // Get header list from messages
 void CLocalClient::_ReadHeaders(const ulvector& nums, bool uids, const cdstring& hdrs)
 {
+	char* strtok_save = NULL;	// for strtok_r: strtok's position is shared by all threads
 	StINETClientAction action(this, "Status::IMAP::Fetching", "Error::IMAP::OSErrSelect", "Error::IMAP::NoBadSelect", GetCurrentMbox()->GetName());
 	StLocalProcess process(this);
 
@@ -1824,11 +1826,11 @@ void CLocalClient::_ReadHeaders(const ulvector& nums, bool uids, const cdstring&
 		if (!hdrs.empty())
 		{
 			cdstring temp(hdrs);
-			char* p = ::strtok(temp.c_str_mod(), " ");
+			char* p = ::strtok_r(temp.c_str_mod(), " ", &strtok_save);
 			while(p && *p)
 			{
 				hdrsvect.push_back(p);
-				p = ::strtok(NULL, " ");
+				p = ::strtok_r(NULL, " ", &strtok_save);
 			}
 		}
 

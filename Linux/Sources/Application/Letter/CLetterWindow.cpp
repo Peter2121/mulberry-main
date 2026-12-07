@@ -2056,16 +2056,24 @@ void CLetterWindow::SetDirty(bool dirty)
 	}
 }
 
+// The text after a header prefix, or the end of a line too short for it
+// (a truncated draft file): never past the end of the line
+static const char* AfterPrefix(const cdstring& line, const char* prefix)
+{
+	size_t prefix_len = ::strlen(prefix);
+	return line.c_str() + ((line.length() >= prefix_len) ? prefix_len : line.length());
+}
+
 void CLetterWindow::ReadTextFile(std::istream& input)
 {
 	// Get tos
 	cdstring txt;
 	::getline(input, txt);
-	mHeader->mToField->SetText(txt.c_str() + ::strlen(cHDR_TO));
+	mHeader->mToField->SetText(AfterPrefix(txt, cHDR_TO));
 
 	// Get ccs
 	::getline(input, txt);
-	mHeader->mCCField->SetText(txt.c_str() + ::strlen(cHDR_CC));
+	mHeader->mCCField->SetText(AfterPrefix(txt, cHDR_CC));
 	
 	// Make sure Cc is visible
 	if (!txt.empty() && !mHeaderState.mCcVisible)
@@ -2073,7 +2081,7 @@ void CLetterWindow::ReadTextFile(std::istream& input)
 
 	// Get bccs
 	::getline(input, txt);
-	mHeader->mBCCField->SetText(txt.c_str() + ::strlen(cHDR_BCC));
+	mHeader->mBCCField->SetText(AfterPrefix(txt, cHDR_BCC));
 
 	// Make sure Bcc is visible
 	if (!txt.empty() && !mHeaderState.mBccVisible)
@@ -2081,7 +2089,7 @@ void CLetterWindow::ReadTextFile(std::istream& input)
 
 	// Get subject
 	::getline(input, txt);
-	mHeader->mSubjectField->SetText(txt.c_str() + ::strlen(cHDR_SUBJECT));
+	mHeader->mSubjectField->SetText(AfterPrefix(txt, cHDR_SUBJECT));
 
 	// Check for files or content
 	::getline(input, txt);

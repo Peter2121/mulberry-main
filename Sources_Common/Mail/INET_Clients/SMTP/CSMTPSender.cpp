@@ -1603,6 +1603,7 @@ void CSMTPSender::SMTPInitCapability()
 // Receive capability data - handle continuations
 void CSMTPSender::SMTPReceiveCapability(char code)
 {
+	char* strtok_save = NULL;	// for strtok_r: strtok's position is shared by all threads
 	// Clear out existng capabilities before processing again
 	SMTPInitCapability();
 	
@@ -1617,8 +1618,8 @@ void CSMTPSender::SMTPReceiveCapability(char code)
 			throw CSMTPException(*mLineData);
 		}
 
-		// Look for capability
-		const char* p = mLineData + 4;
+		// Look for capability (a bare "250" has none: stay on its end)
+		const char* p = mLineData + ::strnlen(mLineData, 4);
 
 		// Punt to fist tag
 		while(*p && (*p == ' ')) p++;
@@ -1627,13 +1628,13 @@ void CSMTPSender::SMTPReceiveCapability(char code)
 			if (::strncmp(p, "AUTH", 4) == 0)
 			{
 				mAUTH = true;
-				const char* q = (p + 5);
-				char* r = ::strtok(const_cast<char*>(q), " ");
+				const char* q = p[4] ? (p + 5) : (p + 4);
+				char* r = ::strtok_r(const_cast<char*>(q), " ", &strtok_save);
 				while(r)
 				{
 					::strupper(r);
 					mAUTHTypes.push_back(r);
-					r = ::strtok(NULL, " ");
+					r = ::strtok_r(NULL, " ", &strtok_save);
 				}
 			}
 			else if (::strcmp(p, "DSN") == 0)

@@ -457,7 +457,17 @@ void CPreferencesDialog::AddPanel(CPrefsPanel* panel)
 {
 	panel->OnCreate();
 	panel->SetPrefs(&mCopyPrefs);
+
+	// JXCardFile makes each card elastic and fits it to the card area,
+	// 500x480 since the Accounts page was enlarged (OAUTH2-PLAN.md, task
+	// 3.2b): the 400x400 pages were stretched, and their elastic widgets
+	// with them (overlapping, misplaced).  Each page keeps its own size, at
+	// the top left of the card area.
+	const JCoordinate width = panel->GetFrameWidth();
+	const JCoordinate height = panel->GetFrameHeight();
 	mCards->AppendCard(panel);
+	panel->SetSizing(JXWidget::kFixedLeft, JXWidget::kFixedTop);
+	panel->SetSize(width, height);
 }
 
 // Set input panel

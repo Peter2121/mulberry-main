@@ -189,8 +189,9 @@ CAddressList::CAddressList(const char* txt, long txt_length, unsigned long capac
 			case '\r':
 			case '\n':
 			case ',':
-				// Tie off
-				*p++ = '\0';
+				// Tie off (at the end, stay on the terminator)
+				if (*p)
+					*p++ = '\0';
 
 				// Is there anyone there?
 				if (!::strlen(q))

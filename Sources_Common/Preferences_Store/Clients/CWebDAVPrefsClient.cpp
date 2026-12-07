@@ -248,6 +248,7 @@ void CWebDAVPrefsClient::_Tickle(bool force_tickle)
 // Find all options below this key
 void CWebDAVPrefsClient::_FindAllAttributes(const cdstring& entry)
 {
+	char* strtok_save = NULL;	// for strtok_r: strtok's position is shared by all threads
 	StINETClientAction action(this, "Status::IMSP::Getting", "Error::IMSP::OSErrGet", "Error::IMSP::NoBadGet");
 
 	cdstring option = cWILDCARD;
@@ -264,8 +265,8 @@ void CWebDAVPrefsClient::_FindAllAttributes(const cdstring& entry)
 		getline(is, line, 0);
 		
 		// Split into key & value
-		char* key = ::strtok(line.c_str_mod(), "=");
-		char* value = ::strtok(NULL, "\r\n");
+		char* key = ::strtok_r(line.c_str_mod(), "=", &strtok_save);
+		char* value = ::strtok_r(NULL, "\r\n", &strtok_save);
 
 		// Insert into map - ignore duplicates
 		if (key && ::strpmatch(key, option))

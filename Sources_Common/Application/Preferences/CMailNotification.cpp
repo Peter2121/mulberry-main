@@ -110,7 +110,9 @@ unsigned long CMailNotification::GetFavouriteIndex(const CPreferences* prefs) co
 {
 	// NB DO NOT user sMailAccountManager here as it may not be setup
 	
-	cdstring name = GetFavouriteID().c_str() + 1;
+	// Skip the leading '@', but not past the end of an empty ID
+	const cdstring& id = GetFavouriteID();
+	cdstring name = id.empty() ? cdstring() : cdstring(id.c_str() + 1);
 	bool user = (*GetFavouriteID().c_str() == '@');
 	unsigned long index = 0;
 	if (user)

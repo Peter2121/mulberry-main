@@ -241,6 +241,10 @@ int stradvtokcmp(char** s1, const char* s2)
 
 	size_t len2 = strlen(s2);
 
+	// Shorter than the test string: no match (and do not read past its end)
+	if (::strnlen(*s1, len2) < len2)
+		return -1;
+
 	// Look for break character at end of test string
 	char c = *((*s1) + len2);
 	if ((c == ' ') || (c == '\r') || (c == '\n') || (c == 0))
@@ -435,7 +439,9 @@ char* strgettokenstr(char** s1, const char* tokens, bool unescape)
 				// Nothing left so error
 				return NULL;
 			case '\\':
-				if (unescape)
+				// Skip the escaped char, but not a terminator after a
+				// trailing backslash
+				if (unescape && end[1])
 					end += 2;
 				else
 					end++;
@@ -936,13 +942,16 @@ char* FilterInLFs(const char* txt, bool dot_stuff)
 
 	while (*p)
 	{
+		// The char before (none at the start: txt[-1] is not ours)
+		char prev = (p > txt) ? *(p-1) : 0;
+
 		// CR or LF but not CRLF
 		if (((*p == '\r') && (*(p+1) != '\n')) ||
-			((*(p-1) != '\r') && (*p == '\n')))
+			((prev != '\r') && (*p == '\n')))
 			count++;
 
 		// Double period at start of line
-		if (dot_stuff && ((*p == '.') && ((*(p-1) == '\r') || (*(p-1) == '\n'))))
+		if (dot_stuff && ((*p == '.') && ((prev == '\r') || (prev == '\n'))))
 			count++;
 		p++;
 	}

@@ -408,11 +408,12 @@ void CMIMEContent::SetContent(const unsigned char* mime)
 // Set from mime type/subtype description
 void CMIMEContent::SetContent(const char* mime)
 {
+	char* strtok_save = NULL;	// for strtok_r: strtok's position is shared by all threads
 	// Make local c-string copy
 	char* txt = strdup_new(mime);
 
 	// Get first token and convert to lower
-	char* type_token = txt ? ::strtok(txt, " /") : NULL;
+	char* type_token = txt ? ::strtok_r(txt, " /", &strtok_save) : NULL;
 	if (!type_token || !*type_token)
 	{
 		delete[] txt;
@@ -435,7 +436,7 @@ void CMIMEContent::SetContent(const char* mime)
 
 	// Get subtype
 	EContentSubType subtype = eNoContentSubType;
-	char* subtype_token = ::strtok(NULL, " /");
+	char* subtype_token = ::strtok_r(NULL, " /", &strtok_save);
 	if (subtype_token)
 	{
 		::strlower(subtype_token);

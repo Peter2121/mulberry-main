@@ -1435,9 +1435,10 @@ void cdstring::ParseSExpression(cdstrmap& map) const
 	
 	map.clear();
 	
-	// Add each vector pair to map
-	for(cdstrvect::const_iterator iter = temp.begin(); iter != temp.end(); iter += 2)
-		map.insert(cdstrmap::value_type(*iter, *(iter+1)));
+	// Add each vector pair to map (a last item without its pair is ignored:
+	// stepping by 2 over an odd count went past the end)
+	for(cdstrvect::size_type i = 0; i + 1 < temp.size(); i += 2)
+		map.insert(cdstrmap::value_type(temp[i], temp[i + 1]));
 }
 
 // Parse S-Expression into list
@@ -1449,9 +1450,10 @@ void cdstring::ParseSExpression(char_stream& txt, cdstrmap& map, bool convert)
 	
 	map.clear();
 	
-	// Add each vector pair to map
-	for(cdstrvect::const_iterator iter = temp.begin(); iter != temp.end(); iter += 2)
-		map.insert(cdstrmap::value_type(*iter, *(iter+1)));
+	// Add each vector pair to map (a last item without its pair is ignored:
+	// stepping by 2 over an odd count went past the end)
+	for(cdstrvect::size_type i = 0; i + 1 < temp.size(); i += 2)
+		map.insert(cdstrmap::value_type(temp[i], temp[i + 1]));
 }
 
 // Create S_Expression from map
@@ -2094,8 +2096,9 @@ char* cdstring::FromModifiedUTF7(char* str, bool charset)
 							break;
 					}
 
-					// Punt past mUTF7 terminator
-					p++;
+					// Punt past mUTF7 terminator (missing at the end of the name)
+					if (*p)
+						p++;
 				}
 				else
 					sout.put(*p++);
@@ -2104,9 +2107,11 @@ char* cdstring::FromModifiedUTF7(char* str, bool charset)
 		}
 		catch(long /*ex*/)
 		{
-			// Use unmodified string
-			sout.clear();
-			sout.write(str, ::strlen(str));
+			// Use unmodified string: a copy, as the stream holds the partial
+			// output and no terminator
+			char* copy = new char[::strlen(str) + 1];
+			::strcpy(copy, str);
+			return copy;
 		}
 
 		return sout.str();
@@ -2440,7 +2445,8 @@ void cdstring::_allocate(const char* buf, size_type size)
 	_tidy();
 	if (buf != NULL)
 	{
-		size_type s = ::strlen(buf);
+		// With a size the buffer need not be terminated: never read past it
+		size_type s = (size == npos) ? ::strlen(buf) : ::strnlen(buf, size);
 		if ((size == npos) || (size > s))
 			size = s;
 		if (size != 0)
@@ -2469,7 +2475,8 @@ void cdstring::_append(const char* buf, size_type size)
 {
 	if (buf != NULL)
 	{
-		size_type s = ::strlen(buf);
+		// With a size the buffer need not be terminated: never read past it
+		size_type s = (size == npos) ? ::strlen(buf) : ::strnlen(buf, size);
 		if ((size == npos) || (size > s))
 			size = s;
 		if (size != 0)
