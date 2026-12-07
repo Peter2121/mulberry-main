@@ -85,6 +85,12 @@ public:
 	// "contacts"
 	static std::vector<std::string> ScopeGroups(const CINETAccount* acct);
 
+	// Debug switch (task 4.1): MULBERRY_OAUTH2_BREAK_TOKEN set (not "0")
+	// spoils the first token sent in this run, once (any protocol: mail,
+	// CalDAV, CardDAV), so that the server refuses it and the refresh path
+	// runs.  True for the token to spoil.
+	static bool SpoilThisToken();
+
 	// The request of an OAuth2 account; false with a readable message when
 	// it is not an OAuth2 account, or its provider or client is not found
 	static bool MakeRequest(const CINETAccount* acct, COAuth2Manager::Request& request, std::string& error);

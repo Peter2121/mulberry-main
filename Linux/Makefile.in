@@ -54,6 +54,8 @@ OBJS = \
 	../Sources_Common/OAuth2/COAuth2SecretMove$O \
 	Sources/Application/Other_Dialogs/COAuth2SignInDialog$O \
 	../Sources_Common/OAuth2/COAuth2Tokens$O \
+	../Sources_Common/OAuth2/COAuth2HTTP$O \
+	../Sources_Common/OAuth2/COAuth2BearerChallenge$O \
 	Sources/Application/General/CSplashScreen$O \
 	Sources/Application/General/CAboutDialog$O \
 	Sources/Application/General/CPeriodicCheck$O \
@@ -840,6 +842,7 @@ OBJS = \
 	../Sources_Common/HTTP/HTTPClient/CHTTPLogRedact$O \
 	../Sources_Common/HTTP/HTTPClient/CHTTPRequestResponse$O \
 	../Sources_Common/HTTP/HTTPClient/CHTTPAuthorizationBasic$O \
+	../Sources_Common/HTTP/HTTPClient/CHTTPAuthorizationBearer$O \
 	../Sources_Common/HTTP/HTTPClient/CHTTPAuthorizationDigest$O \
 	../Sources_Common/HTTP/HTTPClient/CHTTPDataString$O \
 	../Sources_Common/HTTP/HTTPClient/CHTTPDataFile$O \
@@ -1000,7 +1003,7 @@ clean:
 	-rm -rf $(OBJS) $(PROGRAM) $(KEYRING_TEST) $(KEYRING_TOOL) $(SECRET_SERVICE_TEST) $(SECRET_SERVICE_TOOL) \
 		$(STORE_CHOICE_TEST) $(MX_TEST) $(ASYNC_TEST) $(OAUTH2_PROVIDERS_TEST) \
 		$(OAUTH2_ACCOUNT_CLIENT_TEST) $(OAUTH2_CLIENT_SECRETS_TEST) $(OAUTH2_MANAGER_TEST) \
-		$(OAUTH2_SIGN_IN_TEST) $(OAUTH2_SECRET_MOVE_TEST) $(TEXT_INPUT_TEST) *~
+		$(OAUTH2_SIGN_IN_TEST) $(OAUTH2_SECRET_MOVE_TEST) $(TEXT_INPUT_TEST) $(OAUTH2_BEARER_TEST) *~
 
 #
 # Tests of the keyring file (CKeyringFile, OAUTH2-PLAN.md task 2.3): built
@@ -1222,9 +1225,23 @@ $(TEXT_INPUT_TEST): $(TEXT_INPUT_SOURCES) ../Sources_Common/Utilities/CTextInput
 check-text-input: $(TEXT_INPUT_TEST)
 	./$(TEXT_INPUT_TEST)
 
+#
+# OAuth2 over HTTP (task 5.1): the server's Bearer challenge and the step
+# after a 401 (oauth2bearer, no Mulberry or GUI dependencies)
+#
+OAUTH2_BEARER_TEST = oauth2-bearer-test$E
+OAUTH2_BEARER_SOURCES = ../Sources_Common/OAuth2/Tests/COAuth2BearerChallengeTest.cpp \
+	../Sources_Common/OAuth2/COAuth2BearerChallenge.cpp
+
+$(OAUTH2_BEARER_TEST): $(OAUTH2_BEARER_SOURCES) ../Sources_Common/OAuth2/COAuth2BearerChallenge.h
+	$(CXX) @CXXFLAGS@ -Wall -Wextra -I../Sources_Common/OAuth2 -o $@ $(OAUTH2_BEARER_SOURCES) @OAUTH2_TOOL_LIBS@
+
+check-oauth2-bearer: $(OAUTH2_BEARER_TEST)
+	./$(OAUTH2_BEARER_TEST)
+
 check: check-keyring check-store-choice check-secret-service check-mx-execution check-async check-oauth2-providers \
 	check-oauth2-account-client check-oauth2-client-secrets check-oauth2-manager check-oauth2-sign-in \
-	check-oauth2-secret-move check-text-input
+	check-oauth2-secret-move check-text-input check-oauth2-bearer
 
 distclean:
 	-$(MAKE) clean

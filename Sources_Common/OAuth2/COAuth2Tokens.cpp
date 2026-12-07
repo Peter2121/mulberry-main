@@ -31,6 +31,7 @@
 
 #include "oauth2/Sasl.h"
 
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -311,6 +312,17 @@ std::string COAuth2Tokens::ChooseMechanism(const std::vector<std::string>& provi
 		error += (iter == wanted.begin() ? "" : " or ") + *iter;
 	error += !forced.empty() ? " (chosen by OAUTH2_SASL in the environment)." : ".";
 	return std::string();
+}
+
+bool COAuth2Tokens::SpoilThisToken()
+{
+	static const bool sBreak = []()
+	{
+		const char* value = ::getenv(CAppIdentity::EnvironmentVariable("OAUTH2_BREAK_TOKEN").c_str());
+		return value != NULL && *value != 0 && std::string(value) != "0";
+	}();
+	static std::atomic<bool> sSpoiled(false);
+	return sBreak && !sSpoiled.exchange(true);
 }
 
 std::vector<std::string> COAuth2Tokens::ScopeGroups(const CINETAccount* acct)

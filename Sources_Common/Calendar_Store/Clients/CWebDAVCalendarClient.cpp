@@ -38,6 +38,7 @@
 #include "CPRECIS.h"
 #include "CTaskClasses.h"
 #include "CHTTPAuthorizationBasic.h"
+#include "CHTTPAuthorizationBearer.h"
 #include "CHTTPAuthorizationDigest.h"
 #include "CHTTPDataString.h"
 #include "CHTTPDefinitions.h"
@@ -1853,12 +1854,15 @@ void CWebDAVCalendarClient::DoSession(CHTTPRequestResponse* request)
 				// If we had authorization before, then chances are auth details are wrong - so delete and try again with new auth
 				if (HasAuthorization())
 				{
+					// A refused OAuth2 token is not shown: GetAuthorization() refreshes it,
+					// and shows the failure when there is nothing more to try
+					const bool bearer = dynamic_cast<CHTTPAuthorizationBearer*>(mAuthorization) != NULL;
 					delete mAuthorization;
 					mAuthorization = NULL;
 					
 					// Display error so user knows why the prompt occurs again - but not the first time
 					// as we might have a digest re-auth.
-					if (!first_time)
+					if (!first_time && !bearer)
 						DisplayHTTPError(request);
 				}
 
@@ -1935,6 +1939,16 @@ void CWebDAVCalendarClient::SetServerCapability(const cdstring& txt)
 
 CHTTPAuthorization* CWebDAVCalendarClient::GetAuthorization(bool first_time, const cdstrvect& www_authenticate)
 {
+	// OAuth2 (OAUTH2-PLAN.md, task 5.1): the Bearer token, before the user
+	// prompt (which has nothing to ask for OAuth2)
+	if (GetAccount()->GetAuthenticatorType() == CAuthenticator::eOAuth2)
+	{
+		mAuthUniqueness = GetAccount()->GetAuthenticator().GetUniqueness();
+		return mOAuth2HTTP.Authorize(GetAccount(), www_authenticate,
+			[this](bool pause) { INETPauseAction(pause); },
+			[this](const cdstring& entry) { mLog.LogEntry(entry); });
+	}
+
 	// Loop while trying to authentciate
 	CAuthenticator* acct_auth = GetAccount()->GetAuthenticator().GetAuthenticator();
 
@@ -1977,15 +1991,8 @@ CHTTPAuthorization* CWebDAVCalendarClient::GetAuthorization(bool first_time, con
 		case CAuthenticator::eSSL:
 			return NULL;					// Already authenticated via SSL - no additional authorization required
 
-		// Not supported yet (OAUTH2-PLAN.md): fail cleanly, as a cancelled
-		// sign-in, never falling back to a password
-		case CAuthenticator::eOAuth2:
-		{
-			CStopAlertRsrcTxtTask* task = new CStopAlertRsrcTxtTask("Error::INET::NoBadLogon",
-										CAuthenticator::OAuth2NotSupported(GetAccount()));
-			task->Go();
+		case CAuthenticator::eOAuth2:		// Handled above
 			return (CHTTPAuthorization*) -1;
-		}
 
 		// These ones do AUTHENTICATE processing via plugin
 		case CAuthenticator::ePlugin:

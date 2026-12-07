@@ -27,6 +27,7 @@
 #include "COptionsClient.h"
 #include "CWebDAVPropFindParser.h"
 #include "CWebDAVSession.h"
+#include "COAuth2HTTP.h"
 
 #include "XMLNode.h"
 
@@ -56,6 +57,7 @@ protected:
 	cdstring		mBaseRURL;
 	cdstrmap		mLockTokens;
 	cdstring		mAuthUniqueness;
+	COAuth2HTTPAuthorizer	mOAuth2HTTP;		// OAuth2 accounts (OAUTH2-PLAN.md, task 5.1)
 
 	virtual tcp_port GetDefaultPort();						// Get default port;
 

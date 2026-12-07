@@ -25,6 +25,7 @@
 #include "CStringUtils.h"		// strtok_r
 
 #include "CHTTPAuthorization.h"
+#include "CHTTPAuthorizationBearer.h"
 #include "CHTTPDataString.h"
 #include "CHTTPRequestResponse.h"
 
@@ -77,11 +78,15 @@ bool CWebDAVSession::Initialise(const cdstring& host, const cdstring& base_uri)
 			// If we had authorization before, then chances are auth details are wrong - so delete and try again with new auth
 			if (HasAuthorization())
 			{
+				// A refused OAuth2 token is not shown: GetAuthorization() refreshes it,
+				// and shows the failure when there is nothing more to try
+				const bool bearer = dynamic_cast<CHTTPAuthorizationBearer*>(mAuthorization) != NULL;
 				delete mAuthorization;
 				mAuthorization = NULL;
 				
 				// Display error so user knows why the prompt occurs again
-				DisplayHTTPError(request.get());
+				if (!bearer)
+					DisplayHTTPError(request.get());
 			}
 
 			// Get authorization object (prompt the user) and redo the request

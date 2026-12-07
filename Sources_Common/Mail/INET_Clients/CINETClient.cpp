@@ -1560,20 +1560,6 @@ bool NotConnected(const cdstring& text)
 	return ::strstrnocase(text.c_str(), "authenticated but not connected") != NULL;
 }
 
-// Debug switch (task 4.1): MULBERRY_OAUTH2_BREAK_TOKEN set (not "0") spoils
-// the first token sent in this run, once, so that the server refuses it and
-// the refresh path runs
-bool SpoilThisToken()
-{
-	static const bool sBreak = []()
-	{
-		const char* value = ::getenv(CAppIdentity::EnvironmentVariable("OAUTH2_BREAK_TOKEN").c_str());
-		return value != NULL && *value != 0 && ::strcmp(value, "0") != 0;
-	}();
-	static std::atomic<bool> sSpoiled(false);
-	return sBreak && !sSpoiled.exchange(true);
-}
-
 } // namespace
 
 // OAuth2 (OAUTH2-PLAN.md, task 4.1): one SASL XOAUTH2 exchange with the token
@@ -1624,7 +1610,7 @@ void CINETClient::DoOAuth2Authentication()
 	const char* mechanism = (chosen == oauth2::cSaslOAuthBearer) ? oauth2::cSaslOAuthBearer : oauth2::cSaslXOAuth2;
 
 	std::string access_token = mOAuth2Token;
-	if (SpoilThisToken())
+	if (COAuth2Tokens::SpoilThisToken())
 	{
 		access_token += "-spoiled";
 		mLog.LogEntry("OAuth2: debug: this token is spoiled on purpose (OAUTH2_BREAK_TOKEN in the environment)");
