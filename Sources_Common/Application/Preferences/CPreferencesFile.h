@@ -134,6 +134,11 @@ public:
 				{ mPasswordsHeld = 0; }
 
 			void	SavePrefs(bool verify, bool force_dirty);	// Save prefs in file
+
+			// No dialog at all while saving (the emergency save when the
+			// process ends on SIGTERM or with the X server gone)
+	static	void	SetQuietSave(bool quiet)
+				{ sQuietSave = quiet; }
 			void	SaveOriginalLocal();
 			bool	ReadPrefs(NumVersion vers_app,
 								NumVersion& vers_prefs);					// Read prefs from file
@@ -160,6 +165,9 @@ private:
 #endif
 
 private:
+	static	bool	sQuietSave;
+	static	bool	sHeldWarned;		// the "not saved" warning shown this session
+
 			void	InitMap();
 
 			void	AskForRemoteSet();

@@ -71,6 +71,7 @@ CPreferences* CPreferences::sPrefs = NULL;
 //CPreferences* CPreferences::sPrefs = new CPreferences;
 CPreferences* CPreferences::sPrefs = NULL;
 #endif
+long CPreferences::sWindowStatesChanged = 0;
 
 cdstring CPreferences::sFromAddr;
 
@@ -1351,8 +1352,10 @@ void CPreferences::RenameAccount(CINETAccount* acct, const cdstring& new_acct)
 			cdstring name = (*iter)->GetName();
 			if (::strncmp(name.c_str(), old_name.c_str(), old_name.length()) == 0)
 			{
+				// The new account name and the same mailbox (it was set to
+				// the bare account name: every view of the account was lost)
 				cdstring copy = new_name + &name.c_str()[old_name.length()];
-				(*iter)->GetName() = new_acct;
+				(*iter)->GetName() = copy;
 				mMailboxWindowInfo.SetDirty();
 			}
 		}

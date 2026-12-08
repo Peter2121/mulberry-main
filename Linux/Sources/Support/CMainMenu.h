@@ -137,7 +137,7 @@ public:
 				kCalendarGotoToday, kCalendarGotoDate};
 
 	enum {kWindowsCascade = 1, kWindowsTileHor, kWindowsTileVert, 
-	      kWindowsSaveDefault, kWindowsResetToDefault, kWindowsExpandHeader, kWindowsShowParts, kWindowsShowQuickSearch,
+	      kWindowsSaveDefault, kWindowsResetToDefault, kWindowsFitToScreen, kWindowsExpandHeader, kWindowsShowParts, kWindowsShowQuickSearch,
 		  kWindowsToolbars, kWindowsLayout, kWindowsShowList, kWindowsShowItems, kWindowsShowPreview,\
 		  kWindowsOptions, kWindowsStatus, kWindowsDynamicStart};
 	enum {kToolbarsButtons = 1, kToolbarsSmall, kToolbarsIcons, kToolbarsCaptions, kToolbarsBoth};

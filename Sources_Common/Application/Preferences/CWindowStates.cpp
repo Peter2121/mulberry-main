@@ -211,6 +211,42 @@ bool SColumnInfo::SetInfo_Old(const char** descriptors, long max, long max_value
 
 #pragma mark ____________________________CWindowState
 
+namespace
+{
+
+// The entry saved for the screen size nearest to the current one (the same
+// size first); only the entries for which usable() is true; end() if none.
+// The screen size is that of the whole X desktop: it changes with a monitor
+// attached or not, so a view saved with two monitors must still be found on
+// the laptop's own screen.
+template <class Map, class Usable>
+typename Map::const_iterator NearestScreenEntry(const Map& map, long width, long height, Usable usable)
+{
+	typename Map::const_iterator best = map.end();
+	long best_distance = 0;
+	for(typename Map::const_iterator iter = map.begin(); iter != map.end(); iter++)
+	{
+		if (!usable(*iter))
+			continue;
+		const long distance = ::labs((*iter).GetWidth() - width) + ::labs((*iter).GetHeight() - height);
+		if ((best == map.end()) || (distance < best_distance))
+		{
+			best = iter;
+			best_distance = distance;
+		}
+	}
+	return best;
+}
+
+// A window rect that was really saved (a 3-pane view saves an empty one)
+bool HasRect(const CWindowState::CScreenWindowSize& entry)
+{
+	return (entry.GetData().left != 0) || (entry.GetData().right != 0) ||
+			(entry.GetData().top != 0) || (entry.GetData().bottom != 0);
+}
+
+}
+
 CWindowState::CWindowState()
 {
 	ResetRect();
@@ -260,6 +296,13 @@ CWindowState* CWindowState::FindInList(const CWindowStateArray& list) const
 	return NULL;
 }
 
+// A view's saved state is never removed, and keeps everything that was set
+// in it: before, it was removed (for every screen size) as soon as the state
+// saved for the current screen looked like the default, and the entries
+// equal to the default were pruned. A view then fell back to the default as
+// soon as the default changed, or after one session on another screen size,
+// where the default was shown and saved back (all mailbox and address book
+// views reset).
 bool CWindowState::MergeToList(CWindowStateArray& list, const CWindowState& default_state, bool& list_changed)
 {
 	// Prime results
@@ -272,29 +315,7 @@ bool CWindowState::MergeToList(CWindowStateArray& list, const CWindowState& defa
 	{
 		// Merge new with old
 		list_changed = old_state->Merge(*this);
-		if (!list_changed)
-			return false;
-
-		// Prune unwanted items
-		PruneDefaults(default_state);
-
-		// Compare with default
-		if (PartialCompare(default_state))
-		{
-			// Remove from list if the same
-			CWindowStateArray::iterator found = std::find(list.begin(), list.end(), old_state);
-			if (found != list.end())
-			{
-				list.erase(found);
-				delete old_state;
-				return false;
-			}
-			else
-				return false;
-		}
-		else
-			// Just changed original item
-			return false;
+		return false;
 	}
 	else
 	{
@@ -306,9 +327,6 @@ bool CWindowState::MergeToList(CWindowStateArray& list, const CWindowState& defa
 		}
 		else
 		{
-			// Prune unwanted items
-			PruneDefaults(default_state);
-
 			// Now add new item to list
 			list.push_back(this);
 			list_changed = true;
@@ -399,8 +417,14 @@ const Rect& CWindowState::GetBestRect(const CWindowState& default_state)
 	// Get dimensions of current screen
 	CScreenWindowSize screen;
 
+	// This item's own bounds first, for the nearest screen size (they win
+	// over the default's, even the default's for this very size)
+	CScreenMap::const_iterator found = NearestScreenEntry(mBounds, screen.GetWidth(), screen.GetHeight(), HasRect);
+	if (found != mBounds.end())
+		return (*found).GetData();
+
 	// See if exact match in this item
-	CScreenMap::const_iterator found = GetExactRect(screen);
+	found = GetExactRect(screen);
 	if (found != mBounds.end())
 		return (*found).GetData();
 
@@ -428,6 +452,17 @@ const Rect& CWindowState::GetBestRect(const CWindowState& default_state)
 	// Nothing close was found => create based on current size
 	ResetRect();
 	return (*GetExactRect(screen)).GetData();
+}
+
+bool CWindowState::GetBestScreenSize(long& width, long& height) const
+{
+	CScreenWindowSize screen;
+	CScreenMap::const_iterator found = NearestScreenEntry(mBounds, screen.GetWidth(), screen.GetHeight(), HasRect);
+	if (found == mBounds.end())
+		return false;
+	width = (*found).GetWidth();
+	height = (*found).GetHeight();
+	return true;
 }
 
 CWindowState::CScreenMap::const_iterator CWindowState::GetExactRect(const CScreenWindowSize& comp) const
@@ -732,8 +767,15 @@ const CColumnInfoArray& CTableWindowState::GetBestColumnInfo(const CTableWindowS
 	// Get dimensions of current screen
 	CScreenColumnInfo screen;
 
+	// This item's own columns first, for the nearest screen size (they win
+	// over the default's, even the default's for this very size)
+	CColumnMap::const_iterator found = NearestScreenEntry(mColumnMap, screen.GetWidth(), screen.GetHeight(),
+															[](const CScreenColumnInfo& entry) { return !entry.GetData().empty(); });
+	if (found != mColumnMap.end())
+		return (*found).GetData();
+
 	// See if exact match in this item
-	CColumnMap::const_iterator found = GetExactColumnInfo(screen);
+	found = GetExactColumnInfo(screen);
 	if (found != mColumnMap.end())
 		return (*found).GetData();
 

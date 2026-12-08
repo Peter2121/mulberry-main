@@ -83,6 +83,9 @@ void CPeriodicCheck::Perform(const Time delta, Time* maxSleepTime)
 		// Check calendar alerts
 		calstore::CCalendarNotifier::sCalendarNotifier.Poll();
 
+		// Window states changed a while ago: the preferences written
+		CMulberryApp::sApp->SavePrefsAfterStateChange();
+
 		// Check for async alerts
 		if (CMailControl::HasAlert())
 		{

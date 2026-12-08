@@ -28,6 +28,7 @@
 #include <JPoint.h>
 #include <JRect.h>
 #include <JXDisplay.h>
+#include <jXGlobals.h>
 
 #include "CUnicodeFilter.h"
 #include "CSmileySubs.h"
@@ -348,37 +349,38 @@ void ResizeWindowBy(JXWindow* pWnd, int dx, int dy, bool redraw)
 		pWnd->Refresh();
 }
 
-// Make sure some portion of title bar is on screen
+// (Was: make sure some portion of title bar is on screen)
+// A window restored from the preferences kept on the screen: no larger than
+// the desktop, and moved into it (it was not done on X: a window saved with
+// an external monitor came back outside the laptop's screen, or larger).
+// The desktop is the X root window: with two monitors of different sizes,
+// part of it is not on any monitor.
 void RectOnScreen(JRect& rect)
 {
-#if NOTYET
-	// Get task bar pos and see if at top
-	CRect desktop;
-	::SystemParametersInfo(SPI_GETWORKAREA, 0, (Rect*) desktop, 0);
-	desktop.right -= 32;
-	desktop.bottom -= 32;
+	if (rect.IsEmpty())
+		return;
+	const JRect desktop = JXGetApplication()->GetCurrentDisplay()->GetBounds();
+	if (desktop.IsEmpty())
+		return;
 
-	POINT pt;
-	pt.x = rect.left;
-	pt.y = rect.top;
+	// Not larger than the desktop
+	if (rect.width() > desktop.width())
+		rect.right = rect.left + desktop.width();
+	if (rect.height() > desktop.height())
+		rect.bottom = rect.top + desktop.height();
 
-	if (!desktop.PtInRect(pt))
-	{
-		POINT diff = {0, 0};
-
-		if (rect.left < desktop.left)
-			diff.x = desktop.left - rect.left;
-		else if (rect.left > desktop.right)
-			diff.x = desktop.right - rect.left;
-
-		if (rect.top < desktop.top)
-			diff.y = desktop.top - rect.top;
-		else if (rect.top > desktop.bottom)
-			diff.y = desktop.bottom - rect.top;
-		
-		rect.OffsetRect(diff);
-	}
-#endif
+	// Inside it
+	JCoordinate dx = 0;
+	if (rect.right > desktop.right)
+		dx = desktop.right - rect.right;
+	if (rect.left + dx < desktop.left)
+		dx = desktop.left - rect.left;
+	JCoordinate dy = 0;
+	if (rect.bottom > desktop.bottom)
+		dy = desktop.bottom - rect.bottom;
+	if (rect.top + dy < desktop.top)
+		dy = desktop.top - rect.top;
+	rect.Shift(dx, dy);
 }
 
 cdstring GetNumericFormat(unsigned long number)

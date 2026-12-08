@@ -65,6 +65,10 @@ public:
 
 	const Rect& GetBestRect(const CWindowState& default_state);
 
+	// The screen size of the saved bounds nearest to the current screen
+	// (false when no bounds were saved)
+	bool GetBestScreenSize(long& width, long& height) const;
+
 	EWindowState GetState() const
 		{ return mState; }
 

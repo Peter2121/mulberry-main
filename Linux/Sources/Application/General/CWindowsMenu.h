@@ -59,6 +59,10 @@ public:
 	static JXWindowDirector* GetWindow(SInt16 item_num);
 
 	static void			UpdateMenu(JXTextMenu* menu);
+
+	// The open windows (Fit Windows to Screen)
+	static const std::vector<JXWindowDirector*>& GetWindows()
+		{ return sWindowList; }
 	static void			UpdateMenuItem(CCommander::CCmdUI* cmdui);
 };
 

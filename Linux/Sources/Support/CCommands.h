@@ -437,6 +437,9 @@ enum
 	DECLARE_ENUM(CommandMailboxMatchSubject)
 	DECLARE_ENUM(CommandMailboxMatchDate)
 
+	// Added at the end: the values before are kept
+	DECLARE_ENUM(WindowsFitToScreen)
+
 	eCommandLast
 };
 
@@ -845,6 +848,8 @@ enum
 	DECLARE_STR(CommandMailboxMatchFrom)
 	DECLARE_STR(CommandMailboxMatchSubject)
 	DECLARE_STR(CommandMailboxMatchDate)
+
+	DECLARE_STR(WindowsFitToScreen)
 
 	static unsigned long CommandToCmd(const char* cmdname);
 };

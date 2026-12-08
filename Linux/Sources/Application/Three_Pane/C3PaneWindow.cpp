@@ -31,6 +31,8 @@
 #include "CMenuBar.h"
 #include "CMulberryApp.h"
 #include "CMulberryCommon.h"
+
+#include <JXDisplay.h>
 #include "CMulberryWMClass.h"
 #include "CPasswordManager.h"
 #include "CPreferences.h"
@@ -1258,6 +1260,11 @@ void C3PaneWindow::ResetState(bool force)
 
 	// Do not set if empty
 	JRect set_rect = state->GetBestRect(CPreferences::sPrefs->m3PaneWindowDefault.GetValue());
+
+	// Windows fitted to a much smaller screen: the main window fills it
+	if (CMulberryApp::sFitToScreen)
+		set_rect = CMulberryApp::sApp->GetCurrentDisplay()->GetBounds();
+
 	if (!set_rect.IsEmpty())
 	{
 		// Clip to screen

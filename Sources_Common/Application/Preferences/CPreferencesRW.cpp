@@ -38,6 +38,8 @@
 #include "CURL.h"
 #include "CUtils.h"
 
+#include <ctime>
+
 #include "CMIMESupport.h"
 
 #if __dest_os != __linux_os
@@ -2147,9 +2149,13 @@ void CPreferences::AddServerWindowInfo(CServerWindowState* state)
 	if (!added)
 		delete state;
 
-	// Mark as changed
+	// Mark as changed (and to be written soon)
 	if (list_changed)
+	{
 		mServerWindowInfo.SetDirty();
+		if (this == sPrefs)
+			sWindowStatesChanged = (long) ::time(NULL);
+	}
 }
 
 // Get server window info
@@ -2175,9 +2181,13 @@ void CPreferences::AddMailboxWindowInfo(CMailboxWindowState* state)
 	if (!added)
 		delete state;
 
-	// Mark as changed
+	// Mark as changed (and to be written soon)
 	if (list_changed)
+	{
 		mMailboxWindowInfo.SetDirty();
+		if (this == sPrefs)
+			sWindowStatesChanged = (long) ::time(NULL);
+	}
 }
 
 // Get mailbox window info
@@ -2203,9 +2213,13 @@ void CPreferences::AddAddressBookWindowInfo(CNewAddressBookWindowState* state)
 	if (!added)
 		delete state;
 
-	// Mark as changed
+	// Mark as changed (and to be written soon)
 	if (list_changed)
+	{
 		mNewAddressBookWindowInfo.SetDirty();
+		if (this == sPrefs)
+			sWindowStatesChanged = (long) ::time(NULL);
+	}
 }
 
 // Get address book window info
@@ -2231,9 +2245,13 @@ void CPreferences::AddCalendarWindowInfo(CCalendarWindowState* state)
 	if (!added)
 		delete state;
 
-	// Mark as changed
+	// Mark as changed (and to be written soon)
 	if (list_changed)
+	{
 		mCalendarWindowInfo.SetDirty();
+		if (this == sPrefs)
+			sWindowStatesChanged = (long) ::time(NULL);
+	}
 }
 
 // Get address book window info

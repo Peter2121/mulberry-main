@@ -258,6 +258,49 @@ void CTableView::ResetColumns(const CColumnInfoArray& newCols)
 			mTitles->SetColWidth(info.column_width, col, col);
 		mTable->SetColWidth(info.column_width, col, col);
 	}
+
+	// Windows fitted to a much smaller screen (for the session): columns set
+	// on a wider one made to fit
+	if (CMulberryApp::sFitToScreen)
+		FitColumns();
+}
+
+// The columns made narrower, in proportion, so that all are in the visible
+// width (the narrow ones, icons and flags, kept); nothing when they fit. The
+// widths are saved for this screen size: those of the wider screen are kept
+void CTableView::FitColumns()
+{
+	const JCoordinate visible = mTable->GetApertureWidth();
+	if ((visible <= 0) || mColumnInfo.empty())
+		return;
+
+	const long cNarrow = 24;
+	long total = 0;
+	long narrow = 0;
+	for(CColumnInfoArray::const_iterator iter = mColumnInfo.begin(); iter != mColumnInfo.end(); iter++)
+	{
+		total += (*iter).column_width;
+		if ((*iter).column_width <= cNarrow)
+			narrow += (*iter).column_width;
+	}
+	if ((total <= visible) || (total - narrow <= 0) || (visible <= narrow))
+		return;
+
+	const double factor = double(visible - narrow) / double(total - narrow);
+	TableIndexT col = 0;
+	for(CColumnInfoArray::iterator iter = mColumnInfo.begin(); iter != mColumnInfo.end(); iter++)
+	{
+		col++;
+		if ((*iter).column_width <= cNarrow)
+			continue;
+		long width = long((*iter).column_width * factor);
+		if (width < cNarrow)
+			width = cNarrow;
+		(*iter).column_width = width;
+		if (mTitles != NULL)
+			mTitles->SetColWidth(width, col, col);
+		mTable->SetColWidth(width, col, col);
+	}
 }
 
 // Sync column state with current set

@@ -101,6 +101,7 @@ public:
 	virtual void	ResetState(bool force = false) = 0;			// Reset window state
 	virtual void	ResetColumns(const CColumnInfoArray& newCols);	// Reset column state
 	virtual void	SyncColumns();								// Sync column state with current set
+			void	FitColumns();								// Columns narrowed to the visible width
 	virtual void	SaveState(void) {}							// Save current state in prefs
 	virtual void	SaveDefaultState(void) = 0;					// Save current state as default
 

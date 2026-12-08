@@ -429,6 +429,8 @@ DECLARE_CMD(CommandMailboxMatchFrom)
 DECLARE_CMD(CommandMailboxMatchSubject)
 DECLARE_CMD(CommandMailboxMatchDate)
 
+DECLARE_CMD(WindowsFitToScreen)
+
 struct SCommandMap
 {
 	const char* title;
@@ -842,6 +844,8 @@ static SCommandMap sCmdMap[] =
 	DECLARE_MAP(CommandMailboxMatchFrom)
 	DECLARE_MAP(CommandMailboxMatchSubject)
 	DECLARE_MAP(CommandMailboxMatchDate)
+
+	DECLARE_MAP(WindowsFitToScreen)
 
 	{NULL, 0}
 };

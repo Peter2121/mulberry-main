@@ -145,6 +145,9 @@ extern void Read_Str(LStream* stream, cdstring& str);
 
 // C O N S T R U C T I O N / D E S T R U C T I O N  M E T H O D S
 
+bool CPreferencesFile::sQuietSave = false;
+bool CPreferencesFile::sHeldWarned = false;
+
 // Default constructor
 CPreferencesFile::CPreferencesFile(bool default_file, bool remote_file)
 {
@@ -351,6 +354,19 @@ void CPreferencesFile::SavePrefs(bool verify, bool force_dirty)
 	{
 		std::fprintf(stderr, "%s: preferences not saved: the file still holds %lu passwords to move to a keyring\n",
 			CAppIdentity::Get().name.c_str(), mPasswordsHeld);
+
+		// Said once in the session (not only on stderr): nothing changed in
+		// it, the views of mailboxes and address books included, is kept
+		if (!sQuietSave && !sHeldWarned)
+		{
+			sHeldWarned = true;
+			cdstring msg = "The preferences cannot be saved: the preferences file still holds ";
+			msg += cdstring(mPasswordsHeld);
+			msg += " password(s) that could not be moved to the system keyring. Nothing changed in this "
+				"session (settings, layout of the mailbox and address book views) will be kept. "
+				"Make sure that the system keyring is available, then restart the application.";
+			CErrorHandler::PutStopAlert(msg);
+		}
 		return;
 	}
 
@@ -557,7 +573,8 @@ void CPreferencesFile::SavePrefs(bool verify, bool force_dirty)
 		CLOG_LOGCATCH(CFileException&);
 
 		//Do error alert
-		CErrorHandler::PutFileErrAlertRsrc("Alerts::Preferences::CannotSavePrefs", ex);
+		if (!sQuietSave)
+			CErrorHandler::PutFileErrAlertRsrc("Alerts::Preferences::CannotSavePrefs", ex);
 		
 		//Close file if open; the new file is removed, the old one unchanged
 		if (!mRemoteFile) {
@@ -573,7 +590,8 @@ void CPreferencesFile::SavePrefs(bool verify, bool force_dirty)
 		CLOG_LOGCATCH(...);
 
 		//Do error alert
-		CErrorHandler::PutStopAlertRsrc("Alerts::Preferences::CannotSavePrefs");
+		if (!sQuietSave)
+			CErrorHandler::PutStopAlertRsrc("Alerts::Preferences::CannotSavePrefs");
 		
 		//Close file if open; the new file is removed, the old one unchanged
 		if (!mRemoteFile) {

@@ -65,6 +65,7 @@ public:
 	static CMulberryMDIServer*	sMDIServer;		// MDI server
 	static bool					mQuitting;
 	static int					sExitStatus;	// Of the process: non-zero when it cannot start (task 3.2a)
+	static bool					sFitToScreen;	// Windows fitted to a much smaller screen, for the session
 
 	CMulberryApp(int *argc, char* argv[]);
 	virtual ~CMulberryApp();
@@ -75,6 +76,20 @@ public:
 protected:
 	virtual void	ReceiveWithFeedback(JBroadcaster* sender, Message* message);
 	virtual void	CleanUpBeforeSuddenDeath(const JXDocumentManager::SafetySaveReason reason);
+
+public:
+	// Windows and columns fitted to the screen (Windows menu, --fit-windows)
+			void	FitWindowsToScreen();
+
+	// The preferences written some seconds after a window state changed
+	// (from the periodic check), so that a crash, a kill or the end of the
+	// session does not lose the views set before
+			void	SavePrefsAfterStateChange();
+
+protected:
+			void	SyncOpenViewStates();			// open views' states into the preferences
+			bool	SavePrefsQuietly();				// write them without any dialog (false: not a local file)
+			void	CheckScreenSize();				// at start: offer to fit to a much smaller screen
 
 public:
 	static HFont		sAppFont;			// Font for controls

@@ -63,6 +63,12 @@
 #include "CPreferencesDialog.h"
 #include "CPreferenceKeys.h"
 #include "CPreferencesFile.h"
+#include "CAddressBookView.h"
+#include "CCalendarView.h"
+#include "CMailboxView.h"
+#include "CServerView.h"
+
+#include <algorithm>
 #include "CRemotePrefsSets.h"
 #include "CRFC822.h"
 #include "CRulesWindow.h"
@@ -112,6 +118,7 @@ CMulberryApp* CMulberryApp::sApp = NULL;
 CMulberryMDIServer*	CMulberryApp::sMDIServer = NULL;
 bool CMulberryApp::mQuitting = false;
 int CMulberryApp::sExitStatus = 0;
+bool CMulberryApp::sFitToScreen = false;
 
 extern cdstring openpreffile;
 extern cdstrvect openurls;
@@ -337,6 +344,16 @@ void CMulberryApp::CommandLine(const JPtrArray<JString>& argList)
 				CErrorHandler::PutNoteAlertRsrc("Alerts::General::NoKeyringIgnored");
 		}
 
+		// --fit-windows : the windows and columns fitted to the screen (much
+		// smaller than the one they were arranged on), without asking
+		else if (arg == "--fit-windows")
+		{
+			if (!startedYet)
+				sFitToScreen = true;
+			else
+				FitWindowsToScreen();
+		}
+
 		// Bare mailto:/webcal: URL (no -u flag) — desktop handlers pass these directly
 		else if (arg.BeginsWith("mailto:") || arg.BeginsWith("webcal:"))
 		{
@@ -475,6 +492,165 @@ void CMulberryApp::CleanUpBeforeSuddenDeath(const JXDocumentManager::SafetySaveR
 	unsigned long recovered = CLetterWindow::SaveAllTemporary();
 	if (recovered > 0)
 		cerr << "[Mulberry]: Saved " << recovered << " open drafts for recovery." << std::endl;
+
+	// The preferences, as at a normal quit: on SIGTERM (system shutdown, end
+	// of the session) the open views' states first, the X server being still
+	// there; with the X server gone, as they are. Not after an assert (the
+	// memory may be damaged: the file on disk is better kept as it is)
+	if ((reason == JXDocumentManager::kKillSignal) || (reason == JXDocumentManager::kServerDead))
+	{
+		try
+		{
+			if (reason == JXDocumentManager::kKillSignal)
+				SyncOpenViewStates();
+			if (SavePrefsQuietly())
+				cerr << "[Mulberry]: Saved the preferences before exiting." << std::endl;
+		}
+		catch (...)
+		{
+			CLOG_LOGCATCH(...);
+		}
+	}
+}
+
+// The states of the open mailbox, address book and calendar views copied
+// into the preferences (as when they are closed)
+void CMulberryApp::SyncOpenViewStates()
+{
+	{
+		cdmutexprotect<CMailboxView::CMailboxViewList>::lock _lock(CMailboxView::sMailboxViews);
+		for(CMailboxView::CMailboxViewList::iterator iter = CMailboxView::sMailboxViews->begin(); iter != CMailboxView::sMailboxViews->end(); iter++)
+			(*iter)->SaveState();
+	}
+	{
+		cdmutexprotect<CAddressBookView::CAddressBookViewList>::lock _lock(CAddressBookView::sAddressBookViews);
+		for(CAddressBookView::CAddressBookViewList::iterator iter = CAddressBookView::sAddressBookViews->begin(); iter != CAddressBookView::sAddressBookViews->end(); iter++)
+			(*iter)->SaveState();
+	}
+	{
+		cdmutexprotect<CCalendarView::CCalendarViewList>::lock _lock(CCalendarView::sCalendarViews);
+		for(CCalendarView::CCalendarViewList::iterator iter = CCalendarView::sCalendarViews->begin(); iter != CCalendarView::sCalendarViews->end(); iter++)
+			(*iter)->SaveState();
+	}
+}
+
+// The current preferences written to their local file, without any dialog
+// (remote preferences: only at quit, as before)
+bool CMulberryApp::SavePrefsQuietly()
+{
+	if ((sCurrentPrefsFile == NULL) || (CPreferences::sPrefs == NULL) ||
+		sCurrentPrefsFile->IsRemote() || sCurrentPrefsFile->IsDefault())
+		return false;
+
+	CPreferencesFile::SetQuietSave(true);
+	try
+	{
+		sCurrentPrefsFile->SetPrefs(CPreferences::sPrefs);
+		sCurrentPrefsFile->SavePrefs(false, false);
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+	}
+	CPreferencesFile::SetQuietSave(false);
+	return true;
+}
+
+// Windows and columns fitted to the screen, for the rest of the session:
+// every window inside it, the main (3-pane) window filling it, and the
+// columns of the open views narrowed to their visible width (as those of
+// the views opened later). The arrangement for the larger screen is kept:
+// the window states are saved per screen size.
+void CMulberryApp::FitWindowsToScreen()
+{
+	sFitToScreen = true;
+	const JRect desktop = GetCurrentDisplay()->GetBounds();
+
+	JXWindowDirector* main_window = (C3PaneWindow::s3PaneWindow != NULL) ? static_cast<JXWindowDirector*>(C3PaneWindow::s3PaneWindow) : NULL;
+	std::vector<JXWindowDirector*> windows = CWindowsMenu::GetWindows();
+	if ((main_window != NULL) && (std::find(windows.begin(), windows.end(), main_window) == windows.end()))
+		windows.push_back(main_window);
+	for(std::vector<JXWindowDirector*>::const_iterator iter = windows.begin(); iter != windows.end(); iter++)
+	{
+		JXWindow* window = (*iter)->GetWindow();
+		JRect rect = desktop;
+		if (*iter != main_window)
+		{
+			const JPoint p = window->GetDesktopLocation();
+			rect = JRect(p.y, p.x, p.y + window->GetFrameHeight(), p.x + window->GetFrameWidth());
+		}
+		::RectOnScreen(rect);
+		window->Place(rect.left, rect.top);
+		window->SetSize(rect.width(), rect.height());
+	}
+
+	{
+		cdmutexprotect<CMailboxView::CMailboxViewList>::lock _lock(CMailboxView::sMailboxViews);
+		for(CMailboxView::CMailboxViewList::iterator iter = CMailboxView::sMailboxViews->begin(); iter != CMailboxView::sMailboxViews->end(); iter++)
+			(*iter)->FitColumns();
+	}
+	{
+		cdmutexprotect<CAddressBookView::CAddressBookViewList>::lock _lock(CAddressBookView::sAddressBookViews);
+		for(CAddressBookView::CAddressBookViewList::iterator iter = CAddressBookView::sAddressBookViews->begin(); iter != CAddressBookView::sAddressBookViews->end(); iter++)
+			(*iter)->FitColumns();
+	}
+	{
+		cdmutexprotect<CServerView::CServerViewList>::lock _lock(CServerView::sServerViews);
+		for(CServerView::CServerViewList::iterator iter = CServerView::sServerViews->begin(); iter != CServerView::sServerViews->end(); iter++)
+			(*iter)->FitColumns();
+	}
+}
+
+// At start: the main window was arranged on a much larger screen (an
+// external monitor no longer there): offer to fit the windows to this one
+void CMulberryApp::CheckScreenSize()
+{
+	if (sFitToScreen || (CPreferences::sPrefs == NULL))
+		return;
+
+	// The size of the screen the main window was saved for (3-pane, else
+	// the 1-pane server window)
+	long saved_width = 0;
+	long saved_height = 0;
+	if (!CPreferences::sPrefs->m3PaneWindowDefault.GetValue().GetBestScreenSize(saved_width, saved_height) &&
+		!CPreferences::sPrefs->mServerWindowDefault.GetValue().GetBestScreenSize(saved_width, saved_height))
+		return;
+
+	// Much smaller: under three quarters of it, in width or height
+	const JRect desktop = GetCurrentDisplay()->GetBounds();
+	if ((desktop.width() * 4 >= saved_width * 3) && (desktop.height() * 4 >= saved_height * 3))
+		return;
+
+	cdstring msg = "The screen is much smaller than when the windows were arranged (";
+	msg += cdstring(saved_width);
+	msg += "x";
+	msg += cdstring(saved_height);
+	msg += " then, ";
+	msg += cdstring((long) desktop.width());
+	msg += "x";
+	msg += cdstring((long) desktop.height());
+	msg += " now).\n\nFit the windows and the list columns to this screen? The arrangement for the larger "
+		"screen is kept, and used again when it is back. The Windows menu can also do it later (Fit Windows to Screen).";
+	if (CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "Fit to Screen", "Keep as Is", NULL, NULL,
+			msg, 2) == CErrorDialog::eBtn1)
+		sFitToScreen = true;
+}
+
+void CMulberryApp::SavePrefsAfterStateChange()
+{
+	// Some seconds after the last change (several mailboxes closed in a row
+	// give one write)
+	const long changed = CPreferences::sWindowStatesChanged;
+	if ((changed == 0) || (::time(NULL) - changed < 10))
+		return;
+
+	// Not while quitting (the quit writes them), nor while the preferences
+	// are being edited (the dialog replaces them on OK)
+	if (mQuitting || (CPreferencesDialog::sPrefsDlog != NULL))
+		return;
+
+	CPreferences::sWindowStatesChanged = 0;
+	SavePrefsQuietly();
 }
 
 #pragma mark ________________________
@@ -2181,6 +2357,10 @@ void CMulberryApp::UpdateCommand(unsigned long cmd, CCmdUI* cmdui)
 		OnUpdateAppToolbarsShow(cmdui);
 		return;
 
+	case CCommand::eWindowsFitToScreen:
+		OnUpdateAlways(cmdui);
+		return;
+
 	case CCommand::eWindowsStatus:
 		cmdui->Enable(CStatusWindow::sStatusWindow != NULL);
 		cmdui->SetCheck(CStatusWindow::sStatusWindow && CStatusWindow::sStatusWindow->GetWindow()->IsVisible());
@@ -2306,6 +2486,10 @@ bool CMulberryApp::ObeyCommand(unsigned long cmd, SMenuCommandChoice* menu)
 
 	case CCommand::eWindowsOptions:
 		OnWindowOptions();
+		return true;
+
+	case CCommand::eWindowsFitToScreen:
+		FitWindowsToScreen();
 		return true;
 
 	// Windows menu selection handled in CWindow etc

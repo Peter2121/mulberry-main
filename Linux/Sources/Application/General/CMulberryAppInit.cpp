@@ -500,6 +500,9 @@ void CMulberryApp::DoPostPrefsStartup()
 		// Possible disconnect prompt
 		InitConnection(*CPreferences::sPrefs);
 
+		// Windows arranged on a much larger screen: fit them to this one?
+		CheckScreenSize();
+
 		// Start address books
 		StartAddressBooks();
 

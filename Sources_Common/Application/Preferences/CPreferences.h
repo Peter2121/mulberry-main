@@ -504,6 +504,12 @@ public:
 
 	static CPreferences*	sPrefs;								// Global prefs
 
+	// When the saved state of a window or view last changed (a mailbox or
+	// address book closed or replaced), 0 once written: the application
+	// writes the preferences some seconds later, so that a crash, a kill or
+	// the end of the session does not lose the views set in it
+	static long				sWindowStatesChanged;
+
 			CPreferences();
 			CPreferences(const CPreferences &copy)				// Copy constructor
 				{ _copy(copy); }

@@ -1301,6 +1301,69 @@ bool COptionsMap::ReadValue(const cdstring& key, CWindowState& value, NumVersion
 }
 
 #pragma mark ____________________________CWindowStateArray
+
+namespace
+{
+
+// As strgetbrastr(), but a bracket inside a quoted string ("...", with \"
+// and \\ escapes) does not count: a mailbox or address book name, or a
+// search text, with a lone "(" or ")" made every window state after it be
+// read wrongly (and then saved so, all those views lost)
+char* GetBracketedItem(char** s1)
+{
+	char* str = *s1;
+	while (*str == ' ')
+		str++;
+	if (!*str)
+		return NULL;
+
+	if (*str != '(')
+	{
+		// An atom: up to a blank
+		char* start = str;
+		while (*str && (*str != ' ') && (*str != '\t') && (*str != '\r') && (*str != '\n'))
+			str++;
+		if (*str)
+			*str++ = 0;
+		*s1 = str;
+		return start;
+	}
+
+	char* start = str + 1;
+	unsigned long level = 0;
+	bool quoted = false;
+	for (; *str; str++)
+	{
+		if (quoted)
+		{
+			if ((*str == '\\') && str[1])
+				str++;
+			else if (*str == '"')
+				quoted = false;
+			continue;
+		}
+		if (*str == '"')
+			quoted = true;
+		else if (*str == '(')
+			level++;
+		else if (*str == ')')
+		{
+			if (--level == 0)
+			{
+				*str = 0;
+				*s1 = str + 1;
+				return start;
+			}
+		}
+	}
+
+	// Unbalanced: the rest is the item
+	*s1 = str;
+	return start;
+}
+
+}
+
 // Write key & CWindowStateArray
 bool COptionsMap::WriteValue(const cdstring& key, const CWindowStateArray& value)
 {
@@ -1330,12 +1393,12 @@ bool COptionsMap::ReadValue(const cdstring& key, CWindowStateArray& value, NumVe
 
 		// Parse S-Expression list
 		char* txt = all;
-		char* p = ::strgetbrastr(&txt);
+		char* p = GetBracketedItem(&txt);
 		txt = p;
 
 		while(p && *p)
 		{
-			p = ::strgetbrastr(&txt);
+			p = GetBracketedItem(&txt);
 			if (p)
 			{
 				// Create new info
