@@ -122,7 +122,9 @@ const char* cWellKnownCardDAV = "/.well-known/carddav";
 // be found, the base URI configured in the account is used as it is.
 // Without a configured path, the server's own CardDAV address is asked first
 // (RFC 6764, /.well-known/carddav: Google's leads to the user's principal,
-// OAUTH2-PLAN.md task 5.2); "/" when it has none, as before.
+// OAUTH2-PLAN.md task 5.2); "/" when it has none, as before.  Any other
+// failure of that address (e.g. Google's 403 when the CardDAV API is not
+// enabled in the OAuth2 client's project) is shown, and is the end of it.
 bool CCardDAVVCardClient::Initialise(const cdstring& host, const cdstring& base_uri)
 {
 	cdstring actual_base_uri = base_uri;
@@ -132,12 +134,18 @@ bool CCardDAVVCardClient::Initialise(const cdstring& host, const cdstring& base_
 	bool initialised = false;
 	if (actual_base_uri == "/")
 	{
-		if (DoInitialise(host, cWellKnownCardDAV, true) && HasDAV())
+		if (DoInitialise(host, cWellKnownCardDAV, true))
 		{
-			initialised = true;
-			actual_base_uri = GetInitialisedURI();
+			if (HasDAV())
+			{
+				initialised = true;
+				actual_base_uri = GetInitialisedURI();
+			}
 		}
-		else
+		else if (!InitialiseFoundNoAddress())
+			return false;			// the error was shown
+
+		if (!initialised)
 		{
 			cdstring entry = "CardDAV: no address at ";
 			entry += cWellKnownCardDAV;
@@ -203,7 +211,8 @@ void CCardDAVVCardClient::_GetPrincipalDetails(const cdstring& puri, bool reset_
 			// May need to reset calendar-home path
 			if (GetAdbkOwner()->GetAddressAccount()->GetBaseRURL().empty())
 			{
-                CURL url((*found).second);
+				// Decoded: _Reset() encodes it (a server may send "%40")
+                CURL url((*found).second, true);
 				_Reset(url.Path());
 			}
 		}

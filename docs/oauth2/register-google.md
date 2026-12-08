@@ -26,6 +26,19 @@ your own client ID"). Mulberry uses it to sign in to:
 | CalDAV | `https://apidata.googleusercontent.com/caldav/v2/` | `https://www.googleapis.com/auth/calendar` |
 | CardDAV | `https://www.googleapis.com/.well-known/carddav` | `https://www.googleapis.com/auth/carddav` |
 
+The Mulberry accounts (tested 2026-12-08):
+
+- **CalDAV:** server `apidata.googleusercontent.com`, SSL, path
+  `/caldav/v2/<your address>/user` (your principal). Mulberry lists the
+  calendar home that the principal gives (`/caldav/v2/<your address>/`).
+  Google lists only the calendars ticked at
+  <https://calendar.google.com/calendar/syncselect> (calendars shared with you
+  may need ticking there). Google **cannot create calendars over CalDAV**
+  (its guide: MKCALENDAR is not supported): create them on
+  calendar.google.com; they then appear in Mulberry.
+- **CardDAV:** server `www.googleapis.com`, SSL, path empty: Mulberry finds
+  the address book through `/.well-known/carddav`.
+
 The sign-in uses the **authorization code flow with PKCE** in your normal
 browser. The browser then returns to Mulberry on the **loopback address**:
 `http://127.0.0.1:<random port>`, `http://[::1]:<port>` or
@@ -129,7 +142,24 @@ expiry. You alone count as one user of the 100 (**unverified**).
 |---|---|---|
 | **Gmail API** | IMAP/SMTP/POP scope | Not required by the IMAP/SMTP protocol itself (**unverified**), but it makes `https://mail.google.com/` appear in the scope picker |
 | **CalDAV API** | CalDAV | Explicitly required by Google's [CalDAV guide](https://developers.google.com/workspace/calendar/caldav/v2/guide) |
-| **CardDAV API** (if listed) and **People API** | CardDAV | Google only says the project must be "registered on DevConsole" ([CardDAV](https://developers.google.com/people/carddav)) |
+| **Google Contacts CardDAV API** (`carddav.googleapis.com`) | CardDAV | **Required**, although Google's [CardDAV page](https://developers.google.com/people/carddav) only says the project must be "registered on DevConsole" (seen in the stage 5 test, 2026-12-08) |
+| **People API** | — | Not needed by CardDAV as far as tested; harmless |
+
+Without the Google Contacts CardDAV API, every CardDAV request is refused
+with `403 Forbidden` and this explanation, which Mulberry shows in its error
+message:
+
+> Google Contacts CardDAV API has not been used in project *N* before or it
+> is disabled. Enable it by visiting
+> https://console.developers.google.com/apis/api/carddav.googleapis.com/overview?project=*N*
+> then retry.
+
+The same happens with the CalDAV API for calendars (seen 2026-12-08): every
+CalDAV request is refused with `403 Forbidden`, `accessNotConfigured`, "CalDAV
+API has not been used in project *N* before or it is disabled. Enable it by
+visiting https://console.developers.google.com/apis/api/caldav.googleapis.com/overview?project=*N*
+then retry." After enabling an API, wait a few minutes; no new sign-in is
+needed.
 
 The CalDAV guide notes that you "may be prompted to enable billing". For
 these APIs at this usage level nothing is charged (**unverified**). If billing

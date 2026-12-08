@@ -154,6 +154,25 @@ bool COAuth2AccountClient::MakeRequest(const oauth2::ProviderConfig& config, con
 	request.provider = oauth2::WithAccountSettings(*client.mProvider, account);
 	request.user = settings.user;
 	request.scopes = request.provider.ScopesFor(groups);
+
+	// One consent for every service of the provider (task 5.3): a sign-in
+	// asks for every scope group (Google: mail, calendar, contacts;
+	// Microsoft: mail only), and the grant must include the account's own
+	std::vector<std::string> every_group;
+	for (const auto& group : request.provider.scopes)
+	{
+		if (group.first != oauth2::cScopeAlways)
+			every_group.push_back(group.first);
+	}
+	request.sign_in_scopes = request.provider.ScopesFor(every_group);
+	request.required_scopes.clear();
+	for (const std::string& group : groups)
+	{
+		const auto found = request.provider.scopes.find(group);
+		if (found != request.provider.scopes.end())
+			request.required_scopes.insert(request.required_scopes.end(), found->second.begin(), found->second.end());
+	}
+	request.service = groups.empty() ? std::string() : groups.front();
 	return true;
 }
 

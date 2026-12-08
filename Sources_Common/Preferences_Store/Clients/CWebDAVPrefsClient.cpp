@@ -929,6 +929,15 @@ void CWebDAVPrefsClient::DisplayHTTPError(CHTTPRequestResponse* request)
 	mLastResponse.code = cTagNO;
 	mLastResponse.tag_msg = request->GetStatusReason();
 
+	// The server's own explanation, when it gave one in a JSON body (Google:
+	// "Forbidden" alone does not say that an API must be enabled)
+	const cdstring detail = request->GetErrorMessage();
+	if (!detail.empty())
+	{
+		mLastResponse.tag_msg += ": ";
+		mLastResponse.tag_msg += detail;
+	}
+
 	CINETException fake_ex(CINETException::err_NoResponse);
 	INETDisplayError(fake_ex, mErrorID, mNoBadID);
 }

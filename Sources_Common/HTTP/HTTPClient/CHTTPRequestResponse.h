@@ -28,11 +28,14 @@
 #include <exception>
 #include <istream>
 #include <map>
+#include <memory>
 #include <ostream>
+#include <string>
 #include "cdstring.h"
 
 #include "CHTTPData.h"
 #include "CHTTPDefinitions.h"
+#include "CHTTPErrorBody.h"
 
 
 namespace http {
@@ -222,6 +225,13 @@ public:
 	const cdstring& GetResponseHeader(const cdstring& hdr) const;
 	
 	cdstrvect& GetResponseHeaders(const cdstring& hdr, cdstrvect& hdrs) const;
+
+	// The explanation of an error answer given in its body (Google's JSON
+	// {"error": {"message": ...}} or GData XML <internalReason>); empty when
+	// there is none.  The body of an error answer with a JSON or XML content
+	// type is kept for this (bounded) while it goes to the response data as
+	// before.
+	cdstring GetErrorMessage() const;
 	
 	void DoRequestSync();
 
@@ -248,6 +258,11 @@ protected:
 	EContentEncoding		mContentEncoding;
 	
 	bool 					mCompleted;
+
+	// The body of a JSON error answer (GetErrorMessage())
+	std::string							mErrorBody;
+	std::unique_ptr<http::error_body_buf>	mErrorBuf;
+	std::unique_ptr<std::ostream>		mErrorStream;
 	
 	virtual void WriteHeaderToStream(std::ostream& os);
 	virtual void WriteContentHeaderToStream(std::ostream& os);

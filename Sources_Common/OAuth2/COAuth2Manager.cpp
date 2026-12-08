@@ -22,6 +22,7 @@
 #include "MainThread.h"
 #include "MxExecution.h"
 
+#include <algorithm>
 #include <exception>
 #include <utility>
 
@@ -97,6 +98,38 @@ COAuth2Manager::Result FromError(const COAuth2Manager::Request& request, const o
 			": sign in again (" + detail + ").", error);
 	return Failure(COAuth2Manager::eFailed, std::string(what) + " to " + provider + " for " + request.user +
 		" failed: " + detail, error);
+}
+
+// What the service is called in messages
+std::string ServiceText(const COAuth2Manager::Request& request)
+{
+	if (request.service == oauth2::cScopeCalendar)
+		return "the calendar";
+	if (request.service == oauth2::cScopeContacts)
+		return "the contacts";
+	if (request.service == oauth2::cScopeMail)
+		return "the mail";
+	return "this service";
+}
+
+// The grant includes the service's scopes (task 5.3): the answer lists the
+// scopes granted, when they differ from those asked for (RFC 6749 5.1)
+bool Granted(const COAuth2Manager::Request& request, const oauth2::TokenResponse& response)
+{
+	if (!response.scope_given)
+		return true;
+	for (const std::string& scope : request.required_scopes)
+	{
+		if (std::find(response.scopes.begin(), response.scopes.end(), scope) == response.scopes.end())
+			return false;
+	}
+	return true;
+}
+
+std::string NotGrantedText(const COAuth2Manager::Request& request)
+{
+	return "Access to " + ServiceText(request) + " of " + request.user + " was not granted at the sign-in to " +
+		ProviderName(request.provider) + ".";
 }
 
 } // namespace
@@ -303,6 +336,25 @@ COAuth2Manager::Result COAuth2Manager::Obtain(Entry& entry, const Request& reque
 	const bool refreshed = mBackend.refresh ?
 		mBackend.refresh(endpoint, refresh_token, request.scopes, settings, response, error) :
 		oauth2::RefreshToken(endpoint, refresh_token, request.scopes, settings, response, error);
+
+	// The grant does not include the service (task 5.3): a grant made before
+	// one consent covered every service, or the service unticked at the
+	// sign-in.  The provider refuses the scopes (invalid_scope), or leaves
+	// them out of its answer.  Interactive: a new sign-in is offered, with
+	// the reason; quiet: the failure.
+	if ((refreshed && !Granted(request, response)) ||
+		(!refreshed && (error.kind == oauth2::TokenError::Kind::OAuth) && (error.error == "invalid_scope")))
+	{
+		const std::string text = NotGrantedText(request);
+		if (interactive)
+		{
+			Request asked = request;
+			asked.sign_in_reason = text;
+			return SignIn(entry, asked, scopes_key, stop);
+		}
+		return Failure(eScopeNotGranted, text);
+	}
+
 	if (refreshed)
 	{
 		Keep(entry, scopes_key, response);
@@ -352,6 +404,19 @@ COAuth2Manager::Result COAuth2Manager::SignIn(Entry& entry, const Request& reque
 		std::lock_guard<std::mutex> guard(mLock);
 		entry.signed_in_at = Now();
 	}
+
+	// The service unticked at this sign-in (task 5.3): the refresh token is
+	// kept for the other services, not the access token for this one
+	if (!Granted(request, response))
+	{
+		{
+			std::lock_guard<std::mutex> guard(mLock);
+			entry.access.erase(scopes_key);
+		}
+		return Failure(eScopeNotGranted, NotGrantedText(request) + " Allow it on " + ProviderName(request.provider) +
+			"'s page at the next sign-in (the account's Sign In Now in the preferences).");
+	}
+
 	Result result;
 	result.status = eOK;
 	result.access_token = response.access_token;

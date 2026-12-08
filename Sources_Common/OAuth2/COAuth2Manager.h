@@ -77,6 +77,21 @@ public:
 												// its secret included
 		std::string					user;		// the account's user (an e-mail address)
 		std::vector<std::string>	scopes;		// Provider::ScopesFor() of the account's service
+
+		// One consent for every service (task 5.3): a sign-in asks for these
+		// (every scope group of the provider: Google's mail, calendar and
+		// contacts), so that one refresh token serves all the user's
+		// accounts; empty: scopes
+		std::vector<std::string>	sign_in_scopes;
+		// The service's own scopes (not "always"), which the grant must
+		// include: the user may untick a service on the consent page;
+		// empty: not checked
+		std::vector<std::string>	required_scopes;
+		// The service, for messages: "mail", "calendar", "contacts"
+		std::string					service;
+		// Why a sign-in is asked (shown before it, with Sign In and Cancel);
+		// empty: none, the sign-in starts at once
+		std::string					sign_in_reason;
 	};
 
 	enum EStatus
@@ -85,7 +100,8 @@ public:
 		eSignInRequired,	// no refresh token, or the provider refused it (invalid_grant)
 		eClientProblem,		// the provider refused the client (ID, secret, tenant)
 		eFailed,			// network, timeout, server error...
-		eCancelled			// the caller's or the manager's stop
+		eCancelled,			// the caller's or the manager's stop
+		eScopeNotGranted	// the grant does not include the service (task 5.3)
 	};
 
 	// Where an access token came from (for the logs)

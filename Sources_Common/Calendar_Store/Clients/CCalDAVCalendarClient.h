@@ -59,7 +59,12 @@ protected:
 
 	// C A L E N D A R
 
-	virtual void _GetPrincipalDetails(const cdstring& puri, bool reset_home=false);
+	// The principal's calendar home and scheduling inbox/outbox; true when
+	// it has a calendar home (only a principal has).  reset_home: the home
+	// replaces the account's address when the account has no path, or when
+	// its path is this principal (configured_is_principal)
+	virtual bool _GetPrincipalDetails(const cdstring& puri, bool reset_home=false, bool configured_is_principal=false);
+	static bool SamePath(const cdstring& path1, const cdstring& path2);
 
 	virtual void _CreateCalendar(const CCalendarStoreNode& node);
 	virtual bool _CalendarChanged(const CCalendarStoreNode& node, iCal::CICalendar& cal);

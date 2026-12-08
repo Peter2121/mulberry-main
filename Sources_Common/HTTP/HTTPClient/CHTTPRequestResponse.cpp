@@ -28,6 +28,7 @@
 #include "CHTTPDefinitions.h"
 #include "CHTTPSession.h"
 #include "CLog.h"
+#include "CStringUtils.h"
 
 #include <cstdlib>
 #include <strstream>
@@ -116,7 +117,27 @@ std::istream* CHTTPRequestResponse::GetRequestDataStream()
 
 std::ostream* CHTTPRequestResponse::GetResponseDataStream()
 {
-	return mResponseData != NULL ? mResponseData->GetStream() : NULL;
+	std::ostream* output = (mResponseData != NULL) ? mResponseData->GetStream() : NULL;
+
+	// An error answer explained in JSON (Google's CardDAV, Microsoft) or XML
+	// (Google's CalDAV, GData): a copy of the body is kept for
+	// GetErrorMessage(), the body still going to output
+	mErrorStream.reset();
+	mErrorBuf.reset();
+	mErrorBody.clear();
+	const char* content_type = GetResponseHeader(cHeaderContentType).c_str();
+	if ((mStatusCode >= 400) && ((::strstrnocase(content_type, "json") != NULL) || (::strstrnocase(content_type, "xml") != NULL)))
+	{
+		mErrorBuf.reset(new http::error_body_buf(output, mErrorBody, 16384));
+		mErrorStream.reset(new std::ostream(mErrorBuf.get()));
+		output = mErrorStream.get();
+	}
+	return output;
+}
+
+cdstring CHTTPRequestResponse::GetErrorMessage() const
+{
+	return cdstring(http::ErrorBodyMessage(mErrorBody).c_str());
 }
 
 cdstring CHTTPRequestResponse::GetRequestHeader()
@@ -181,6 +202,9 @@ void CHTTPRequestResponse::ClearResponse()
 	mContentLength = 0;
 	mChunked = false;
 	mCompleted = false;
+	mErrorStream.reset();
+	mErrorBuf.reset();
+	mErrorBody.clear();
 	
 	if (mResponseData != NULL)
 		mResponseData->Clear();

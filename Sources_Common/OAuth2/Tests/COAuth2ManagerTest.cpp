@@ -24,6 +24,7 @@
 
 #include "MainThread.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -77,6 +78,17 @@ struct Fakes
 	std::string							error;			// the next refreshes fail with it ("invalid_grant"...)
 	std::string							rotate_to;		// the next refresh returns this refresh token
 	int									issued = 0;		// access tokens issued
+
+	// Scopes (task 5.3).  granted: the grant of the refresh token; a refresh
+	// asking for others fails with invalid_scope, else its answer lists the
+	// scopes asked for (empty: no list in the answer).  refresh_lists: the
+	// next refreshes answer this list instead.  sign_in_grants: what a
+	// sign-in grants (empty: no list in its answer).
+	std::vector<std::string>			granted;
+	std::vector<std::string>			refresh_lists;
+	std::vector<std::string>			sign_in_grants;
+	std::string							last_sign_in_reason;
+	std::vector<std::string>			last_sign_in_scopes;	// asked by the last sign-in
 };
 
 COAuth2Manager::Backend MakeBackend(Fakes& fakes, bool with_sign_in)
@@ -138,6 +150,26 @@ COAuth2Manager::Backend MakeBackend(Fakes& fakes, bool with_sign_in)
 			error.message = fakes.error + ": refused";
 			return false;
 		}
+		if (!fakes.granted.empty())
+		{
+			for (const std::string& scope : scopes)
+			{
+				if (std::find(fakes.granted.begin(), fakes.granted.end(), scope) == fakes.granted.end())
+				{
+					error.kind = oauth2::TokenError::Kind::OAuth;
+					error.error = "invalid_scope";
+					error.message = "invalid_scope: not granted";
+					return false;
+				}
+			}
+			response.scope_given = true;
+			response.scopes = scopes;
+		}
+		if (!fakes.refresh_lists.empty())
+		{
+			response.scope_given = true;
+			response.scopes = fakes.refresh_lists;
+		}
 		response.access_token = "access-" + std::to_string(++fakes.issued);
 		response.token_type = "Bearer";
 		response.expires_in = 3600;
@@ -148,11 +180,19 @@ COAuth2Manager::Backend MakeBackend(Fakes& fakes, bool with_sign_in)
 	};
 	if (with_sign_in)
 	{
-		backend.sign_in = [&fakes](const COAuth2Manager::Request&, std::stop_token,
+		backend.sign_in = [&fakes](const COAuth2Manager::Request& request, std::stop_token,
 			oauth2::TokenResponse& response, oauth2::TokenError&)
 		{
 			++fakes.sign_ins;
 			std::lock_guard<std::mutex> guard(fakes.lock);
+			fakes.last_sign_in_reason = request.sign_in_reason;
+			fakes.last_sign_in_scopes = request.sign_in_scopes;
+			if (!fakes.sign_in_grants.empty())
+			{
+				response.scope_given = true;
+				response.scopes = fakes.sign_in_grants;
+				fakes.granted = fakes.sign_in_grants;		// the new grant
+			}
 			response.access_token = "signed-in-" + std::to_string(++fakes.issued);
 			response.expires_in = 3600;
 			response.received_at = fakes.now;
@@ -450,6 +490,91 @@ void TestCancel()
 	CHECK(fakes.saw_stop);
 }
 
+// One consent for every service (task 5.3): a grant without the account's
+// service, a refresh refused (invalid_scope) or answering without its
+// scopes; quiet: the failure; interactive: a sign-in offered with the
+// reason, asking for every service; the service unticked at that sign-in
+void TestScopes()
+{
+	const std::string mail = "https://mail.google.com/";
+	const std::string calendar = "https://www.googleapis.com/auth/calendar";
+	const std::string contacts = "https://www.googleapis.com/auth/carddav";
+
+	COAuth2Manager::Request request = MakeRequest("a@gmail.com", { "openid", calendar });
+	request.sign_in_scopes = { "openid", calendar, contacts, mail };
+	request.required_scopes = { calendar };
+	request.service = "calendar";
+
+	// A grant made for mail only (before task 5.3): invalid_scope
+	{
+		Fakes fakes;
+		fakes.keyring[cKey] = "refresh-1";
+		fakes.granted = { "openid", mail };
+		COAuth2Manager manager(MakeBackend(fakes, true));
+
+		const COAuth2Manager::Result quiet = Ask(manager, request, false);
+		CHECK(quiet.status == COAuth2Manager::eScopeNotGranted);
+		CHECK(quiet.message.find("the calendar of a@gmail.com was not granted") != std::string::npos);
+		CHECK(fakes.sign_ins == 0);
+		CHECK(Stored(fakes) == "refresh-1");		// still good for mail
+
+		// Mail is still served by the old grant
+		COAuth2Manager::Request mail_request = MakeRequest("a@gmail.com", { "openid", mail });
+		mail_request.required_scopes = { mail };
+		mail_request.service = "mail";
+		CHECK(Ask(manager, mail_request, false).status == COAuth2Manager::eOK);
+
+		// Interactive: the sign-in offered, with the reason, for every service
+		fakes.sign_in_grants = { "openid", calendar, contacts, mail };
+		const COAuth2Manager::Result asked = Ask(manager, request, true);
+		CHECK(asked.status == COAuth2Manager::eOK);
+		CHECK(asked.source == COAuth2Manager::eSignedIn);
+		CHECK(fakes.sign_ins == 1);
+		CHECK(fakes.last_sign_in_reason.find("the calendar") != std::string::npos);
+		CHECK(fakes.last_sign_in_scopes == request.sign_in_scopes);
+		CHECK(Stored(fakes) == "refresh-from-sign-in");
+
+		// The new grant serves both, by refresh
+		fakes.now += 4000;
+		CHECK(Ask(manager, request, false).status == COAuth2Manager::eOK);
+		CHECK(Ask(manager, mail_request, false).status == COAuth2Manager::eOK);
+		CHECK(fakes.sign_ins == 1);
+	}
+
+	// The calendar unticked at the offered sign-in: the failure, the new
+	// refresh token kept (for mail), no access token for the calendar
+	{
+		Fakes fakes;
+		fakes.keyring[cKey] = "refresh-1";
+		fakes.granted = { "openid", mail };
+		fakes.sign_in_grants = { "openid", mail, contacts };
+		COAuth2Manager manager(MakeBackend(fakes, true));
+
+		const COAuth2Manager::Result asked = Ask(manager, request, true);
+		CHECK(asked.status == COAuth2Manager::eScopeNotGranted);
+		CHECK(asked.message.find("Allow it") != std::string::npos);
+		CHECK(fakes.sign_ins == 1);					// offered once, not again
+		CHECK(Stored(fakes) == "refresh-from-sign-in");
+
+		// Asked again quietly: refused again, no sign-in
+		CHECK(Ask(manager, request, false).status == COAuth2Manager::eScopeNotGranted);
+		CHECK(fakes.sign_ins == 1);
+	}
+
+	// A provider answering a refresh with a scope list without the service
+	{
+		Fakes fakes;
+		fakes.keyring[cKey] = "refresh-1";
+		fakes.refresh_lists = { "openid", mail };
+		COAuth2Manager manager(MakeBackend(fakes, true));
+		CHECK(Ask(manager, request, false).status == COAuth2Manager::eScopeNotGranted);
+
+		// A request without required scopes (another provider's) is not checked
+		COAuth2Manager::Request unchecked = MakeRequest("a@gmail.com", { "openid", calendar });
+		CHECK(Ask(manager, unchecked, false).status == COAuth2Manager::eOK);
+	}
+}
+
 } // namespace
 
 int main()
@@ -465,6 +590,7 @@ int main()
 	TestForcedSignIn();
 	TestLifetime();
 	TestCancel();
+	TestScopes();
 
 	if (sFailures)
 	{

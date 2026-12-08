@@ -68,6 +68,11 @@ public:
 		return mInitialisedURI;
 	}
 
+	// The last Initialise() failed because the server has nothing at that
+	// address (404, 405, 410, 501, or a redirect to another server), not
+	// because of an error to show (401, 403, 5xx...)
+	bool InitialiseFoundNoAddress() const;
+
 	bool HasDAVVersion(EDAVVersion version) const
 	{
 		return (mVersion & version) != 0;
@@ -92,8 +97,11 @@ protected:
 	bool			mInitialised;
 	unsigned long	mVersion;
 	cdstring		mInitialisedURI;		// the address Initialise() reached
+	uint32_t		mInitialiseStatus;		// the status of its failure (0: none)
 
-	// Initialise(); quiet: no error shown (a probe)
+	// Initialise(); quiet: a probe, no error shown when the server has
+	// nothing at that address (InitialiseFoundNoAddress()); other failures
+	// are shown
 	bool DoInitialise(const cdstring& host, const cdstring& base_uri, bool quiet);
 	cdstring SameServerRedirect(const cdstring& location) const;
 

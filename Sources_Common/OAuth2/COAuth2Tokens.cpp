@@ -271,7 +271,10 @@ COAuth2Manager::Result COAuth2Tokens::TokenForLogon(const COAuth2Manager::Reques
 			StMailBusy busy_lock(&busy, &desc);
 			result = WaitOnMain(manager, request, false, false, [&busy]() { return CMailControl::ProcessBusy(&busy); });
 		}
-		if (result.status != COAuth2Manager::eSignInRequired)
+		// A sign-in needed, or offered (the grant does not include the
+		// service, task 5.3): asked below, interactively
+		if ((result.status != COAuth2Manager::eSignInRequired) &&
+			(result.status != COAuth2Manager::eScopeNotGranted))
 			return result;
 	}
 

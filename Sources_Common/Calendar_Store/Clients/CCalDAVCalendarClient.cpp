@@ -120,7 +120,12 @@ CINETClient* CCalDAVCalendarClient::CloneConnection()
 // capability levels. The principal is found with DAV:current-user-principal
 // (RFC 5397), which does not need access control support: servers that do not
 // advertise "access-control" (e.g. Radicale) must work too. If no principal can
-// be found, the base URI configured in the account is used as it is.
+// be found that way, the configured address may be the principal itself: it
+// then has a calendar-home-set (Google: /caldav/v2/<address>/user answers no
+// current-user-principal, but its calendar home /caldav/v2/<address>/,
+// OAUTH2-PLAN.md task 5.2). Otherwise the base URI configured in the account
+// is used as it is. When the configured address is the principal, its
+// calendar home is listed instead (a principal holds no calendars).
 bool CCalDAVCalendarClient::Initialise(const cdstring& host, const cdstring& base_uri)
 {
 	cdstring actual_base_uri = base_uri;
@@ -157,9 +162,16 @@ bool CCalDAVCalendarClient::Initialise(const cdstring& host, const cdstring& bas
 		if (result)
 		{
 			// Get details from principal resource
-			_GetPrincipalDetails(mPrincipalURI, true);
+			_GetPrincipalDetails(mPrincipalURI, true, SamePath(mPrincipalURI, actual_base_uri));
 		}
 		return result;
+	}
+
+	// No principal found: the configured address may be the principal
+	if (_GetPrincipalDetails(actual_base_uri, true, true))
+	{
+		mPrincipalURI = actual_base_uri;
+		return true;
 	}
 
 	// No principal: use the configured base URI
@@ -167,8 +179,23 @@ bool CCalDAVCalendarClient::Initialise(const cdstring& host, const cdstring& bas
 	return true;
 }
 
-void CCalDAVCalendarClient::_GetPrincipalDetails(const cdstring& puri, bool reset_home)
+// Two paths are the same address: compared decoded, without a trailing slash
+bool CCalDAVCalendarClient::SamePath(const cdstring& path1, const cdstring& path2)
 {
+	cdstring p1(path1);
+	cdstring p2(path2);
+	p1.DecodeURL();
+	p2.DecodeURL();
+	if (p1.compare_end("/"))
+		p1.erase(p1.length() - 1);
+	if (p2.compare_end("/"))
+		p2.erase(p2.length() - 1);
+	return p1 == p2;
+}
+
+bool CCalDAVCalendarClient::_GetPrincipalDetails(const cdstring& puri, bool reset_home, bool configured_is_principal)
+{
+	bool has_home = false;
 	cdstrmap result;
 	xmllib::XMLNameList props;
 	props.push_back(http::caldav::cProperty_calendar_home_set);
@@ -181,13 +208,20 @@ void CCalDAVCalendarClient::_GetPrincipalDetails(const cdstring& puri, bool rese
 	if (GetProperties(puri, props, result))
 	{
 		cdstrmap::const_iterator found = result.find(http::caldav::cProperty_calendar_home_set.FullName());
-		if (found != result.end() && reset_home)
+		has_home = (found != result.end());
+		if (has_home && reset_home)
 		{
-			// May need to reset calendar-home path
-			if (GetCalendarProtocol()->GetCalendarAccount()->GetBaseRURL().empty())
+			// May need to reset calendar-home path: no path configured, or
+			// the path configured is the principal (which holds no calendars)
+			if (GetCalendarProtocol()->GetCalendarAccount()->GetBaseRURL().empty() || configured_is_principal)
 			{
-                CURL url((*found).second);
+				// Decoded: _Reset() encodes it (Google's href has "%40")
+                CURL url((*found).second, true);
 				_Reset(url.Path());
+
+				cdstring entry = "CalDAV: the calendars are listed at the calendar home ";
+				entry += url.Path();
+				mLog.LogEntry(entry);
 			}
 		}
 		if (HasDAVVersion(eCALDAVsched))
@@ -206,8 +240,8 @@ void CCalDAVCalendarClient::_GetPrincipalDetails(const cdstring& puri, bool rese
             }
 			mCachedInboxOutbox = true;
 		}
-		return;
 	}
+	return has_home;
 }
 
 // Check version of server
@@ -346,6 +380,7 @@ void CCalDAVCalendarClient::ListCalendars(CCalendarStoreNode* root, const http::
 		bool is_cal = false;
 		bool is_inbox = false;
 		bool is_outbox = false;
+		bool is_principal = false;
 		if ((*iter)->GetNodeProperties().count(http::webdav::cProperty_resourcetype.FullName()) != 0)
 		{
 			bool is_col = false;
@@ -377,6 +412,10 @@ void CCalDAVCalendarClient::ListCalendars(CCalendarStoreNode* root, const http::
 					is_cal = true;
 					is_outbox = true;
 				}
+
+				// A principal (DAV:principal, the same name as in an ACL)
+				if ((*iter2)->CompareFullName(http::webdav::cProperty_principal))
+					is_principal = true;
 				
 			}
 			
@@ -395,8 +434,10 @@ void CCalDAVCalendarClient::ListCalendars(CCalendarStoreNode* root, const http::
 		}
 
 		// Only add a node that is a normal collection or a calendar - ignore everything else
-		// Also ignore the outbox - it clutters the display
-		if ((is_dir || is_cal) && !is_outbox)
+		// Also ignore the outbox - it clutters the display - and a principal,
+		// which holds no calendars (Google lists the user's principal in the
+		// calendar home, OAUTH2-PLAN.md task 5.2)
+		if ((is_dir || is_cal) && !is_outbox && !is_principal)
 		{
 			// Create the new node and add to parent
 			CCalendarStoreNode* node = new CCalendarStoreNode(GetCalendarProtocol(), root, is_dir, is_inbox, is_outbox, rpath);

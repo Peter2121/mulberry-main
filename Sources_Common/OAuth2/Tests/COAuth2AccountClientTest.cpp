@@ -255,6 +255,20 @@ int main(int argc, char* argv[])
 	CHECK(request.provider.client_id == "g-client" && request.provider.client_secret == "g-secret");
 	CHECK(request.scopes == std::vector<std::string>({ "openid", "email", "https://mail.google.com/" }));
 
+	// One consent for every service (task 5.3): a sign-in asks for all of
+	// Google's groups; the grant must include the service's own scopes
+	CHECK(request.sign_in_scopes == std::vector<std::string>({ "openid", "email",
+		"https://www.googleapis.com/auth/calendar", "https://www.googleapis.com/auth/carddav",
+		"https://mail.google.com/" }));
+	CHECK(request.required_scopes == std::vector<std::string>({ "https://mail.google.com/" }));
+	CHECK(request.service == "mail");
+	CHECK(Client::MakeRequest(config, settings, "", keyring, std::vector<std::string>(1, "contacts"), request,
+		request_error));
+	CHECK(request.scopes == std::vector<std::string>({ "openid", "email", "https://www.googleapis.com/auth/carddav" }));
+	CHECK(request.required_scopes == std::vector<std::string>({ "https://www.googleapis.com/auth/carddav" }));
+	CHECK(request.service == "contacts");
+	CHECK(request.sign_in_scopes.size() == 5);
+
 	// The account's own client: the keyring's secret, never the files'
 	settings.client_id = "own-client";
 	CHECK(Client::MakeRequest(config, settings, "", keyring, mail, request, request_error));
@@ -274,6 +288,8 @@ int main(int argc, char* argv[])
 	CHECK(oauth2::TokenEndpointOf(request.provider).url ==
 		"https://login.microsoftonline.com/contoso.example/oauth2/v2.0/token");
 	CHECK(request.scopes.size() == 7 && request.scopes[0] == "offline_access");
+	CHECK(request.sign_in_scopes == request.scopes);		// Microsoft: mail only (task 5.3)
+	CHECK(request.required_scopes.size() == 3);
 
 	// No provider, no client ID: the panel's message
 	settings = Account("automatic", "mail.example.org", "a@example.org");

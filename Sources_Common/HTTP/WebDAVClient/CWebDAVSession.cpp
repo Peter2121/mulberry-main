@@ -40,6 +40,7 @@ CWebDAVSession::CWebDAVSession()
 {
 	mInitialised = false;
 	mVersion = eDAVUnknown;
+	mInitialiseStatus = 0;
 }
 
 CWebDAVSession::CWebDAVSession(const cdstring& host) :
@@ -47,6 +48,7 @@ CWebDAVSession::CWebDAVSession(const cdstring& host) :
 {
 	mInitialised = false;
 	mVersion = eDAVUnknown;
+	mInitialiseStatus = 0;
 }
 
 CWebDAVSession::~CWebDAVSession()
@@ -59,8 +61,10 @@ CWebDAVSession::~CWebDAVSession()
 // PROPFIND Depth 0 for the resource type: a 207 Multi-Status shows WebDAV
 // even without a DAV header.  A redirect to the same server is followed
 // (RFC 6764: /.well-known/carddav leads to the user's principal); the
-// address reached is GetInitialisedURI().  quiet: no error shown, false
-// returned (a probe the caller may replace by another address).
+// address reached is GetInitialisedURI().  quiet: a probe the caller may
+// replace by another address: no error shown when the server has nothing
+// there (InitialiseFoundNoAddress()), but other failures are (Google's 403
+// "API not enabled" must not be hidden behind the 404 of the next address).
 bool CWebDAVSession::Initialise(const cdstring& host, const cdstring& base_uri)
 {
 	return DoInitialise(host, base_uri, false);
@@ -72,6 +76,7 @@ bool CWebDAVSession::DoInitialise(const cdstring& host, const cdstring& base_uri
 	// Set host change
 	SetHost(host);
 	mInitialisedURI = base_uri;
+	mInitialiseStatus = 0;
 	
 	// Loop repeating until we can do it or get a fatal error
 	bool first_time = true;
@@ -125,6 +130,7 @@ bool CWebDAVSession::DoInitialise(const cdstring& host, const cdstring& base_uri
 			if (mAuthorization == (CHTTPAuthorization*) -1)
 			{
 				mAuthorization = NULL;
+				mInitialiseStatus = eStatus_Unauthorized;
 				return false;
 			}
 
@@ -224,7 +230,8 @@ bool CWebDAVSession::DoInitialise(const cdstring& host, const cdstring& base_uri
 
 		
 		// If we get here we had some kind of fatal error
-		if (!quiet)
+		mInitialiseStatus = request->GetStatusCode();
+		if (!quiet || !InitialiseFoundNoAddress())
 			HandleHTTPError(request.get());
 		return false;
 	}
@@ -232,6 +239,21 @@ bool CWebDAVSession::DoInitialise(const cdstring& host, const cdstring& base_uri
 	mInitialised = true;
 
 	return true;
+}
+
+bool CWebDAVSession::InitialiseFoundNoAddress() const
+{
+	switch (mInitialiseStatus)
+	{
+	case eStatus_NotFound:
+	case eStatus_MethodNotAllowed:
+	case eStatus_Gone:
+	case eStatus_NotImplemented:
+		return true;
+	default:
+		// A redirect not followed: to another server
+		return (mInitialiseStatus >= 300) && (mInitialiseStatus < 400);
+	}
 }
 
 // The path of a redirect's Location on the same server (an absolute path,

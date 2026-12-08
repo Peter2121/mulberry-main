@@ -843,6 +843,7 @@ OBJS = \
 	../Sources_Common/HTTP/HTTPClient/CHTTPRequestResponse$O \
 	../Sources_Common/HTTP/HTTPClient/CHTTPAuthorizationBasic$O \
 	../Sources_Common/HTTP/HTTPClient/CHTTPAuthorizationBearer$O \
+	../Sources_Common/HTTP/HTTPClient/CHTTPErrorBody$O \
 	../Sources_Common/HTTP/HTTPClient/CHTTPAuthorizationDigest$O \
 	../Sources_Common/HTTP/HTTPClient/CHTTPDataString$O \
 	../Sources_Common/HTTP/HTTPClient/CHTTPDataFile$O \
@@ -1003,7 +1004,7 @@ clean:
 	-rm -rf $(OBJS) $(PROGRAM) $(KEYRING_TEST) $(KEYRING_TOOL) $(SECRET_SERVICE_TEST) $(SECRET_SERVICE_TOOL) \
 		$(STORE_CHOICE_TEST) $(MX_TEST) $(ASYNC_TEST) $(OAUTH2_PROVIDERS_TEST) \
 		$(OAUTH2_ACCOUNT_CLIENT_TEST) $(OAUTH2_CLIENT_SECRETS_TEST) $(OAUTH2_MANAGER_TEST) \
-		$(OAUTH2_SIGN_IN_TEST) $(OAUTH2_SECRET_MOVE_TEST) $(TEXT_INPUT_TEST) $(OAUTH2_BEARER_TEST) *~
+		$(OAUTH2_SIGN_IN_TEST) $(OAUTH2_SECRET_MOVE_TEST) $(TEXT_INPUT_TEST) $(OAUTH2_BEARER_TEST) $(HTTP_ERROR_BODY_TEST) *~
 
 #
 # Tests of the keyring file (CKeyringFile, OAUTH2-PLAN.md task 2.3): built
@@ -1239,9 +1240,24 @@ $(OAUTH2_BEARER_TEST): $(OAUTH2_BEARER_SOURCES) ../Sources_Common/OAuth2/COAuth2
 check-oauth2-bearer: $(OAUTH2_BEARER_TEST)
 	./$(OAUTH2_BEARER_TEST)
 
+#
+# The explanation in the JSON body of an HTTP error answer (CHTTPErrorBody,
+# OAUTH2-PLAN.md task 5.2: Google's 403 "API not enabled"; no Mulberry or
+# GUI dependencies)
+#
+HTTP_ERROR_BODY_TEST = http-error-body-test$E
+HTTP_ERROR_BODY_SOURCES = ../Sources_Common/HTTP/HTTPClient/Tests/CHTTPErrorBodyTest.cpp \
+	../Sources_Common/HTTP/HTTPClient/CHTTPErrorBody.cpp
+
+$(HTTP_ERROR_BODY_TEST): $(HTTP_ERROR_BODY_SOURCES) ../Sources_Common/HTTP/HTTPClient/CHTTPErrorBody.h
+	$(CXX) @CXXFLAGS@ -Wall -Wextra -I../Sources_Common/HTTP/HTTPClient -o $@ $(HTTP_ERROR_BODY_SOURCES) @OAUTH2_TOOL_LIBS@
+
+check-http-error-body: $(HTTP_ERROR_BODY_TEST)
+	./$(HTTP_ERROR_BODY_TEST)
+
 check: check-keyring check-store-choice check-secret-service check-mx-execution check-async check-oauth2-providers \
 	check-oauth2-account-client check-oauth2-client-secrets check-oauth2-manager check-oauth2-sign-in \
-	check-oauth2-secret-move check-text-input check-oauth2-bearer
+	check-oauth2-secret-move check-text-input check-oauth2-bearer check-http-error-body
 
 distclean:
 	-$(MAKE) clean

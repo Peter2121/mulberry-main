@@ -140,6 +140,23 @@ void CMulberryApp::InstallOAuth2SignIn()
 		auto answer = mx::this_thread::sync_wait(mx::schedule(mulberry::async::Main().GetScheduler())
 			| mx::then([&request, &stop, &response, &error]()
 			{
+				// A sign-in offered (task 5.3: the grant does not include the
+				// account's service): asked first
+				if (!request.sign_in_reason.empty())
+				{
+					const std::string provider = request.provider.name.empty() ? request.provider.id :
+						request.provider.name;
+					const std::string text = request.sign_in_reason + "\n\nSign in again, and allow every "
+						"access on " + provider + "'s page?";
+					if (CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "Sign In", "Cancel", NULL,
+						NULL, text.c_str(), 2) != CErrorDialog::eBtn1)
+					{
+						error = oauth2::TokenError();
+						error.kind = oauth2::TokenError::Kind::Cancelled;
+						error.message = "cancelled";
+						return false;
+					}
+				}
 				return COAuth2SignInDialog::PoseDialog(request, stop, response, error);
 			}));
 		if (!answer)

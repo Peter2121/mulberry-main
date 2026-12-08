@@ -165,8 +165,12 @@ void CWebDAVCalendarClient::_Reset(const cdstring& baseRURL)
 	}
 	mBaseRURL.EncodeURL('/');
 	
+	// The root's name is the decoded path, as the names of the calendars
+	// listed under it: a new calendar's name starts with it, and is encoded
+	// once when sent (encoded here, "%40" became "%2540")
 	cdstring temp(mBaseRURL);
 	temp.erase(temp.length() -1);
+	temp.DecodeURL();
 	GetCalendarProtocol()->GetStoreRoot()->SetName(temp);
 	
 	// Get absolute URL
@@ -2201,6 +2205,15 @@ void CWebDAVCalendarClient::DisplayHTTPError(CHTTPRequestResponse* request)
 	// Fake response
 	mLastResponse.code = cTagNO;
 	mLastResponse.tag_msg = request->GetStatusReason();
+
+	// The server's own explanation, when it gave one in a JSON body (Google:
+	// "Forbidden" alone does not say that an API must be enabled)
+	const cdstring detail = request->GetErrorMessage();
+	if (!detail.empty())
+	{
+		mLastResponse.tag_msg += ": ";
+		mLastResponse.tag_msg += detail;
+	}
 
 	CINETException fake_ex(CINETException::err_NoResponse);
 	INETDisplayError(fake_ex, mErrorID, mNoBadID);

@@ -155,10 +155,12 @@ bool COAuth2SignIn::Run(const COAuth2Manager::Request& request, const Settings& 
 		step.step = eChecking;
 		progress(step);
 	}
+	// One consent for every service of the provider (task 5.3)
+	const std::vector<std::string>& scopes = request.sign_in_scopes.empty() ? request.scopes : request.sign_in_scopes;
 	oauth2::TokenError probe_error;
 	const bool registered = settings.probe ?
-		settings.probe(provider, request.scopes, redirect_uri, http, probe_error) :
-		oauth2::ProbeClient(provider, request.scopes, redirect_uri, http, probe_error);
+		settings.probe(provider, scopes, redirect_uri, http, probe_error) :
+		oauth2::ProbeClient(provider, scopes, redirect_uri, http, probe_error);
 	if (stop.stop_requested())
 		return Cancelled(error);
 	if (!registered)
@@ -177,7 +179,7 @@ bool COAuth2SignIn::Run(const COAuth2Manager::Request& request, const Settings& 
 	const oauth2::Pkce pkce = oauth2::MakePkce();
 	const std::string state = oauth2::MakeState();
 	oauth2::AuthorizationRequest authorization;
-	authorization.scopes = request.scopes;
+	authorization.scopes = scopes;
 	authorization.redirect_uri = redirect_uri;
 	authorization.state = state;
 	if (provider.pkce)
