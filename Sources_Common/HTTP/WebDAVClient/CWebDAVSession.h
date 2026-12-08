@@ -62,6 +62,12 @@ public:
 	}
 	virtual bool Initialise(const cdstring& host, const cdstring& base_uri);
 
+	// The address the last Initialise() reached (after redirects)
+	const cdstring& GetInitialisedURI() const
+	{
+		return mInitialisedURI;
+	}
+
 	bool HasDAVVersion(EDAVVersion version) const
 	{
 		return (mVersion & version) != 0;
@@ -85,6 +91,11 @@ public:
 protected:
 	bool			mInitialised;
 	unsigned long	mVersion;
+	cdstring		mInitialisedURI;		// the address Initialise() reached
+
+	// Initialise(); quiet: no error shown (a probe)
+	bool DoInitialise(const cdstring& host, const cdstring& base_uri, bool quiet);
+	cdstring SameServerRedirect(const cdstring& location) const;
 
 	virtual CHTTPAuthorization* GetAuthorization(bool first_time, const cdstrvect& www_authenticate) = 0;
 	virtual void SetServerType(unsigned long type) = 0;

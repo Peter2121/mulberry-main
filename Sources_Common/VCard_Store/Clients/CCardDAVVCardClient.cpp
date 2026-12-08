@@ -106,19 +106,47 @@ CINETClient* CCardDAVVCardClient::CloneConnection()
 
 #pragma mark ____________________________Protocol
 
+namespace
+{
+
+// The server's CardDAV address (RFC 6764)
+const char* cWellKnownCardDAV = "/.well-known/carddav";
+
+}
+
 // For CardDAV we need to do this twice - once on the base URI passed in, and then
 // a second time on the principal resource, which we know must indicate carddav
 // capability levels. The principal is found with DAV:current-user-principal
 // (RFC 5397), which does not need access control support: servers that do not
 // advertise "access-control" (e.g. Radicale) must work too. If no principal can
 // be found, the base URI configured in the account is used as it is.
+// Without a configured path, the server's own CardDAV address is asked first
+// (RFC 6764, /.well-known/carddav: Google's leads to the user's principal,
+// OAUTH2-PLAN.md task 5.2); "/" when it has none, as before.
 bool CCardDAVVCardClient::Initialise(const cdstring& host, const cdstring& base_uri)
 {
 	cdstring actual_base_uri = base_uri;
 	if (actual_base_uri.length() == 0)
 		actual_base_uri = "/";
 
-	if (!CWebDAVVCardClient::Initialise(host, actual_base_uri))
+	bool initialised = false;
+	if (actual_base_uri == "/")
+	{
+		if (DoInitialise(host, cWellKnownCardDAV, true) && HasDAV())
+		{
+			initialised = true;
+			actual_base_uri = GetInitialisedURI();
+		}
+		else
+		{
+			cdstring entry = "CardDAV: no address at ";
+			entry += cWellKnownCardDAV;
+			entry += " (RFC 6764): using /";
+			mLog.LogEntry(entry);
+		}
+	}
+
+	if (!initialised && !CWebDAVVCardClient::Initialise(host, actual_base_uri))
 		return false;
 
 	// A web server answers any address, e.g. with an HTML page. Without a DAV

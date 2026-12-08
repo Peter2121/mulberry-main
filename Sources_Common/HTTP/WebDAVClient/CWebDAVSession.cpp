@@ -28,6 +28,9 @@
 #include "CHTTPAuthorizationBearer.h"
 #include "CHTTPDataString.h"
 #include "CHTTPRequestResponse.h"
+#include "CURL.h"
+#include "CWebDAVDefinitions.h"
+#include "CWebDAVPropFind.h"
 
 #include <memory>
 
@@ -51,23 +54,48 @@ CWebDAVSession::~CWebDAVSession()
 }
 
 // Initialise the session by contacting the server and making sure that the base_uri supports DAV
-// Also check whether authorization is required
+// Also check whether authorization is required.
+// OPTIONS first, then (some servers refuse OPTIONS: Google answers 400)
+// PROPFIND Depth 0 for the resource type: a 207 Multi-Status shows WebDAV
+// even without a DAV header.  A redirect to the same server is followed
+// (RFC 6764: /.well-known/carddav leads to the user's principal); the
+// address reached is GetInitialisedURI().  quiet: no error shown, false
+// returned (a probe the caller may replace by another address).
 bool CWebDAVSession::Initialise(const cdstring& host, const cdstring& base_uri)
+{
+	return DoInitialise(host, base_uri, false);
+}
+
+bool CWebDAVSession::DoInitialise(const cdstring& host, const cdstring& base_uri, bool quiet)
 {
 	char* strtok_save = NULL;	// for strtok_r: strtok's position is shared by all threads
 	// Set host change
 	SetHost(host);
+	mInitialisedURI = base_uri;
 	
 	// Loop repeating until we can do it or get a fatal error
 	bool first_time = true;
+	unsigned long redirects = 0;
 	http::CHTTPRequestResponse::ERequestMethod method = CHTTPRequestResponse::eRequest_OPTIONS;
 	while(true)
 	{
-		// Create OPTIONS request for the base_uri
-		std::unique_ptr<CHTTPRequestResponse> request(new CHTTPRequestResponse(this, method, base_uri));
-		request->SetSession(this);
+		// OPTIONS, or PROPFIND Depth 0 of the resource type, for the base_uri
 		CHTTPOutputDataString sout;
-		request->SetData(NULL, &sout);
+		std::unique_ptr<CHTTPRequestResponse> request;
+		if (method == CHTTPRequestResponse::eRequest_PROPFIND)
+		{
+			xmllib::XMLNameList props;
+			props.push_back(cProperty_resourcetype);
+			CWebDAVPropFind* propfind = new CWebDAVPropFind(this, mInitialisedURI, eDepth0, props);
+			propfind->SetOutput(&sout);
+			request.reset(propfind);
+		}
+		else
+		{
+			request.reset(new CHTTPRequestResponse(this, method, mInitialisedURI));
+			request->SetData(NULL, &sout);
+		}
+		request->SetSession(this);
 
 		// Add request and process it
 		SendRequest(request.get());
@@ -85,7 +113,7 @@ bool CWebDAVSession::Initialise(const cdstring& host, const cdstring& base_uri)
 				mAuthorization = NULL;
 				
 				// Display error so user knows why the prompt occurs again
-				if (!bearer)
+				if (!bearer && !quiet)
 					DisplayHTTPError(request.get());
 			}
 
@@ -104,6 +132,18 @@ bool CWebDAVSession::Initialise(const cdstring& host, const cdstring& base_uri)
 			
 			// Repeat the request loop with new authorization
 			continue;
+		}
+
+		// A redirect to the same server: the same request at the new address
+		if (request->IsRedirect() && (redirects < 5))
+		{
+			const cdstring path = SameServerRedirect(request->GetResponseHeader(cHeaderLocation));
+			if (!path.empty())
+			{
+				++redirects;
+				mInitialisedURI = path;
+				continue;
+			}
 		}
 		
 		// Look for success and exit loop for further processing
@@ -147,6 +187,11 @@ bool CWebDAVSession::Initialise(const cdstring& host, const cdstring& base_uri)
 					p = ::strtok_r(NULL, ",", &strtok_save);
 				}
 			}
+
+			// A Multi-Status answer to PROPFIND is WebDAV, with or without a DAV
+			// header (Google sends none)
+			if ((mVersion == eDAVUnknown) && (request->GetStatusCode() == eStatus_MultiStatus))
+				mVersion |= eDAV1;
 			SetServerType(mVersion);
 
 			// Put other strings into capability
@@ -179,11 +224,28 @@ bool CWebDAVSession::Initialise(const cdstring& host, const cdstring& base_uri)
 
 		
 		// If we get here we had some kind of fatal error
-		HandleHTTPError(request.get());
+		if (!quiet)
+			HandleHTTPError(request.get());
 		return false;
 	}
 	
 	mInitialised = true;
 
 	return true;
+}
+
+// The path of a redirect's Location on the same server (an absolute path,
+// or a URL whose host is this session's host); empty otherwise
+cdstring CWebDAVSession::SameServerRedirect(const cdstring& location) const
+{
+	if (location.empty())
+		return cdstring::null_str;
+	if (location.c_str()[0] == '/')
+		return location;
+
+	CURL parsed(location);
+	if (((parsed.SchemeType() == CURL::eHTTP) || (parsed.SchemeType() == CURL::eHTTPS)) &&
+		!parsed.Path().empty() && (parsed.Server() == GetHost()))
+		return parsed.Path();
+	return cdstring::null_str;
 }
