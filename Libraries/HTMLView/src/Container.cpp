@@ -164,7 +164,8 @@ litehtml::pixel_t Container::text_width(const char* text, litehtml::uint_ptr hFo
 }
 
 void Container::draw_text(litehtml::uint_ptr hdc, const char* text, litehtml::uint_ptr hFont,
-						  litehtml::web_color color, const litehtml::position& pos)
+						  litehtml::web_color color, const litehtml::position& pos,
+						  const litehtml::clipping* clip)
 {
 	auto* cr = (cairo_t*) hdc;
 	auto* font = (Font*) hFont;
@@ -174,7 +175,7 @@ void Container::draw_text(litehtml::uint_ptr hdc, const char* text, litehtml::ui
 	FontManager::Get().Shape(font, text, mRuns);
 
 	cairo_save(cr);
-	apply_clip(cr);
+	apply_clip(cr, clip);
 	set_color(cr, color);
 
 	// The text box's height is the font's: the baseline is its descent above
@@ -288,20 +289,35 @@ cairo_surface_t* Container::LoadImage(const std::string& url, ImageUse use)
 	return image;
 }
 
-cairo_surface_t* Container::get_image(const std::string& url)
+cairo_surface_t* Container::get_image(litehtml::uint_ptr image_id)
 {
+	if ((image_id == 0) || (image_id > mImageURLs.size()))
+		return nullptr;
+
 	// The caller releases its reference
-	cairo_surface_t* image = LoadImage(url, ImageUse::Lookup);
+	cairo_surface_t* image = LoadImage(mImageURLs[image_id - 1], ImageUse::Lookup);
 	return image ? cairo_surface_reference(image) : nullptr;
 }
 
-void Container::load_image(const char* src, const char* baseurl, bool redraw_on_ready)
+litehtml::uint_ptr Container::load_image(const std::string& src, const std::string& baseurl, bool redraw_on_ready)
 {
-	if (!src)
-		return;
 	std::string url;
-	make_url(src, baseurl, url);
-	LoadImage(url, redraw_on_ready ? ImageUse::Redraw : ImageUse::Layout);
+	make_url(src.c_str(), baseurl.empty() ? nullptr : baseurl.c_str(), url);
+	std::string key = TrimURL(url);
+	if (key.empty())
+		return 0;
+
+	LoadImage(key, redraw_on_ready ? ImageUse::Redraw : ImageUse::Layout);
+
+	// One id per URL, whether the image is there or not (a remote one may
+	// come later: SetRemoteImage())
+	auto found = mImageIds.find(key);
+	if (found != mImageIds.end())
+		return found->second;
+	mImageURLs.push_back(key);
+	litehtml::uint_ptr id = mImageURLs.size();
+	mImageIds.emplace(key, id);
+	return id;
 }
 
 int Container::SetRemoteImage(const std::string& url, const std::string& data)

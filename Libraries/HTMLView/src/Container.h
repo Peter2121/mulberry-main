@@ -48,15 +48,18 @@ public:
 	void				delete_font(litehtml::uint_ptr hFont) override;
 	litehtml::pixel_t	text_width(const char* text, litehtml::uint_ptr hFont) override;
 	void				draw_text(litehtml::uint_ptr hdc, const char* text, litehtml::uint_ptr hFont,
-								  litehtml::web_color color, const litehtml::position& pos) override;
+								  litehtml::web_color color, const litehtml::position& pos,
+								  const litehtml::clipping* clip) override;
 	litehtml::pixel_t	get_default_font_size() const override;
 	const char*			get_default_font_name() const override;
 	void				transform_text(std::string& text, litehtml::text_transform tt) override;
 
 	// Images: data: URLs, and those the host finds (in the mail: cid:, names);
 	// remote ones are never loaded
-	cairo_surface_t*	get_image(const std::string& url) override;
-	void				load_image(const char* src, const char* baseurl, bool redraw_on_ready) override;
+	// litehtml names an image by the id load_image() returns (0: none)
+	cairo_surface_t*	get_image(litehtml::uint_ptr image_id) override;
+	litehtml::uint_ptr	load_image(const std::string& src, const std::string& baseurl,
+								   bool redraw_on_ready) override;
 
 	// Screen
 	double				get_screen_dpi() const override;
@@ -86,6 +89,9 @@ private:
 	// Decoded images by URL; nullptr: not available (cached too, so it is
 	// looked for once)
 	std::map<std::string, cairo_surface_t*> mImages;
+	// The ids given to litehtml: the URL of id n is mImageURLs[n - 1]
+	std::map<std::string, litehtml::uint_ptr> mImageIds;
+	std::vector<std::string>	mImageURLs;
 
 	// Remote images: their URLs in the order first needed, and whether one
 	// of the uses depends on the image's size for the layout

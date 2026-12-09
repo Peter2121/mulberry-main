@@ -1,0 +1,21 @@
+<!-- Column widths when a table's width is smaller than its columns' set widths (seen in the Free TV newsletter, 42, card 4: three columns of 154 + 233 + 173 = 560px in a table of width:520px). litehtml (CSS Tables 3 algorithm, upstream's deliberate choice) shrinks the columns to fit 520px: 143 / 215 / 162. CSS 2.1 17.5.2.2 would make the table 560px wide, overflowing its 520px box. To check in a browser: which one does it show? -->
+<html><body style="margin:0;font-family:sans-serif;font-size:14px">
+<div style="width:520px;background:#ddd">
+<p style="margin:0 0 4px">Nested tables, no float (box: 520px, grey):</p>
+<table style="border-collapse:collapse;width:520px" cellpadding="0" cellspacing="0"><tr>
+<td style="padding:0"><table style="border-collapse:collapse" cellpadding="0" cellspacing="0"><tr><td style="padding:0;width:154px;background:#f88">154</td></tr></table></td>
+<td style="padding:0"><table style="border-collapse:collapse" cellpadding="0" cellspacing="0"><tr><td style="padding:0;width:233px;background:#88f">233</td></tr></table></td>
+<td style="padding:0"><table style="border-collapse:collapse" cellpadding="0" cellspacing="0"><tr><td style="padding:0;width:173px;background:#8f8">173</td></tr></table></td>
+</tr></table>
+<p style="margin:8px 0 4px">Floated nested tables (as the newsletter):</p>
+<table style="border-collapse:collapse;width:520px" cellpadding="0" cellspacing="0"><tr>
+<td style="padding:0"><table style="float:left;border-collapse:collapse" cellpadding="0" cellspacing="0"><tr><td style="padding:0;width:154px;background:#f88">154</td></tr></table></td>
+<td style="padding:0"><table style="float:left;border-collapse:collapse" cellpadding="0" cellspacing="0"><tr><td style="padding:0;width:233px;background:#88f">233</td></tr></table></td>
+<td style="padding:0"><table style="float:right;border-collapse:collapse" cellpadding="0" cellspacing="0"><tr><td style="padding:0;width:173px;background:#8f8">173</td></tr></table></td>
+</tr></table>
+<p style="margin:8px 0 0">Cells with set widths directly (no nesting):</p>
+<table style="border-collapse:collapse;width:520px" cellpadding="0" cellspacing="0"><tr>
+<td style="padding:0;width:154px;background:#f88">154</td><td style="padding:0;width:233px;background:#88f">233</td><td style="padding:0;width:173px;background:#8f8">173</td>
+</tr></table>
+</div>
+</body></html>

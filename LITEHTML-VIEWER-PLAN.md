@@ -80,7 +80,8 @@ blocked by default, and Mulberry's existing link handling.
 
 - An HTML/CSS layout engine: BSD-3 licence, about 44,000 lines, Gumbo HTML
   parser included. Very active (upstream commit `efb0ec8` on 2026-11-20).
-  The submodule follows **master** (commit `28a806e`, 2026-11-22), not the
+  The submodule follows **master** (commit `28a806e`, 2026-11-22; since
+  2026-12-08 `c7b9ebb` plus our commits, section 11.14), not the
   last release v0.10 (2026-06-14): in v0.10, the layout time of nested
   tables and flex boxes grows about 3× per nesting level (12 nested tables:
   1.4 s; 14: 22 s), which a newsletter or a hostile mail can reach; master
@@ -1082,7 +1083,7 @@ switch, and it is the default for messages with HTML (stage 3 notes).*
 | 9.1 | Linux: `--with-system-harfbuzz` and `--with-system-cairo` (pkg-config). The default Linux behaviour is still to be discussed (section 10.7) | both builds work on a Linux machine | M |
 | 9.2 | Documentation: README build section; licence texts installed and shown in About (litehtml BSD-3, Gumbo Apache-2.0, Cairo MPL-1.1, pixman MIT, HarfBuzz MIT) | texts present in the install | S |
 | 9.3 | Optional fuzzing of the core (the `html2png` path) with mail corpora | no crashes after a set run time | M |
-| 9.4 | Move the submodules to own forks when the first patch is needed, as for the other libraries | `git submodule sync` and a fresh-clone build | S |
+| 9.4 | Move the submodules to own forks when the first patch is needed, as for the other libraries (litehtml: done, fork `Peter2121/litehtml`, branch `mail-view-sync`) | `git submodule sync` and a fresh-clone build | S |
 
 ### 11.14 Pending work, after OAuth2 stage 5 (noted 2026-12-01)
 
@@ -1100,6 +1101,46 @@ Both tasks wait until stage 5 of OAUTH2-PLAN.md is finished.
 2. **Update litehtml:** upstream litehtml has commits that conflict with our
    patches. Review them, decide what to keep, and move the submodule to a
    newer commit (with task 9.4: our own fork when patches are kept).
+
+**Done 2026-12-08.** The submodule (fork `Peter2121/litehtml`) moves from
+branch `mail-view` (`e862503d`, on upstream `28a806e`) to `mail-view-sync`:
+upstream master `c7b9ebb` (2026-12-08, 104 commits later) and four commits,
+each also on its own branch from upstream master, for a pull request
+(`pr/table-colspan-order`, `pr/table-cell-valign-idempotent`,
+`pr/vertical-align-length`, `pr/mix-blend-mode`; each with a test in
+upstream's `tests/`, each branch passing all upstream tests alone; none
+had been proposed upstream before):
+
+- our "cell height is the minimum row height" patch: dropped, upstream has
+  it (`3a29a8ea`);
+- spanning cells distributed by increasing span: kept as it was;
+- idempotent vertical alignment in cells: still needed (without it the
+  AliExpress page's header falls onto the products), ported to upstream's
+  rewritten `apply_vertical_align()`; the trigger is a table laid out
+  twice in one render (a floated table in a cell);
+- new: `vertical-align` with a length or percentage (upstream `c72a7a73`
+  had started to parse it as `baseline`: `<sup style="vertical-align:0.4em">`
+  of Stripo mails was no longer raised);
+- new: `mix-blend-mode` (parsed; `push_blend()`/`pop_blend()` in the
+  container interface; Cairo operators in `container_cairo`).
+
+HTMLView follows upstream's container interface (`draw_text` with a clip,
+images by id from `load_image()`, the C file `nanosvg_impl.c` of the Cairo
+container). The 27 test pages render as before but for: `<th>` centred and
+CSS `box-shadow` drawn (upstream), and the newsletter below.
+
+The Free TV newsletter (item 1): three causes. (a) The left part of the
+fourth card's frame is as tall as the Free Ciné logo, which has only a
+width attribute: with the test's anonymised (absent) images it is 64 px,
+the middle text cell 134 px; expected without the image, as in a browser
+with images blocked. (b) The black boxes behind the text on every card:
+Gmail's dark-mode trick (`background:#000` with `mix-blend-mode: screen` /
+`difference`), invisible in browsers; fixed with `mix-blend-mode`. (c) The
+card's three columns (154 + 233 + 173 = 560 px in a `width:520px` table)
+are shrunk to 520 px: upstream's deliberate CSS Tables 3 behaviour (numeric
+cell widths are preferences); CSS 2.1 would make the table 560 px wide.
+Not changed; `tests/43-nested-table-widths.html` is the page to check in a
+browser. Superscripts are raised again (`vertical-align` length).
 
 ### 11.13 Preferences for the new GUI toolkit (TODO)
 

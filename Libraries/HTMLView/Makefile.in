@@ -34,7 +34,9 @@ UPSTREAM_CXXFLAGS = -std=gnu++20 -O2 -g -fPIC -w
 LIBRARY = libHTMLView$A
 SOURCES = Document Container Fonts Images Fetcher ImageCache TextTransform Limits
 UPSTREAM = container_cairo cairo_borders conic_gradient
-OBJS = $(SOURCES:%=obj/%$O) $(UPSTREAM:%=obj/upstream/%$O)
+# The SVG rasteriser used by the upstream container (nanosvg, C)
+UPSTREAM_C = nanosvg_impl
+OBJS = $(SOURCES:%=obj/%$O) $(UPSTREAM:%=obj/upstream/%$O) $(UPSTREAM_C:%=obj/upstream/%$O)
 
 DEPLIBS = $(DIST)/lib/liblitehtml$A $(DIST)/lib/libgumbo$A \
 	$(DIST)/lib/libharfbuzz$A $(DIST)/lib/libcairo$A \
@@ -51,6 +53,10 @@ obj/%$O: src/%.cpp
 obj/upstream/%$O: $(LITEHTML_SRC)/containers/cairo/%.cpp
 	@mkdir -p obj/upstream
 	$(CXX) $(CPPFLAGS) $(UPSTREAM_CXXFLAGS) -MMD -MP -c -o $@ $<
+
+obj/upstream/%$O: $(LITEHTML_SRC)/containers/cairo/%.c
+	@mkdir -p obj/upstream
+	$(CXX) -x c -std=gnu11 -O2 -g -fPIC -w -MMD -MP -c -o $@ $<
 
 obj/tools/%$O: tools/%.cpp
 	@mkdir -p obj/tools
