@@ -175,6 +175,11 @@ CTLSSocket::~CTLSSocket()
 
 void CTLSSocket::TCPClose()
 {
+	// Another thread may be in SSL_connect/SSL_read/SSL_write: it frees the
+	// TLS objects itself when its operation ends
+	if (DeferCloseToIOThread())
+		return;
+
 	// Inherited
 	CTCPSocket::TCPClose();
 
@@ -344,6 +349,9 @@ void CTLSSocket::TCPWaitConnection()
 // Initiate a connection with remote host
 void CTLSSocket::TCPStartConnection()
 {
+	// I/O of this thread: a close from another thread waits for its end
+	StSocketIO io(this);
+
 	// Do inherited
 	CTCPSocket::TCPStartConnection();
 	
@@ -539,6 +547,9 @@ void CTLSSocket::TLSStartConnection()
 {
 	// Begin a busy operation
 	StMailBusy busy_lock(&mBusy, &GetBusyDescriptor());
+
+	// I/O of this thread: a close from another thread waits for its end
+	StSocketIO io(this);
 
     // Clear out any cached data
     mCertErrors.clear();
@@ -982,6 +993,9 @@ void CTLSSocket::TLSReceiveData(char* buf, long* len)
 	// Begin a busy operation
 	StMailBusy busy_lock(&mBusy, &GetBusyDescriptor());
 
+	// I/O of this thread: a close from another thread waits for its end
+	StSocketIO io(this);
+
 	// Yield before to get any user abort
 	TCPYield();
 
@@ -1094,6 +1108,9 @@ void CTLSSocket::TLSSendData(char* buf, long len)
 {
 	// Begin a busy operation
 	StMailBusy busy_lock(&mBusy, &GetBusyDescriptor());
+
+	// I/O of this thread: a close from another thread waits for its end
+	StSocketIO io(this);
 
 	// Yield before to get any user abort
 	TCPYield();

@@ -153,6 +153,9 @@ CTCPSocket::CTCPSocket()
 	mCancel = false;
 	mAbort = false;
 
+	mIODepth = 0;
+	mCloseDeferred = false;
+
 	mLastClock = 0;
 
 #ifdef _winsock
@@ -189,6 +192,9 @@ CTCPSocket::CTCPSocket(const CTCPSocket& copy)
 	mTCPState = TCPNotOpen;
 	mCancel = false;
 	mAbort = false;
+
+	mIODepth = 0;
+	mCloseDeferred = false;
 
 	mLastClock = 0;
 
@@ -540,6 +546,10 @@ void CTCPSocket::TCPOpen()
 
 void CTCPSocket::TCPClose()
 {
+	// Another thread is using the socket: it closes it itself
+	if (DeferCloseToIOThread())
+		return;
+
 	if (mTCPState >= TCPOpenSocket)
 		TCPAbort();
 	else
@@ -1106,6 +1116,90 @@ void CTCPSocket::TCPForceAbort()
 
 	CLOG_LOGTHROW(CTCPException, CTCPException::err_TCPAbort);
 	throw CTCPException(CTCPException::err_TCPAbort);
+}
+
+// The current thread does I/O on the socket until the end of the scope
+CTCPSocket::StSocketIO::StSocketIO(CTCPSocket* socket)
+{
+	mSocket = socket;
+	mRegistered = false;
+
+	std::lock_guard<std::mutex> lock(mSocket->mIOLock);
+	if (mSocket->mIODepth == 0)
+	{
+		mSocket->mIOThread = std::this_thread::get_id();
+		mSocket->mIODepth = 1;
+		mSocket->mCloseDeferred = false;
+		mRegistered = true;
+	}
+	else if (mSocket->mIOThread == std::this_thread::get_id())
+	{
+		mSocket->mIODepth++;
+		mRegistered = true;
+	}
+	// else: I/O already in progress in another thread (not expected, the
+	// protocol lock prevents it) - that thread stays the owner
+}
+
+// End of I/O: do a close another thread asked for meanwhile
+CTCPSocket::StSocketIO::~StSocketIO()
+{
+	if (!mRegistered)
+		return;
+
+	bool do_close = false;
+	{
+		std::lock_guard<std::mutex> lock(mSocket->mIOLock);
+		if (--mSocket->mIODepth == 0)
+		{
+			do_close = mSocket->mCloseDeferred;
+			mSocket->mCloseDeferred = false;
+		}
+	}
+
+	if (do_close)
+	{
+		// Must not throw from a destructor (may run during an unwind)
+		try
+		{
+			mSocket->TCPClose();
+		}
+		catch (...)
+		{
+			CLOG_LOGCATCH(...);
+		}
+	}
+}
+
+// Close asked for while another thread does I/O on the socket: closing the
+// descriptor or freeing the TLS objects now would pull them from under that
+// thread (a reused descriptor, OpenSSL writing into freed memory). Only shut
+// the socket down so that its blocked call returns, and ask for an abort; the
+// I/O thread closes the socket when its operation ends (StSocketIO).
+bool CTCPSocket::DeferCloseToIOThread()
+{
+	std::lock_guard<std::mutex> lock(mIOLock);
+
+	// No I/O in progress, or in this thread (a nested call): close now
+	if ((mIODepth == 0) || (mIOThread == std::this_thread::get_id()))
+	{
+		mCloseDeferred = false;
+		return false;
+	}
+
+	if (mSocket != INVALID_SOCKET)
+	{
+#ifdef _winsock
+		::shutdown(mSocket, SD_BOTH);
+#else
+		::shutdown(mSocket, SHUT_RDWR);
+#endif
+	}
+	mAbort = true;
+	mCloseDeferred = true;
+
+	CLOG_LOGERROR("CTCPSocket::DeferCloseToIOThread - close left to the thread doing I/O");
+	return true;
 }
 
 // Allow other tasks to function
@@ -1696,6 +1790,9 @@ void CTCPSocket::TCPStartConnection()
 	// Begin a busy operation
 	StMailBusy busy_lock(&mBusy, &GetBusyDescriptor());
 
+	// I/O of this thread: a close from another thread waits for its end
+	StSocketIO io(this);
+
 	unsigned long ctr = sConnectRetryMaxCount;
 	bool complete = false;
 	while(!complete && ctr)
@@ -1819,6 +1916,10 @@ void CTCPSocket::TCPStartConnection()
 // Close connection
 void CTCPSocket::TCPCloseConnection()
 {
+	// Another thread is using the socket: it closes it itself
+	if (DeferCloseToIOThread())
+		return;
+
 	if (mTCPState == TCPConnected)
 	{
 		struct linger aLinger;
@@ -1860,6 +1961,10 @@ void CTCPSocket::TCPCloseConnection()
 // Abort connection
 void CTCPSocket::TCPAbort(bool silent, bool full_close)
 {
+	// Another thread is using the socket: it closes it itself
+	if (DeferCloseToIOThread())
+		return;
+
 	// Look for async operation
 #ifdef _winsock
 	if (TCPGetAsyncHandle())
@@ -1935,6 +2040,9 @@ void CTCPSocket::TCPReceiveData(char* buf, long* len)
 	// Begin a busy operation
 	StMailBusy busy_lock(&mBusy, &GetBusyDescriptor());
 
+	// I/O of this thread: a close from another thread waits for its end
+	StSocketIO io(this);
+
 	// Yield before to get any user abort
 	TCPYield();
     
@@ -1996,6 +2104,9 @@ void CTCPSocket::TCPSendData(char* buf, long len)
 {
 	// Begin a busy operation
 	StMailBusy busy_lock(&mBusy, &GetBusyDescriptor());
+
+	// I/O of this thread: a close from another thread waits for its end
+	StSocketIO io(this);
 
 	// Yield before to get any user abort
 	TCPYield();

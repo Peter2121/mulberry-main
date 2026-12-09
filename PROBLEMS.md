@@ -230,9 +230,18 @@ at the time.
    may have been closed during yield"). `TCPClose()` then frees `m_tls`
    and `m_ctx` (`SSL_free`, `SSL_CTX_free`) while `SSL_connect` may still
    use them (the check of `m_tls` after the yield leaves a window).
-   **Not fixed yet.** Proposed: a close from another thread only shuts the
-   socket down and sets the abort flag; the thread doing the I/O frees the
-   SSL objects when `SSL_connect` / `SSL_read` returns.
+   **Fixed 2026-12-09:** each socket records the thread doing I/O on it
+   (`CTCPSocket::StSocketIO` in connect, TLS handshake, read and write). A
+   close or abort from another thread (`DeferCloseToIOThread()`, called by
+   `TCPClose`, `TCPAbort`, `TCPCloseConnection` and `CTLSSocket::TCPClose`)
+   only shuts the socket down (`shutdown()`, which makes the blocked call
+   return) and sets the abort flag; the I/O thread closes the descriptor
+   and frees the SSL objects when its operation ends. The error log shows
+   "close left to the thread doing I/O" when this happens.
+   Not covered: deleting the socket (or its protocol) from another thread
+   during I/O; and `CMboxProtocol::Logoff()` calls `Forceoff()` without
+   the protocol lock when the connection waits to reconnect (same kind of
+   race as 1, at the protocol level).
 
 ### How to test (Valgrind, `tools/start-valgrind.sh`)
 

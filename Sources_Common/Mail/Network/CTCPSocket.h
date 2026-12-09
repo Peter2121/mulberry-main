@@ -22,6 +22,8 @@
 
 #include "cdmutex.h"
 #include "cdstring.h"
+#include <mutex>
+#include <thread>
 #include <vector>
 #include <time.h>
 
@@ -215,6 +217,28 @@ protected:
 
 	CBusyContext				mBusy;				// Busy details
 	cdstring					mBusyDescriptor;	// Busy descriptor
+
+	// The thread doing I/O on this socket (connect, TLS handshake, read,
+	// write). A close from another thread must not close the descriptor or
+	// free the TLS objects under it: it only shuts the socket down and asks
+	// for an abort; the I/O thread closes when its operation ends.
+	class StSocketIO
+	{
+	public:
+		explicit StSocketIO(CTCPSocket* socket);
+		~StSocketIO();
+	private:
+		CTCPSocket*	mSocket;
+		bool		mRegistered;
+	};
+	friend class StSocketIO;
+
+	std::mutex					mIOLock;			// Protects the next three
+	std::thread::id				mIOThread;			// Thread doing I/O
+	unsigned long				mIODepth;			// Nesting of StSocketIO in that thread
+	bool						mCloseDeferred;		// A close was left to that thread
+
+			bool DeferCloseToIOThread();			// True if the close is left to the I/O thread
 
 	// Async database ops
 #ifdef _winsock
