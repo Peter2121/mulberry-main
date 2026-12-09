@@ -140,6 +140,10 @@ void CStatusWindow::OnCreate()
 	window->SetTitle("Mulberry Status");
 	window->LockCurrentSize();
 
+	// Small window, usually in a screen corner: dialogs and new windows are
+	// never centered on it
+	window->ShouldBePlacementReference(kJFalse);
+
 	mIMAPStatus->SetBreakCROnly(false);
 	mSMTPStatus->SetBreakCROnly(false);
 	mIMAPProgress->SetBreakCROnly(false);
@@ -190,10 +194,21 @@ void CStatusWindow::ResetState()
 	// Use default if empty
 	if (set_rect.IsEmpty())
 	{
-		// Move it to bottom left of main screen
-		JRect screen = GetDisplay()->GetBounds();
-		set_rect.left = 4;
+		// Bottom left of the monitor of the application window (else of the
+		// one under the pointer), not of the whole desktop: with two
+		// monitors that is the first one, whatever the one in use
+		JXDisplay* display = GetDisplay();
+		JXWindow* ref = NULL;
+		JPoint pt;
+		if (display->FindPlacementWindow(GetWindow(), &ref))
+			pt = ref->GlobalToRoot(ref->GetBoundsGlobal().center());
+		else if (!display->GetPointerLocation(&pt))
+			pt = display->GetBounds().center();
+		JRect screen = display->GetMonitorBounds(pt);
+		set_rect.left = screen.left + 4;
 		set_rect.top = screen.bottom - 36 - GetWindow()->GetFrameHeight();
+		set_rect.right = set_rect.left + GetWindow()->GetFrameWidth();
+		set_rect.bottom = set_rect.top + GetWindow()->GetFrameHeight();
 	}
 
 	// Clip to screen

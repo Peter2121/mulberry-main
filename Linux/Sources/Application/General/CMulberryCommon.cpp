@@ -350,37 +350,19 @@ void ResizeWindowBy(JXWindow* pWnd, int dx, int dy, bool redraw)
 }
 
 // (Was: make sure some portion of title bar is on screen)
-// A window restored from the preferences kept on the screen: no larger than
-// the desktop, and moved into it (it was not done on X: a window saved with
-// an external monitor came back outside the laptop's screen, or larger).
-// The desktop is the X root window: with two monitors of different sizes,
-// part of it is not on any monitor.
+// A window restored from the preferences kept on the screen (it was not done
+// on X: a window saved with an external monitor came back outside the
+// laptop's screen, or larger). Uses the monitors (XRandR), so a window is
+// also kept out of the parts of the desktop no monitor shows, and is not cut
+// by a monitor's edge unless it fits entirely on the monitors.
 void RectOnScreen(JRect& rect)
 {
 	if (rect.IsEmpty())
 		return;
-	const JRect desktop = JXGetApplication()->GetCurrentDisplay()->GetBounds();
-	if (desktop.IsEmpty())
-		return;
 
-	// Not larger than the desktop
-	if (rect.width() > desktop.width())
-		rect.right = rect.left + desktop.width();
-	if (rect.height() > desktop.height())
-		rect.bottom = rect.top + desktop.height();
-
-	// Inside it
-	JCoordinate dx = 0;
-	if (rect.right > desktop.right)
-		dx = desktop.right - rect.right;
-	if (rect.left + dx < desktop.left)
-		dx = desktop.left - rect.left;
-	JCoordinate dy = 0;
-	if (rect.bottom > desktop.bottom)
-		dy = desktop.bottom - rect.bottom;
-	if (rect.top + dy < desktop.top)
-		dy = desktop.top - rect.top;
-	rect.Shift(dx, dy);
+	// Unchanged if the monitors show all of it (it may span them on purpose);
+	// otherwise fitted onto the monitor showing most of it
+	rect = JXGetApplication()->GetCurrentDisplay()->FitToMonitors(rect);
 }
 
 cdstring GetNumericFormat(unsigned long number)
