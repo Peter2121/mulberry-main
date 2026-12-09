@@ -88,6 +88,16 @@ public:
 	// Forced changes in server state
 	static void		MboxServerReconnect(CMboxProtocol* server);
 	static void		MboxServerDisconnect(CMboxProtocol* server);
+
+	// A forced disconnection (CServerForceoffTask) is done only when the
+	// protocol is idle: no command in progress on any thread, and the mail
+	// check thread not running (it uses the mailboxes between commands).
+	// Forceoff() closes the mailboxes and connections: doing it under a
+	// thread still using them freed objects in use (crash after a network
+	// loss, OpenSSL writing into freed memory).  Otherwise it is retried at
+	// idle time (SpendTime).  Main thread only.
+	static void		ForceoffWhenIdle(CINETProtocol* proto);
+	static void		CancelForceoff(CINETProtocol* proto);		// the protocol is deleted
 	static bool		MboxServerWait(CMboxProtocol* server);
 	static bool		CleanUpServerDisconnect(CMboxProtocol* server, bool reconnect);
 	static void		CleanUpMboxClose(CMbox* mbox);
@@ -145,6 +155,7 @@ public:
 	// Periodics
 	static void			SpendTime(bool force_tickle, bool do_checks);
 	static void			RegisterPeriodic(CINETProtocol* periodic, bool add);
+	static bool			TryForceoff(CINETProtocol* proto);	// ForceoffWhenIdle: done now?
 	static void			ShowIdleStatus();				// Resting status - idle or accounts not connected
 	static void			ReconnectSoon();				// Retry lost connections at the next opportunity
 	static void			CheckReconnect();				// See whether the server of a lost connection answers
@@ -196,6 +207,7 @@ private:
 	static bool					sCancelOthers;		// Force working threads to cancel
 	static cdstrqueue			sAlerts;			// Async alert messages
 	static CINETProtocolList	sPeriodics;			// Items for periodic checking
+	static CINETProtocolList	sPendingForceoffs;	// Forced disconnections waiting for the protocol to be idle
 	static bool					sPeriodicsChanged; 	// Indicates change in sPeriodics list
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 	static bool					sPreventYield;		// Prevent yielding in main thread - hack for non-re-entrant WinSock during blocking call (LDAP)

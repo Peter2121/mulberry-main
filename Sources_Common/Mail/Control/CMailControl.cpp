@@ -77,6 +77,8 @@
 #include <jXGlobals.h>
 #endif
 
+#include "CMailCheckThread.h"
+
 #include <algorithm>
 #include <stdio.h>
 
@@ -96,6 +98,7 @@ bool CMailControl::sPreventYield = false;		// Prevent yielding in main thread - 
 unsigned long CMailControl::sBlockCount = 0;
 cdstrqueue CMailControl::sAlerts;
 CINETProtocolList CMailControl::sPeriodics;
+CINETProtocolList CMailControl::sPendingForceoffs;
 bool CMailControl::sPeriodicsChanged = false;
 long CMailControl::sTotalNew = 0;				// Accumalted number of new messages
 CSimpleMboxList CMailControl::sMboxToAlert;		// Accumulated mailboxes for alert
@@ -813,8 +816,62 @@ void CMailControl::CalendarsChanged()
 
 static cdmutex sPeriodicsMutex;
 
+// Forced disconnection only when the protocol is idle, else at a later idle time
+void CMailControl::ForceoffWhenIdle(CINETProtocol* proto)
+{
+	if (proto == NULL)
+		return;
+	if (std::find(sPendingForceoffs.begin(), sPendingForceoffs.end(), proto) != sPendingForceoffs.end())
+		return;
+	if (!TryForceoff(proto))
+		sPendingForceoffs.push_back(proto);
+}
+
+void CMailControl::CancelForceoff(CINETProtocol* proto)
+{
+	sPendingForceoffs.erase(std::remove(sPendingForceoffs.begin(), sPendingForceoffs.end(), proto),
+							sPendingForceoffs.end());
+}
+
+bool CMailControl::TryForceoff(CINETProtocol* proto)
+{
+	// The mail check thread uses the protocol's mailboxes and connections
+	// between its commands, without the protocol lock
+	if (CMailCheckThread::IsRunning())
+		return false;
+
+	// No command in progress on any thread; held during the force off
+	if (!proto->TryIdleLock())
+		return false;
+
+	try
+	{
+		proto->Forceoff();
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+	}
+	proto->_get_mutex().release();
+	return true;
+}
+
 void CMailControl::SpendTime(bool force_tickle, bool do_checks)
 {
+	// Forced disconnections waiting for their protocol to be idle (a copy:
+	// Forceoff() may cancel others)
+	if (!sPendingForceoffs.empty())
+	{
+		CINETProtocolList pending = sPendingForceoffs;
+		for(CINETProtocolList::iterator iter = pending.begin(); iter != pending.end(); iter++)
+		{
+			if (std::find(sPendingForceoffs.begin(), sPendingForceoffs.end(), *iter) == sPendingForceoffs.end())
+				continue;
+			if (TryForceoff(*iter))
+				CancelForceoff(*iter);
+		}
+	}
+
 	if (!force_tickle && do_checks && CMailAccountManager::sMailAccountManager)
     {
         if (CMailAccountManager::sMailAccountManager)

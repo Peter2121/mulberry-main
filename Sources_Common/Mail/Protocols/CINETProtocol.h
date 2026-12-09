@@ -37,6 +37,9 @@ class CINETClient;
 
 class CINETProtocol : public CBroadcaster
 {
+	// ForceoffWhenIdle() uses TryIdleLock()
+	friend class CMailControl;
+
 public:
 	// State Flags
 	enum EFlags

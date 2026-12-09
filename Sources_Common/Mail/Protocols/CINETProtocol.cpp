@@ -85,6 +85,7 @@ CINETProtocol::~CINETProtocol()
 	{
 		// Always remove this just in case!
 		CMailControl::RegisterPeriodic(this, false);
+		CMailControl::CancelForceoff(this);
 
 		mAccount = NULL;
 		mClient = NULL;

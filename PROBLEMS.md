@@ -200,3 +200,44 @@ candidates to look at first: the mailbox table's cell drawing
 `DrawClippedStringUTF8` / `FilterUTF8ForDisplay`
 (`Linux/Sources/Application/General/CMulberryCommon.cpp`), which copy and
 shorten strings before drawing.
+
+## 5. Crash after a network loss: OpenSSL writing into freed memory
+
+### What happens
+
+Core of 2026-12-09 (after a "connection problem" alert): the main thread
+crashed in `CTaskQueue::DoNextWork` on a queued task whose vtable pointer
+was overwritten. Two live queued tasks (a status task and the
+"Error::INET::OSErrLogon" alert) were partly overwritten by OpenSSL data:
+an `ASN1_STRING` and names of root certificates ("emSign ECC Root CA -
+G3", "GlobalSign nv-sa"), which OpenSSL loads into a context's
+certificate store during a TLS handshake. OpenSSL objects of a connection
+were freed while still in use (or freed twice), so their memory was given
+both to OpenSSL and to Mulberry. The mail check thread was checking INBOX
+at the time.
+
+### Where (two races on one connection)
+
+1. `CMboxProtocol::Forceoff()` (queued as `CServerForceoffTask` after a
+   failed reconnection) closed the mailboxes and the connection cache
+   without the protocol lock, while the mail check thread could be using
+   them. **Fixed 2026-12-09:** `CMailControl::ForceoffWhenIdle()` forces
+   off only when no command is in progress (`TryIdleLock()`) and the mail
+   check thread is not running, holding the protocol lock; otherwise it is
+   retried from `CMailControl::SpendTime()`.
+2. `CTLSSocket::TLSStartConnection()`: the `SSL_connect` loop accepts that
+   the socket is closed by another thread during `TCPYield()` ("Connection
+   may have been closed during yield"). `TCPClose()` then frees `m_tls`
+   and `m_ctx` (`SSL_free`, `SSL_CTX_free`) while `SSL_connect` may still
+   use them (the check of `m_tls` after the yield leaves a window).
+   **Not fixed yet.** Proposed: a close from another thread only shuts the
+   socket down and sets the abort flag; the thread doing the I/O frees the
+   SSL objects when `SSL_connect` / `SSL_read` returns.
+
+### How to test (Valgrind, `tools/start-valgrind.sh`)
+
+With the IMAP and error logs on, start Mulberry under Valgrind, cut the
+network for about a minute (Wi-Fi off), trigger a mail check during the
+outage, restore it; two or three times. Memcheck reports an invalid
+write in OpenSSL with the stack of the thread that freed the memory: it
+tells whether race 2 (or another path) is involved.

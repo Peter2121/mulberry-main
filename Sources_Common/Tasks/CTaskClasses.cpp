@@ -26,6 +26,7 @@
 #include "CCalendarView.h"
 #include "CErrorHandler.h"
 #include "CMailAccountManager.h"
+#include "CMailControl.h"
 #include "CMailboxInfoView.h"
 #include "CMailboxWindow.h"
 #include "CMessageView.h"
@@ -59,8 +60,8 @@ void CAcceptCertTask::Work()
 
 void CServerForceoffTask::Work()
 {
-	// Force connection closed
-	mProto->Forceoff();
+	// Force connection closed, once no other thread uses it
+	CMailControl::ForceoffWhenIdle(mProto);
 }
 
 #pragma mark ____________________________CCloseServerWindowTask
