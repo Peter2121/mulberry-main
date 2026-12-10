@@ -88,14 +88,14 @@
 
 bool CMailControl::sBlockBusy = false;
 bool CMailControl::sAllowBusyKeys = false;
-bool CMailControl::sWasBlocked = false;
+std::atomic<bool> CMailControl::sWasBlocked(false);
 unsigned long CMailControl::sBusyCount = 0;
 bool CMailControl::sBusyDialog = false;
 bool CMailControl::sCancelOthers = false;
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 bool CMailControl::sPreventYield = false;		// Prevent yielding in main thread - hack for non-re-entrant WinSock during blocking call (LDAP)
 #endif
-unsigned long CMailControl::sBlockCount = 0;
+std::atomic<unsigned long> CMailControl::sBlockCount(0);
 cdstrqueue CMailControl::sAlerts;
 CINETProtocolList CMailControl::sPeriodics;
 CINETProtocolList CMailControl::sPendingForceoffs;
@@ -1936,13 +1936,19 @@ bool CMailControl::HandleBusyDialog(const CBusyContext& busy)
 // Remove the busy dialog
 void CMailControl::RemoveBusyDialog()
 {
-	// Remove the busy dialog
-	if (busyDialog)
-	{
-		busyDialog->EndDialog(CDialogDirector::kDialogClosed_Cancel);
-	}
+	// Remove the busy dialog: hide it, then close it. Before, it was only
+	// hidden: each busy dialog was leaked with its X window, and a window
+	// manager that missed the hide (Enlightenment) kept its frame on screen
+	// with the last time drawn and a dead Cancel button. A closed dialog's
+	// window is destroyed, which the window manager cannot miss.
+	CCancelDialog* dialog = busyDialog;
 	busyDialog = NULL;
 	sBusyDialog = false;
+	if (dialog)
+	{
+		dialog->EndDialog(CDialogDirector::kDialogClosed_Cancel);
+		dialog->Close();
+	}
 	//::PauseSpinning(false);
 }
 
@@ -1955,8 +1961,8 @@ void CMailControl::RemoveBusyDialog()
 // Start busy processing
 void CMailControl::StartBusy()
 {
-	// Check if any nested before
-	if (!sBlockCount && CMulberryApp::sApp)
+	// Increment counter: the thread that takes it from zero is the first one
+	if ((sBlockCount.fetch_add(1) == 0) && CMulberryApp::sApp)
 	{
 		// None nested so get current pause state
 		sWasBlocked = CMulberryApp::sApp->IsPaused();
@@ -1966,9 +1972,6 @@ void CMailControl::StartBusy()
 			CMulberryApp::sApp->ErrorPause(true);
 	}
 
-	// Increment counter
-	sBlockCount++;
-			
 	// Check for busy dialog in main thread only
 	if (CTaskQueue::sTaskQueue.InMainThread())
 	{	
@@ -1990,17 +1993,18 @@ void CMailControl::RemoveOrphanBusyDialog()
 // Stop busy processing
 void CMailControl::StopBusy()
 {
-	// Check for count 
-	if (sBlockCount)
+	// Bump down count, never below zero: the thread that takes it to zero is
+	// the last one
+	unsigned long count = sBlockCount.load();
+	while ((count != 0) && !sBlockCount.compare_exchange_weak(count, count - 1))
 	{
-		// Bump down count
-		if (!--sBlockCount)
-		{
-			// If not previously paused, unpause
-			if (!sWasBlocked && CMulberryApp::sApp)
-				CMulberryApp::sApp->ErrorPause(false);
-			sWasBlocked = false;
-		}
+	}
+	if (count == 1)
+	{
+		// If not previously paused, unpause
+		if (!sWasBlocked && CMulberryApp::sApp)
+			CMulberryApp::sApp->ErrorPause(false);
+		sWasBlocked = false;
 	}
 
 	// Remove the busy dialog if displayed and count is zero

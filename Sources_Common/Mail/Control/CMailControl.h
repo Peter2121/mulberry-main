@@ -26,6 +26,7 @@
 #define __CMAILCONTROL__MULBERRY__
 
 #include <time.h>
+#include <atomic>
 #include <deque>
 #include <queue>
 #include <vector>
@@ -200,8 +201,10 @@ public:
 private:
 	static bool					sBlockBusy;			// Prevent actions during busy call
 	static bool					sAllowBusyKeys;		// Allow typing during busy operation
-	static bool					sWasBlocked;		// Previously busy by someone else
-	static unsigned long		sBlockCount;		// Counts nested block busy calls
+	// Changed by every thread doing network I/O (StartBusy/StopBusy): a plain
+	// counter lost updates and stayed above zero with nothing busy
+	static std::atomic<bool>			sWasBlocked;		// Previously busy by someone else
+	static std::atomic<unsigned long>	sBlockCount;		// Counts nested block busy calls
 	static unsigned long		sBusyCount;			// Busy dialog count
 	static bool					sBusyDialog;		// Busy dialog on screen
 	static bool					sCancelOthers;		// Force working threads to cancel
