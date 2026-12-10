@@ -768,9 +768,21 @@ const CColumnInfoArray& CTableWindowState::GetBestColumnInfo(const CTableWindowS
 	CScreenColumnInfo screen;
 
 	// This item's own columns first, for the nearest screen size (they win
-	// over the default's, even the default's for this very size)
-	CColumnMap::const_iterator found = NearestScreenEntry(mColumnMap, screen.GetWidth(), screen.GetHeight(),
-															[](const CScreenColumnInfo& entry) { return !entry.GetData().empty(); });
+	// over the default's, even the default's for this very size).
+	// An entry showing only the default's columns (the same columns in the
+	// same order, whatever their widths) is skipped when another entry has
+	// columns of its own: it was saved in a session on another screen size
+	// where the default was shown instead of the view (fixed since) - the
+	// view set up with two monitors then looked like the default on the
+	// laptop alone.
+	CColumnMap::const_iterator found = mColumnMap.end();
+	if (this != &default_state)
+		found = NearestScreenEntry(mColumnMap, screen.GetWidth(), screen.GetHeight(),
+									[&default_state](const CScreenColumnInfo& entry)
+										{ return !entry.GetData().empty() && !default_state.HasColumnSet(entry.GetData()); });
+	if (found == mColumnMap.end())
+		found = NearestScreenEntry(mColumnMap, screen.GetWidth(), screen.GetHeight(),
+									[](const CScreenColumnInfo& entry) { return !entry.GetData().empty(); });
 	if (found != mColumnMap.end())
 		return (*found).GetData();
 
@@ -877,6 +889,24 @@ CTableWindowState::CColumnMap::const_iterator CTableWindowState::GetClosestColum
 	}
 
 	return found;
+}
+
+bool CTableWindowState::HasColumnSet(const CColumnInfoArray& columns) const
+{
+	for(CColumnMap::const_iterator iter = mColumnMap.begin(); iter != mColumnMap.end(); iter++)
+	{
+		const CColumnInfoArray& entry = (*iter).GetData();
+		if (entry.empty() || (entry.size() != columns.size()))
+			continue;
+
+		bool same = true;
+		for(CColumnInfoArray::size_type i = 0; same && (i < entry.size()); i++)
+			same = (entry[i].column_type == columns[i].column_type);
+		if (same)
+			return true;
+	}
+
+	return false;
 }
 
 void CTableWindowState::AddUniqueColumnInfo(CScreenColumnInfo& item)

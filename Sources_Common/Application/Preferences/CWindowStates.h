@@ -132,6 +132,9 @@ protected:
 	CColumnMap::const_iterator GetClosestColumnInfo(const CScreenColumnInfo& comp) const;
 	void AddUniqueColumnInfo(CScreenColumnInfo& item);
 
+	// One of the entries shows these columns in this order (widths ignored)
+	bool HasColumnSet(const CColumnInfoArray& columns) const;
+
 	virtual void PruneDefaults(const CWindowState& default_state);
 	virtual bool PartialCompare(const CWindowState& default_state);
 };
