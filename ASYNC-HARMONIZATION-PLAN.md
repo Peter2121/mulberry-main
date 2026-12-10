@@ -4,7 +4,8 @@
 existing asynchronous code, the analysis of Async++ (libasync++), and the
 decisions taken for a separate sub-project: one model for all asynchronous
 work, following C++26 `std::execution`, done before the migration to a new
-GUI toolkit (GUI-TOOLKIT-ANALYSIS.md).*
+GUI toolkit (GUI-TOOLKIT-ANALYSIS.md). Section 9, the background start of
+accounts, was added on 2026-12-10.*
 
 ## 1. Decisions
 
@@ -18,7 +19,7 @@ GUI toolkit (GUI-TOOLKIT-ANALYSIS.md).*
    switch to the standard library is a change of namespace, not a rewrite.
 3. **All existing asynchronous code is reviewed and refactored the same way.**
    This is a separate project, done before the GUI toolkit migration (section 8).
-4. **Async++ is not used**, in favour of C++26 facilities (section 10).
+4. **Async++ is not used**, in favour of C++26 facilities (section 11).
 
 ## 2. Rules for asynchronous code
 
@@ -445,7 +446,241 @@ committed before these rules, and is converted in H4.
 After H10, porting to Qt or FLTK touches only the adapter of 4.1, and ACE is
 no longer used by Mulberry's own code (it stays as long as JX needs it).
 
-## 9. Risks and open points
+Section 9 is the first feature built on these tasks: it needs H0–H3, and its
+task B2 does the part of H6 that the start of accounts uses.
+
+## 9. Background start of accounts
+
+*Added 2026-12-10. Not started.*
+
+### 9.1 Problem
+
+At start-up, `CMulberryApp::DoPostPrefsStartup`
+(`Linux/Sources/Application/General/CMulberryAppInit.cpp`) calls
+`StartAddressBooks()`, `StartNetworkMail()` and `StartCalendars()` on the main
+thread, and each of them starts its accounts one after another:
+
+- **mail** (`CMailAccountManager::SyncAccounts` → `StartProtocol` →
+  `CMulberryApp::BeginINET`): DNS lookup, connect, TLS, sign-in (keyring,
+  OAuth2 token, password dialog), namespace, mailbox list (`LoadList`),
+  auto-creates; then the "open at login" mailboxes (`StartedProtocol`) and the
+  3-pane restore (`C3PaneWindow::DoneInitMailAccounts`);
+- **address books** (`CAddressBookManager::StartProtocol`): sign-in, `LoadList`;
+- **calendars** (`CCalendarStoreManager::StartProtocol`): sign-in, `LoadList`,
+  `SyncList`; then the 3-pane reopens its calendars.
+
+The time is the sum over all accounts, and the event loop does not run until
+the end:
+
+- every network wait goes through `TCPYield` → `CMailControl::ProcessBusy` →
+  `JXApplication::HandleOneBusyEvent`, which repaints but **discards mouse and
+  keyboard input** (only Escape is read);
+- the wait dialog appears only after `mWaitDialogStart` seconds (5) of a
+  single operation, and start-up is made of many shorter ones;
+- `CTCPSocket::TCPNameToIP` calls `gethostbyname()` without pumping: no repaint
+  during a slow DNS lookup;
+- an unreachable server costs up to 15 s × 3 connect attempts
+  (`sConnectRetryTimeout`, `sConnectRetryMaxCount`);
+- the `SSL_connect` loop (`CTLSSocket::TLSStartConnection`) yields without
+  `select()`, using a whole CPU during each handshake.
+
+### 9.2 Goal and scope
+
+- The network part of an account's start runs on an I/O thread, several
+  accounts in parallel (at most 4 at first). The main window is usable at
+  once. Start-up takes as long as the slowest account, not the sum.
+- Each account shows its state (starting, ready, failed) and can be stopped.
+- Behaviour is kept: the same dialogs (password, certificate, namespace,
+  errors), the same "open at login" mailboxes, the same 3-pane restore, the
+  same error messages.
+- **In scope:** the starts made by `SyncAccounts` of the three managers, at
+  start-up and after the account preferences change.
+- **Out of scope** (later projects): opening a mailbox (SELECT, headers) and
+  reading a calendar's events, which stay main-thread work when the user asks
+  for them; a start made on demand by a user action, and going back online
+  (`DoOfflineSync`), which keep the synchronous path at first; the remote
+  preferences (`BeginRemote`), read before any window; SMTP; LDAP.
+
+### 9.3 Design
+
+**Phases of one account's start.** `BeginINET` and the three `StartProtocol`
+functions mix network work with main-thread work. They are split:
+
+| Phase | Thread | Content |
+|---|---|---|
+| 1. Connect, sign in | I/O | `Open()` (DNS, connect, TLS), `Logon()` (keyring, OAuth2 token, password through a callback), namespace query |
+| 2. Fetch lists | I/O | mailbox lists (LIST/LSUB), address book list, calendar list and `SyncList`: into a detached result, no change to shared lists, no broadcast |
+| 3. Install | main | the bookkeeping of `BeginINET` (`CAdminLock` login and server IDs, multi-user preferences, server window title); the result swapped into the protocol between `eBroadcast_BeginListUpdate` and `eBroadcast_EndListUpdate`; SPECIAL-USE auto-configuration |
+| 4. After start | main | admin auto-creates (as today), the account's "open at login" mailboxes and 3-pane restore, a mail check |
+
+One account's start, in the pattern of 6.3:
+
+```cpp
+auto start = mx::starts_on(io.GetScheduler(),
+		async::Blocking([proto](std::stop_token stop) { return ConnectAndFetch(proto, stop); }))	// phases 1–2
+	| mx::continues_on(async::Main().GetScheduler())
+	| mx::then([proto](StartResult result) { Install(proto, std::move(result)); AfterStart(proto); })	// phases 3–4
+	| mx::upon_error([proto](std::exception_ptr error) { StartFailed(proto, error); })
+	| mx::upon_stopped([proto] { StartStopped(proto); });
+mx::spawn(std::move(start), starter.Scope().get_token());
+```
+
+**The starter.** A new class `CAccountStarter`
+(`Sources_Common/Mail/Control/`, next to the managers) owns:
+- a `counting_scope`, stopped and joined by `async::Shutdown()` at quit (R4);
+- a small set of `IoContext`s (4.3);
+- a queue for the accounts above the limit.
+
+Its interface: `Start(proto)`, `Stop(proto)`, `StopAll()`, `IsStarting(proto)`.
+The three managers' `SyncAccounts` call it instead of their `StartProtocol`
+loops.
+
+**Account state.** `CINETProtocol` gets a start state (`eStartIdle`,
+`eStartRunning`, `eStartReady`, `eStartFailed`, `eStartStopped`) in a
+`std::atomic`. It is changed on the main thread only and announced there by a
+new broadcast message. Rule: **while an account is starting, the main thread
+never calls its protocol.** Such a call would wait on the protocol's `_mutex`
+in `cdmutex::yield`, which pumps without input, and the blocking would come
+back. So:
+- the commands on the account and its mailboxes are disabled (the `OnUpdate…`
+  handlers check the state);
+- `CMailCheckThread` and `CCalendarCheckThread` skip accounts that are not
+  ready;
+- the idle work of protocols (`ForceoffWhenIdle`, NOOP, IDLE) skips them;
+- the protocol's lock helper logs a main-thread lock on a starting account
+  (debug check).
+
+**Stopping.** The chain's stop token is linked to the protocol by a
+`std::stop_callback` that aborts the connection (`CINETClient::Abort`, the
+socket shut down from another thread). This is safe since the fix of race 2
+(`CTCPSocket::DeferCloseToIOThread`). `TCPYield` on the I/O thread sees
+`mAbort`, the blocked call ends with an exception, and the chain completes as
+stopped. Stop comes from:
+- the user: a Stop command on a starting account;
+- `SyncAccounts` again (account preferences changed), for an account to
+  restart or remove: stop, then wait for its chain with `WaitPumping` (4.5;
+  transitional, as the callers of `SyncAccounts` are synchronous), then
+  `StopProtocol`;
+- Quit: `async::Shutdown()`, already called in `CMulberryApp::Close()`.
+
+Until H4, a keyring (Secret Service) call is not interrupted by a stop: it ends
+at its own time limit.
+
+**Dialogs from the I/O thread.** Phase 1 may ask the user:
+- password: `CMailControl` → `CUserPswdTask`;
+- certificate: `CTLSSocket`, `CCertificateManager` → `CAcceptCertTask`,
+  `CCautionAlertTxtTask`;
+- namespace choice: `CMailAccountManager::InitNamespace` →
+  `CNamespaceDialog::PoseDialog`, called directly today (main thread only);
+- errors: `CErrorDialogTask`.
+
+They go through GUI-layer callbacks, run on the main thread with `sync_wait`
+from the I/O thread (pattern 6.2; this is H6 for these classes). Two rules:
+- **one prompt at a time:** the callback layer queues prompts, and a second
+  account waits for its turn (today they also come one after another);
+- **each prompt names its account**, since it is no longer obvious which start
+  asks.
+
+**Errors.** An exception in phases 1–2 completes the chain with an error. On
+the main thread the account goes to "failed" and the error is reported as
+today (`CErrorHandler`), once per account, without a wait dialog. The user
+starts the account again with the existing commands.
+
+**Shared state used by phases 1–2** (audited in B1):
+- `CTCPSocket::sLocalName`, guarded by `sLockLocalName`: check every access;
+- `CAdminLock` login and server IDs, multi-user preferences: moved to phase 3;
+- preferences marked dirty after a password change (`CMailControl`, after
+  `CUserPswdTask`): moved to the main thread (`PostToMain`);
+- the certificate store (`CCertificateManager`, no lock today) when a
+  certificate is accepted;
+- the OAuth2 token manager (built for several threads, 6.4) and the keyring
+  store (`CPasswordManagerSecretService`);
+- status messages of the clients (`BumpItemCtr`, e.g.
+  "Status::IMAP::MailboxFind"): they must reach the status window through the
+  main thread;
+- `CConnectionManager` (the connected state), read from I/O threads.
+
+**Lists fetched apart (phase 2).** Today the IMAP client adds each LIST
+response straight into the protocol's lists (`CIMAPClient`: `new CMbox(...)`,
+then `AddMbox()` into `mCurrentWD`), between broadcasts that views receive at
+once. In phase 2 the client fills a detached set of hierarchies instead. Phase
+3 moves the open mailboxes to singletons (as `CMboxProtocol::LoadRemoteList`
+does), swaps the hierarchies in and broadcasts. The same split is made in
+`CAdbkProtocol::LoadList` and in `CCalendarProtocol::LoadList` and `SyncList`.
+
+**After start, per account (phase 4).** `StartedProtocol` (open at login) and
+the 3-pane restore (`C3PaneItems::DoneInitMailAccounts`,
+`DoneInitCalendarAccounts`) run once today, after all accounts. They become
+per account: when an account is ready, its "open at login" mailboxes open in
+favourites order and the 3-pane reopens that account's mailboxes and
+calendars. Opening them (SELECT, headers, events) is still main-thread network
+work, as when the user opens a mailbox (9.2). The mail check runs when the
+first account is ready, and again for each later one.
+`CMailCheckThread::Pause` around `SyncAccounts` stays only for its synchronous
+part.
+
+**Display (JX now, the new toolkit later).** Core code publishes the state of
+each account (R6), and the GUI layer shows it:
+- server list and 3-pane account tree: the account row greyed, with
+  "connecting…" or "failed"; its commands disabled;
+- calendar and address book managers: the same;
+- status window: "Starting accounts: 2 of 5";
+- a Stop command in the account's context menu.
+
+With another toolkit, only this display is rewritten.
+
+### 9.4 Tasks
+
+| Task | Content | Done when |
+|---|---|---|
+| **B0** | Measure: a log line with the elapsed time of each phase per account (DNS, connect, TLS, sign-in, lists, after start) | a start-up log shows where the time goes; kept to compare after B6 |
+| **B1** | Audit of the shared state of phases 1–2 (9.3), each item made thread-safe or moved to the main thread; the main-thread bookkeeping moved out of `BeginINET` | every item of the list fixed or shown safe |
+| **B2** | The dialogs of phase 1 behind GUI-layer callbacks, run with `sync_wait` from I/O threads, one at a time, naming the account (H6 for `CUserPswdTask`, `CAcceptCertTask`, `CCautionAlertTxtTask`, `CErrorDialogTask`, plus the namespace dialog) | the dialogs work from a non-main thread; a test with a fake GUI layer |
+| **B3** | Lists fetched apart and installed on the main thread: IMAP first, then address books and calendars | the same lists as before; list broadcasts only on the main thread |
+| **B4** | Start state per protocol and its broadcast; the main-thread rule (commands, checks, idle work skip starting accounts; debug check); stop through `std::stop_callback` | state and stop tested without network (a fake protocol) |
+| **B5** | `CAccountStarter` (scope, I/O contexts, limit, queue); the three managers' `SyncAccounts` use it; stopped chains awaited with `WaitPumping` | accounts start in parallel; Quit and preference changes during a start are clean |
+| **B6** | After start per account: auto-creates, open at login, 3-pane restore per account, mail check | the same windows and mailboxes reopen as before |
+| **B7** | JX display: states, disabled commands, status text, Stop command | the manual checks of 9.5 |
+| **B8** | Tests (R8); CODING-NOTES.md and CHANGELOG.md | `gmake check` passes |
+
+Order: B0 first; then B1–B4, independent of each other; then B5, B6, B7, B8.
+H0–H3 are done. H4 is recommended before B5, so that a stop interrupts a
+keyring wait at once.
+
+### 9.5 Checks
+
+By hand, with the B0 timings before and after:
+- several accounts, one unreachable (a non-routed address) and one behind a
+  slow DNS: the main window reacts at once, and the other accounts are ready
+  without waiting for them;
+- an account without a saved password, then two at once: one dialog after the
+  other, each naming its account;
+- a new or changed server certificate; an OAuth2 account whose token must be
+  refreshed;
+- the namespace dialog of a new IMAP account;
+- Quit, and a change of account preferences, while accounts are starting;
+- Stop on a starting account, then starting it again;
+- started disconnected, then connecting (`DoOfflineSync`, unchanged);
+- a click on a mailbox of an account still starting: disabled, no wait;
+- the open-at-login mailboxes and the 3-pane restore as before; the mail check
+  finds new mail in every account.
+
+### 9.6 Risks
+
+- **Main-thread calls on a starting account** missed by B4 bring the blocking
+  back (a wait in `cdmutex::yield`). Mitigation: the debug check of B4 and the
+  checks of 9.5.
+- **Broadcasts from I/O threads** reaching views: B3 removes those of the
+  lists; the B1 audit looks for others (status messages, `CMbox` changes
+  during sign-in).
+- **Several prompts at once**, if a modal dialog's event loop runs posted work
+  and the one-at-a-time rule of B2 is bypassed.
+- **Servers limiting connections:** each account still opens one connection,
+  as today. The limit of 4 also bounds simultaneous TLS handshakes.
+- **Size:** B3 changes list loading in three protocols; it is done and checked
+  one protocol at a time, IMAP first.
+
+## 10. Risks and open points
 
 - **C++20 switch (H0):** JX 2.5 and ACE are 2005-era code; C++20 changes
   (comparison operators, `char8_t`, removed volatile uses) may need fixes in
@@ -466,7 +701,7 @@ no longer used by Mulberry's own code (it stays as long as JX needs it).
 - **Lifetime:** lambdas capturing raw pointers to windows (`CMailboxView*`) stay
   valid only with the existence checks until views own scopes (6.1).
 
-## 10. Why not Async++ or toolkit facilities
+## 11. Why not Async++ or toolkit facilities
 
 - **Async++** (Amanieu/asyncplusplus, `libasync++`, MIT): tasks with `then`
   continuations, `when_all`/`when_any`, `shared_task`, custom schedulers,
@@ -481,7 +716,7 @@ no longer used by Mulberry's own code (it stays as long as JX needs it).
   they would tie core code to the toolkit (decision 1) and be replaced at each
   toolkit change. Only the adapter of 4.1 uses them.
 
-## 11. Sources
+## 12. Sources
 
 - C++26 execution library: https://en.cppreference.com/w/cpp/execution.html
 - P2300 `std::execution`: https://wg21.link/P2300
