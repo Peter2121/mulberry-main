@@ -37,7 +37,11 @@
 // runs on another computer: a remote X session), the address it ends on can
 // be pasted (Use Address): the sign-in's thread takes it from a box of the
 // attempt and judges it like the browser's redirect; one that is not the
-// answer is said under the field and the wait goes on.  Each start
+// answer is said under the field and the wait goes on.
+//
+// Problems... (browser mode, task 6.4) lists the errors the provider shows
+// only on its own page (they never come back), what to do, and the guide's
+// section; for Microsoft it copies the admin-consent address.  Each start
 // is an attempt with its own stop source: the progress and the end of an
 // earlier attempt are ignored.
 
@@ -147,6 +151,7 @@ private:
 	JXTextButton*				mBrowserBtn;		// eDevice: Copy Address
 	JXTextButton*				mDeviceBtn;			// Another Device... / Use the Browser
 	JXTextButton*				mNewCodeBtn;		// eDevice only
+	JXTextButton*				mProblemsBtn;		// eBrowser only: the provider's error pages (task 6.4)
 	JXTextButton*				mCancelBtn;
 
 	void Start(std::stop_token stop);
@@ -159,6 +164,7 @@ private:
 	void OnSwitchMode();
 	void OnNewCode();
 	void OnUsePasted();
+	void OnProblems();
 	void OnCopyURL();
 	void OnOpenBrowser();
 	void UpdateExpiry();

@@ -19,6 +19,7 @@
 #include "CAppIdentity.h"
 #include "CClipboard.h"
 #include "CErrorDialog.h"
+#include "COAuth2ErrorAdvice.h"
 #include "COAuth2Tokens.h"
 #include "CTextField.h"
 
@@ -89,7 +90,7 @@ COAuth2SignInDialog::COAuth2SignInDialog(JXDirector* supervisor, const COAuth2Ma
 	  mMode(eBrowser), mAttempt(0), mExpiresAt(0), mShownRemaining(-1),
 	  mTitle(NULL), mStatus(NULL), mCodeText(NULL), mExpiry(NULL),
 	  mPasteLabel(NULL), mPasteInput(NULL), mPasteBtn(NULL), mPasteNote(NULL),
-	  mCopyBtn(NULL), mBrowserBtn(NULL), mDeviceBtn(NULL), mNewCodeBtn(NULL), mCancelBtn(NULL)
+	  mCopyBtn(NULL), mBrowserBtn(NULL), mDeviceBtn(NULL), mNewCodeBtn(NULL), mProblemsBtn(NULL), mCancelBtn(NULL)
 {
 }
 
@@ -171,6 +172,11 @@ void COAuth2SignInDialog::OnCreate()
 	mNewCodeBtn = new JXTextButton("New Code", frame, JXWidget::kFixedLeft, JXWidget::kFixedBottom,
 		430, height - 35, 100, 25);
 	assert(mNewCodeBtn != NULL);
+	// Browser mode, in the same place (task 6.4): the errors the provider
+	// shows only on its page
+	mProblemsBtn = new JXTextButton("Problems...", frame, JXWidget::kFixedLeft, JXWidget::kFixedBottom,
+		430, height - 35, 100, 25);
+	assert(mProblemsBtn != NULL);
 	mCancelBtn = new JXTextButton("Cancel", frame, JXWidget::kFixedRight, JXWidget::kFixedBottom,
 		width - 85, height - 35, 70, 25);
 	assert(mCancelBtn != NULL);
@@ -194,6 +200,7 @@ void COAuth2SignInDialog::OnCreate()
 	ListenTo(mBrowserBtn);
 	ListenTo(mDeviceBtn);
 	ListenTo(mNewCodeBtn);
+	ListenTo(mProblemsBtn);
 	ListenTo(mPasteBtn);
 	ListenTo(mCancelBtn);
 
@@ -320,6 +327,11 @@ void COAuth2SignInDialog::ShowMode()
 		mNewCodeBtn->Show();
 	else
 		mNewCodeBtn->Hide();
+	// Only for a provider with a guide
+	if (device || COAuth2ErrorAdvice::BrowserErrors(mRequest.provider).empty())
+		mProblemsBtn->Hide();
+	else
+		mProblemsBtn->Show();
 
 	// The code (another device), or the pasted address (browser), in the
 	// same place; a pasted address belongs to its attempt
@@ -520,6 +532,30 @@ void COAuth2SignInDialog::OnUsePasted()
 	mPasteNote->SetText("Checking the address...");
 }
 
+// Problems... (task 6.4): what the provider's error pages in the browser
+// mean (they never come back here); Microsoft: the admin-consent address to
+// copy for an administrator
+void COAuth2SignInDialog::OnProblems()
+{
+	if (mDone || mCancelling)
+		return;
+	const std::string text = COAuth2ErrorAdvice::BrowserErrors(mRequest.provider);
+	const std::string admin = COAuth2ErrorAdvice::AdminConsentUrl(mRequest.provider);
+	if (text.empty())
+		return;
+	if (admin.empty())
+	{
+		CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Note, "OK", NULL, NULL, NULL, text.c_str(), 1, false);
+		return;
+	}
+	if (CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Note, "OK", "Copy Admin Address", NULL, NULL,
+			text.c_str(), 1, false) == CErrorDialog::eBtn2)
+	{
+		CClipboard::CopyToPrimaryClipboard(GetDisplay(), admin.c_str());
+		CClipboard::CopyToSecondaryClipboard(GetDisplay(), admin.c_str());
+	}
+}
+
 // Copy URL, or (another device) Copy Code
 void COAuth2SignInDialog::OnCopyURL()
 {
@@ -600,6 +636,11 @@ void COAuth2SignInDialog::Receive(JBroadcaster* sender, const Message& message)
 		if (sender == mPasteBtn)
 		{
 			OnUsePasted();
+			return;
+		}
+		if (sender == mProblemsBtn)
+		{
+			OnProblems();
 			return;
 		}
 	}

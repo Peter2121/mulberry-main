@@ -96,6 +96,10 @@ struct TokenError
 
 const char* KindName(TokenError::Kind kind);
 
+// Microsoft: the code of the first "AADSTS<digits>" in a text (an
+// error_description, also one brought back by a browser redirect); 0: none
+long FindAadstsCode(const std::string& text);
+
 // Any token request: grant holds grant_type and its parameters; the
 // client_id and client_secret of endpoint are added
 bool RequestToken(const TokenEndpoint& endpoint, const Params& grant,

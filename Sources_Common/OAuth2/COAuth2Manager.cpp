@@ -16,6 +16,8 @@
 
 #include "COAuth2Manager.h"
 
+#include "COAuth2ErrorAdvice.h"
+
 #include "Blocking.h"
 #include "CSecretStore.h"
 #include "IoContext.h"
@@ -83,22 +85,33 @@ COAuth2Manager::Result Failure(COAuth2Manager::EStatus status, const std::string
 	return result;
 }
 
-// A failed token request, as a result
+// A failed token request, as a result; then what the provider's error
+// means and where the registration guide explains it (task 6.4)
 COAuth2Manager::Result FromError(const COAuth2Manager::Request& request, const oauth2::TokenError& error,
 	const char* what)
 {
 	const std::string provider = ProviderName(request.provider);
 	const std::string detail = error.message.empty() ? std::string(oauth2::KindName(error.kind)) : error.message;
+	COAuth2Manager::Result result;
 	if (error.kind == oauth2::TokenError::Kind::Cancelled)
 		return Failure(COAuth2Manager::eCancelled, std::string(what) + " to " + provider + " was cancelled.", error);
 	if (error.IsClientProblem())
-		return Failure(COAuth2Manager::eClientProblem, provider + " refused the OAuth2 client of " + request.user +
+		result = Failure(COAuth2Manager::eClientProblem, provider + " refused the OAuth2 client of " + request.user +
 			": " + detail, error);
-	if (error.RequiresSignIn())
-		return Failure(COAuth2Manager::eSignInRequired, provider + " refused the sign-in of " + request.user +
+	else if (error.RequiresSignIn())
+		result = Failure(COAuth2Manager::eSignInRequired, provider + " refused the sign-in of " + request.user +
 			": sign in again (" + detail + ").", error);
-	return Failure(COAuth2Manager::eFailed, std::string(what) + " to " + provider + " for " + request.user +
-		" failed: " + detail, error);
+	else
+		result = Failure(COAuth2Manager::eFailed, std::string(what) + " to " + provider + " for " + request.user +
+			" failed: " + detail, error);
+
+	const std::string advice = COAuth2ErrorAdvice::ForError(request.provider, error);
+	if (!advice.empty())
+	{
+		const char last = result.message.empty() ? '.' : result.message.back();
+		result.message += std::string(last == '.' ? " " : ". ") + advice;
+	}
+	return result;
 }
 
 // What the service is called in messages

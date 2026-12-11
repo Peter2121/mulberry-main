@@ -148,14 +148,7 @@ long FindAadsts(const Json& object, const std::string& description)
 	if (codes != object.end() && codes->is_array() && !codes->empty() &&
 		codes->front().is_number_integer() && codes->front().get<long long>() > 0)
 		return (long) codes->front().get<long long>();
-	const size_t at = description.find("AADSTS");
-	if (at == std::string::npos)
-		return 0;
-	long code = 0;
-	size_t i = at + 6;
-	for (; i < description.size() && i < at + 15 && std::isdigit((unsigned char) description[i]); ++i)
-		code = code * 10 + (description[i] - '0');
-	return code;
+	return FindAadstsCode(description);
 }
 
 void SetError(TokenError& error, TokenError::Kind kind, const std::string& message)
@@ -242,6 +235,18 @@ void SetOAuthError(const Json& object, long http_status, TokenError& error)
 } // namespace internal
 
 using namespace internal;
+
+long FindAadstsCode(const std::string& text)
+{
+	const size_t at = text.find("AADSTS");
+	if (at == std::string::npos)
+		return 0;
+	long code = 0;
+	size_t i = at + 6;
+	for (; i < text.size() && i < at + 15 && std::isdigit((unsigned char) text[i]); ++i)
+		code = code * 10 + (text[i] - '0');
+	return code;
+}
 
 bool TokenError::RequiresSignIn() const
 {

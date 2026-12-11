@@ -388,6 +388,20 @@ int main()
 		CHECK(fakes.code.empty());
 	}
 
+	// --- Microsoft's error brought back by the browser: its AADSTS code is
+	// read from the description (task 6.4)
+	{
+		Fakes fakes;
+		fakes.to_paste = { "{redirect}?error=access_denied&error_description=AADSTS65004%3A+User+declined+to+consent"
+			"&state={state}" };
+		COAuth2SignIn::Settings settings = MakeSettings(fakes);
+		settings.take_pasted = Paster(fakes);
+		oauth2::TokenResponse response;
+		oauth2::TokenError error;
+		CHECK(!COAuth2SignIn::Run(MakeRequest(), settings, Record(fakes), std::stop_token(), response, error));
+		CHECK(error.error == "access_denied" && error.aadsts == 65004);
+	}
+
 	// --- The client refused before the browser: no browser
 	{
 		Fakes fakes;
@@ -427,7 +441,9 @@ int main()
 		CHECK(!COAuth2SignIn::Run(MakeRequest(), MakeSettings(fakes, 1), Record(fakes), std::stop_token(),
 			response, error));
 		CHECK(error.kind == oauth2::TokenError::Kind::Timeout);
-		CHECK(error.message == "no answer from the browser within 1 second");
+		// With the error page Google may have shown instead (task 6.4)
+		CHECK(error.message == "no answer from the browser within 1 second. If Google showed an error in the "
+			"browser instead, \"Troubleshooting\" in register-google.md explains it.");
 		CHECK(std::chrono::steady_clock::now() - start < 5s);
 	}
 
@@ -664,7 +680,8 @@ int main()
 		fakes.aadsts = 7000218;
 		CHECK(!COAuth2SignIn::RunDevice(MakeDeviceRequest(), MakeDeviceSettings(fakes), RecordDevice(fakes),
 			std::stop_token(), response, error));
-		CHECK(Contains(error.message, "turn on \"Allow public client flows\" in the app registration"));
+		// Explained once, by the token manager (COAuth2ErrorAdvice, task 6.4)
+		CHECK(error.aadsts == 7000218 && !Contains(error.message, "Allow public client flows"));
 		CHECK(Contains(error.message, "invalid_client: from the provider"));
 	}
 

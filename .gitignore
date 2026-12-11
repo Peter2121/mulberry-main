@@ -208,3 +208,7 @@ sast-fp-decisions.tsv
 
 # Claude Code backup files
 *.claude-*
+
+# Image resource generators built by Linux/Makefile
+Linux/Resources/makeresxpm-tool
+Linux/Resources/makeresxpminit-tool

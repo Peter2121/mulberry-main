@@ -16,6 +16,8 @@
 
 #include "COAuth2SignIn.h"
 
+#include "COAuth2ErrorAdvice.h"
+
 #include "oauth2/Authorization.h"
 #include "oauth2/IdToken.h"
 #include "oauth2/Listener.h"
@@ -236,11 +238,17 @@ bool COAuth2SignIn::Run(const COAuth2Manager::Request& request, const Settings& 
 		error.error = redirect.error;
 		error.description = redirect.error_description;
 		error.uri = redirect.error_uri;
+		error.aadsts = oauth2::FindAadstsCode(redirect.error_description);		// Microsoft (task 6.4)
 		error.message = "the provider did not sign you in: " + redirect.error +
 			(redirect.error_description.empty() ? std::string() : ": " + redirect.error_description);
 		return false;
 	case oauth2::RedirectResult::Outcome::Timeout:
-		return Fail(error, Kind::Timeout, "no answer from the browser within " + Duration(settings.timeout));
+	{
+		// The provider may have shown an error page instead (task 6.4)
+		const std::string advice = COAuth2ErrorAdvice::NoAnswer(provider);
+		return Fail(error, Kind::Timeout, "no answer from the browser within " + Duration(settings.timeout) +
+			(advice.empty() ? std::string() : ". " + advice));
+	}
 	case oauth2::RedirectResult::Outcome::Cancelled:
 		return Cancelled(error);
 	default:
@@ -346,10 +354,9 @@ bool COAuth2SignIn::RunDevice(const COAuth2Manager::Request& request, const Sett
 			error.message = provider_name + " says the code expired (" + error.error + "): sign in again";
 			break;
 		default:
-			// Microsoft: the device code is a "public client flow", off by
-			// default in an app registration
-			if (error.aadsts == 7000218)
-				error.message += "; turn on \"Allow public client flows\" in the app registration";
+			// Microsoft's AADSTS7000218 (public client flows off in the
+			// registration) is explained by the token manager with the
+			// other provider errors (COAuth2ErrorAdvice, task 6.4)
 			break;
 		}
 	}

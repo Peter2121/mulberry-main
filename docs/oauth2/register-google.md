@@ -272,6 +272,10 @@ Never commit these values. For a Desktop client Google itself says the secret
 | `access_denied` after the warning screen | You declined, or the account is not a test user (Testing mode) |
 | `invalid_client` | Client ID or secret mistyped, or the client was deleted |
 | `redirect_uri_mismatch` | The client is not of type Desktop app |
-| `admin_policy_enforced` | Workspace accounts only: the admin blocks the app (not expected with a personal Gmail account) |
+| `admin_policy_enforced` | Workspace accounts only: the admin blocks the app (not expected with a personal Gmail account); the admin allows it in the Admin console, Security → API controls |
+| `org_internal` | The client's audience is Internal: only users of the organisation that owns it may sign in; use a client of your own |
+| `invalid_grant` (`invalid_rapt`) on refresh | Workspace session control: the organisation asks for a new sign-in from time to time; sign in again |
+| "Google hasn't verified this app" | Expected with your own client: continue with **Advanced** |
+| "This app has reached its user cap" or "app is blocked" | An unverified client is limited to 100 users; use a client of your own |
 | `invalid_grant` on refresh | Token revoked, 7-day Testing expiry, password changed, or unused for 6 months |
 | IMAP `AUTHENTICATE` answered with `+ eyJzdGF0dXMiOiI0MDAi…` | The token was refused; the base64 JSON gives the reason (`oauth2-tool` decodes it from task 1.8, Mulberry from task 4.1) |

@@ -14,38 +14,43 @@
     limitations under the License.
 */
 
-#include <iostream.h>
+#include <iostream>
 #include <string>
-#include <fstream.h>
+#include <fstream>
 
 using namespace std;
 
-void doIcon(const string& resid, const string& filename );
+bool doIcon(const string& resid, const string& filename );
 
 int main()
 {
   string resid, filename, restype, discardable;
+  int status = 0;
   cout << "#include <JXPM.h>" << endl;
 
   cin >> resid >> restype >> discardable >> filename;
   while (!cin.eof()) {
     if (restype == "ICON") {
-      doIcon(resid, filename);
+      if (!doIcon(resid, filename))
+        status = 1;
     } else {
       cerr << "Unknown restype (" << restype << " for Resource " << resid << endl;
+      status = 1;
     }
     cin >> resid >> restype >> discardable >> filename;
   }
+  // A missing image fails the build (it used to be left out silently)
+  return status;
 }
 
-void doIcon(const string& resid, const string& filename )
+bool doIcon(const string& resid, const string& filename )
 {
   string iconname, line;
   
   ifstream xpmfile(filename.c_str());
   if (!xpmfile.good()) {
     cerr << "Couldn't open " <<'"'<< filename <<'"'<< endl;
-    return;
+    return false;
   }
   cout << "/* From file: " << filename << " */" << endl;
   iconname =  resid.substr(2, resid.length() - 2);
@@ -60,4 +65,5 @@ void doIcon(const string& resid, const string& filename )
     getline(xpmfile, line);
   }
   cout << "JXPM " << iconname << "("<<iconname<<"Data);" << endl << endl;
+  return true;
 }

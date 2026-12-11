@@ -338,7 +338,9 @@ void TestErrors()
 	COAuth2Manager manager(MakeBackend(fakes, false));
 	COAuth2Manager::Result result = Ask(manager, MakeRequest());
 	CHECK(result.status == COAuth2Manager::eClientProblem);
-	CHECK(result.message == "Google refused the OAuth2 client of a@gmail.com: invalid_client: refused");
+	// Then what it means, and where the guide explains it (task 6.4)
+	CHECK(result.message == "Google refused the OAuth2 client of a@gmail.com: invalid_client: refused. "
+		"The client ID or secret is mistyped, or the client was deleted. See \"What to record\" in register-google.md.");
 	CHECK(Stored(fakes) == "refresh-1" && fakes.removes == 0);
 
 	// A failure is not kept: the next call asks again
@@ -352,7 +354,9 @@ void TestErrors()
 	fakes.error = "invalid_grant";
 	result = Ask(manager, MakeRequest());
 	CHECK(result.status == COAuth2Manager::eSignInRequired);
-	CHECK(result.message == "Google refused the sign-in of a@gmail.com: sign in again (invalid_grant: refused).");
+	CHECK(result.message.rfind("Google refused the sign-in of a@gmail.com: sign in again (invalid_grant: refused). "
+		"The authorization was revoked", 0) == 0);
+	CHECK(result.message.find("\"Troubleshooting\" in register-google.md.") != std::string::npos);
 	CHECK(Stored(fakes).empty() && fakes.removes == 1);
 	result = Ask(manager, MakeRequest());
 	CHECK(result.status == COAuth2Manager::eSignInRequired && fakes.refreshes == 3 && fakes.reads == 1);

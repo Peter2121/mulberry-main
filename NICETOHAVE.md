@@ -1,0 +1,174 @@
+# Nice to have: designed, not implemented
+
+Features that were planned and designed, then set aside because few users
+need them or because they weaken a guarantee Mulberry otherwise gives. Each
+entry keeps enough detail to be implemented later without redoing the
+analysis.
+
+**Implemented only on a feature request.** To ask for one, open an issue
+naming the entry (N1, N2…) and describing your use. The decisions marked
+*to take* are settled at that time, with the person asking.
+
+---
+
+## N1. External OAuth2 token command
+
+*From `OAUTH2-PLAN.md`, task 6.3; moved here on 2026-12-11.*
+
+Per account, a command that prints an OAuth2 access token. Mulberry sends
+that token to the server instead of signing in and refreshing tokens
+itself, as mutt (`imap_oauth_refresh_command`) and aerc (`source-cred-cmd`,
+`outgoing-cred-cmd`) do.
+
+### Why it is not implemented
+
+- **Mulberry can no longer refresh the token or sign in again by itself.**
+  When the server refuses a token, Mulberry can only run the command again
+  and report its failure. The sign-in, its error messages, the account check
+  (task 3.5) and Sign Out (6.5) are all out of its hands.
+- Few users need it: mostly people who already run a token manager for
+  other mail programs.
+
+### Who would use it
+
+1. **A token manager shared between mail programs:** `pizauth`
+   (`pizauth show <account>`), `oama` (`oama access <address>`), mutt's
+   `mutt_oauth2.py <token file>`. Mulberry would join an existing setup
+   instead of signing in a second time.
+2. **An organisation that blocks Mulberry's sign-in** (a Microsoft 365
+   tenant requiring admin approval for unknown apps, a Google Workspace
+   allowing only approved apps) but approves some other token tool. The
+   command moves the registration problem out of Mulberry; it does not
+   solve it.
+3. **A provider Mulberry has no registration for,** with the user's own
+   registration and script.
+4. **Debugging:** a known token (for example from `oauth2-tool`) separates a
+   token problem from a protocol problem.
+
+### Behaviour
+
+- The account's authentication stays **OAuth2**; a non-empty *token
+  command* replaces Mulberry's own token handling for that account only.
+- At each logon (mail, CalDAV, CardDAV) Mulberry needs a token:
+  1. the token from the command, kept in memory, if there is one;
+  2. otherwise the command is run; its token is kept in memory.
+- **The server refuses the token:** the token is forgotten, the command is
+  run **once** more and the logon retried with its token; a second refusal
+  ends the logon with the server's answer and "the token from the token
+  command was refused". No sign-in dialog, no refresh.
+- Microsoft's "authenticated but not connected" (task 4.1b) is retried on
+  new connections as for any OAuth2 account; it is not the token's fault.
+- **Sign In Now** in the panel runs the command and says
+  "Got a token from the token command (N bytes)." or the failure.
+- **Sign Out** (6.5) forgets the token in memory and says that the command's
+  own sign-in is not changed.
+- Nothing is written to the keyring: no refresh token, no client secret.
+
+### The command
+
+- **No shell.** The command is an argument list, run with `posix_spawnp`
+  (as the browser launch, `Libraries/OAuth2/src/Browser.cpp`). A user who
+  wants a pipeline writes a script.
+- **Input and output:** standard input is `/dev/null`; standard output and
+  standard error are read through pipes (at most 64 KB each; more is an
+  error).
+- **The token:** exit status 0, and the first line of standard output,
+  blanks at its ends removed: printable ASCII, no space, 1 to 16384 bytes.
+  The rest of the output is ignored.
+- **Environment:** Mulberry's own, plus `<APP>_OAUTH2_USER` (the account's
+  user), `<APP>_OAUTH2_PROVIDER` (the provider ID) and `<APP>_OAUTH2_SERVICE`
+  (`mail`, `calendar`, `contacts`), so that one script can serve every
+  account. `<APP>` comes from the application identity, never written as
+  "MULBERRY" in the code (`OAUTH2-PLAN.md`, section 3).
+- **Time limit:** 30 seconds by default (*to take:* a per-account setting
+  up to 5 minutes, for tools that open a browser themselves). On the time
+  limit, or when the logon is cancelled (stop token) or the application
+  quits, the command's process group gets SIGTERM, then SIGKILL after 2
+  seconds (`posix_spawnattr_setpgroup`, `kill(-pgid, …)`), and is reaped.
+- **Failure messages:** the exit status or signal, and the first line of
+  standard error (at most 200 characters). The token is never in a message.
+
+### Where the command is stored
+
+*To take.* The command is not a secret, but it is code run on this
+computer. A preference file can come from a remote preference server
+(IMSP/ACAP) or be copied from another person, so a command read from it must
+not run unchecked. Two choices:
+
+- **A. Local file (recommended):** `~/.config/<app>/oauth2-token-commands.json`,
+  mode 0600 with the same permission warnings as the provider file
+  (`OAUTH2-PLAN.md`, section 7). Keyed by provider and user:
+
+  ```json
+  {
+    "version": 1,
+    "commands": [
+      { "provider": "google", "user": "a@example.com",
+        "command": ["pizauth", "show", "gmail"], "timeout": 30 }
+    ]
+  }
+  ```
+
+  The preference file is unchanged; the panel shows and edits the entry of
+  the account (written to the local file, not to the preferences).
+- **B. In the preferences, confirmed locally:** a new item of
+  `CAuthenticatorOAuth2` (written after the tenant, before the future items:
+  older versions keep it as a future item). Before the first run of a given
+  command on this computer, a dialog shows it and asks; the SHA-256 of the
+  accepted command is kept in `~/.config/<app>/trusted-token-commands`. A
+  changed command asks again.
+
+### Implementation steps
+
+1. **Core** (`Libraries/OAuth2`, no Mulberry or JX): `TokenCommand.h/.cpp`,
+   `bool RunTokenCommand(const std::vector<std::string>& argv,
+   const std::vector<std::pair<std::string, std::string>>& extra_env,
+   long timeout, std::stop_token stop, std::string& token, TokenError& error)`.
+   Blocking; called on an I/O thread. Errors as `TokenError` (kind `Config`
+   for a command that cannot start, `Timeout`, `Cancelled`, `Protocol` for
+   bad output) with one readable line.
+2. **Storage:** choice A or B above; for A, `COAuth2TokenCommands`
+   (reading, writing, permission check), tested like `COAuth2Providers`.
+3. **Token manager:** `COAuth2Manager::Request` gets the command (argument
+   list and time limit). `GetAccessToken` with a command: the token in
+   memory, else the command, run on the manager's own thread (callers join
+   a pending run as they join a refresh); `eQuiet` and `eInteractive` behave
+   alike (nothing interactive), `eForceSignIn` runs the command again.
+   `InvalidateAccessToken` forgets the token. The "token from a sign-in
+   refused" paths of `CINETClient::Logon`, `CSMTPSender::SMTPBegin` and
+   `COAuth2HTTPAuthorizer` get a "token from the command refused" outcome:
+   one new run, then the failure.
+4. **Logs:** `OAuth2: token <8 hex of its SHA-256> (from the token command)`,
+   as the other sources; the command line may be logged, never the output.
+5. **Panel** (`CPrefsAuthOAuth2`): a "Token command:" field with a short
+   note ("Replaces the sign-in: the command prints the access token");
+   when set, the client ID, client secret and tenant fields are deactivated.
+   The command is edited as one line: arguments separated by spaces, double
+   quotes around an argument with spaces, `\"` and `\\` inside quotes.
+6. **Documentation:** a section in the user guide with the three examples
+   of "Who would use it" and the security note.
+
+### Checks
+
+- **Core** (`gmake -C Libraries/OAuth2 check`, shell scripts in
+  `tests/`): a token printed; blanks and a second line ignored; empty
+  output; a space or a control character in the token; exit status 1 with
+  standard error shown; killed by a signal; the time limit (a script
+  sleeping, and its child, both gone afterwards); a stop while running;
+  64 KB exceeded; a command that does not exist; the environment variables
+  received; the token absent from every message.
+- **Manager** (`oauth2-manager-test`): callers joining one run; a refusal
+  runs the command once more, a second refusal fails without a sign-in;
+  `eForceSignIn` runs it again; no keyring write.
+- **Storage** (choice A): file missing, unreadable, wrong permissions,
+  bad JSON, two entries for one account.
+- **Live:** G (IMAP, SMTP, CalDAV) through a script printing the token of
+  `oauth2-tool refresh <address> --show-token`; the same script made to
+  print a wrong token once (the second run succeeds) and always (the
+  failure shown, no sign-in dialog); MP through the same script.
+
+### Effort
+
+M (1–2 days): the core function and its tests half a day, storage and the
+manager a day, the panel and the live checks half a day. (Estimated S in
+`OAUTH2-PLAN.md` before the storage question was raised.)

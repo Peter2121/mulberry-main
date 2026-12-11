@@ -274,7 +274,8 @@ Note in the plan (section 8, "Registrations and accounts"):
 | AADSTS700016 | Wrong client ID, or the app is not registered for this kind of account (check step 1.4) |
 | AADSTS50011 | Redirect URI not registered (step 2) |
 | AADSTS65001 | Consent missing |
-| AADSTS90094 / AADSTS90095, "Need admin approval" | Work tenant: admin consent required (step 5) |
+| AADSTS90094 / AADSTS90095, "Need admin approval" | Work tenant: admin consent required (step 5). Mulberry's sign-in dialog, **Problems... → Copy Admin Address**, gives the admin-consent URL for the account's client and tenant |
+| AADSTS50020 | The account is not in the directory named by the account's tenant: set the tenant to `common` (any account), `consumers` (personal) or `organizations` (work), or use an account of that directory |
 | AADSTS65004 | The consent page ended without approval: on a work tenant, usually the user cannot consent to IMAP/POP and left the "Need admin approval" page; admin consent required (step 5) |
 | AADSTS7000218 | Public client flows not allowed (step 3) for the device code |
 | AADSTS50173, `invalid_grant` | Password changed or grant revoked: sign in again |
