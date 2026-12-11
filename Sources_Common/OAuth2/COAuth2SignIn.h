@@ -29,8 +29,18 @@
 // 7. (task 3.5) the caller checks the account signed in (CheckAccount()):
 //    the user may have chosen another account in the browser.
 //
-// Run() blocks for the whole sign-in (minutes): an I/O thread calls it.  The
-// error is a TokenError, as the token manager reports it
+// The sign-in on another device (task 6.1, RunDevice(); RFC 8628), for
+// providers with a device authorization endpoint (Microsoft):
+//
+// 1. the client ID's form is checked offline;
+// 2. a code is asked for (this also checks the client registration);
+// 3. the code, the address where to type it and its expiry are given to the
+//    progress function;
+// 4. the token endpoint is polled until the user has signed in on the other
+//    device, refused, or the code expired (stop token: at once).
+//
+// Run() and RunDevice() block for the whole sign-in (minutes): an I/O thread
+// calls them.  The error is a TokenError, as the token manager reports it
 // (COAuth2Manager::Backend::sign_in): its message is one readable line.
 
 #ifndef __COAUTH2SIGNIN__MULBERRY__
@@ -39,7 +49,9 @@
 #include "COAuth2Manager.h"
 
 #include "oauth2/Browser.h"
+#include "oauth2/DeviceCode.h"
 
+#include <ctime>
 #include <functional>
 #include <stop_token>
 #include <string>
@@ -52,7 +64,9 @@ public:
 	{
 		eChecking,		// the client registration is checked with the provider
 		eWaiting,		// the URL is known, the browser opened (or not): waiting for it
-		eExchanging		// the browser came back: the code is exchanged
+		eExchanging,	// the browser came back: the code is exchanged
+		eRequestingCode,	// another device: a code is asked for
+		eDeviceWaiting		// another device: the code is shown, the token endpoint polled
 	};
 
 	struct Progress
@@ -62,6 +76,10 @@ public:
 		bool		browser_opened = false;	// eWaiting
 		std::string	browser_message;	// eWaiting, not opened: what was tried
 		long		timeout = 0;		// eWaiting: seconds
+		std::string	user_code;			// eDeviceWaiting: what the user types
+		std::string	verification_uri;	// eDeviceWaiting: where
+		std::string	verification_uri_complete;	// eDeviceWaiting: the same with the code; may be empty
+		std::time_t	expires_at = 0;		// eDeviceWaiting: when the code expires
 	};
 
 	// Called on the sign-in's thread
@@ -83,11 +101,24 @@ public:
 			const std::string& code_verifier, const std::string& redirect_uri,
 			const oauth2::HttpSettings& settings, oauth2::TokenResponse& response,
 			oauth2::TokenError& error)>									exchange;
+		std::function<bool(const oauth2::Provider& provider, const std::vector<std::string>& scopes,
+			const oauth2::HttpSettings& settings, oauth2::DeviceAuthorization& authorization,
+			oauth2::TokenError& error)>									device_request;
+		std::function<bool(const oauth2::TokenEndpoint& endpoint,
+			const oauth2::DeviceAuthorization& authorization, long max_wait,
+			const oauth2::HttpSettings& settings, oauth2::TokenResponse& response,
+			oauth2::TokenError& error)>									device_wait;
 	};
 
 	// True with the token endpoint's answer; false with error (kind
 	// Cancelled for a stop)
 	static bool Run(const COAuth2Manager::Request& request, const Settings& settings,
+		const ProgressFunction& progress, std::stop_token stop, oauth2::TokenResponse& response,
+		oauth2::TokenError& error);
+
+	// The same on another device (settings.timeout and select_account are
+	// not used: the code's own lifetime is the limit)
+	static bool RunDevice(const COAuth2Manager::Request& request, const Settings& settings,
 		const ProgressFunction& progress, std::stop_token stop, oauth2::TokenResponse& response,
 		oauth2::TokenError& error);
 

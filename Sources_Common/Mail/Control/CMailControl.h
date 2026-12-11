@@ -28,6 +28,7 @@
 #include <time.h>
 #include <atomic>
 #include <deque>
+#include <mutex>
 #include <queue>
 #include <vector>
 #include "cdstring.h"
@@ -161,11 +162,10 @@ public:
 	static void			ReconnectSoon();				// Retry lost connections at the next opportunity
 	static void			CheckReconnect();				// See whether the server of a lost connection answers
 
-	// Async alert processing
-	static	void		PushAlert(cdstring& txt)
-							{ sAlerts.push(txt); }
-	static	bool		HasAlert()
-							{ return !sAlerts.empty(); }
+	// Async alert processing: pushed by any thread doing network I/O (an
+	// IMAP [ALERT]), popped by the main thread
+	static	void		PushAlert(cdstring& txt);
+	static	bool		HasAlert();
 	static	void		PopAlert(cdstring& txt);
 
 	// Status feedback
@@ -207,7 +207,8 @@ private:
 	static std::atomic<unsigned long>	sBlockCount;		// Counts nested block busy calls
 	static unsigned long		sBusyCount;			// Busy dialog count
 	static bool					sBusyDialog;		// Busy dialog on screen
-	static bool					sCancelOthers;		// Force working threads to cancel
+	static std::atomic<bool>	sCancelOthers;		// Force working threads to cancel: set by the main thread, read by the others
+	static std::mutex			sAlertsLock;		// sAlerts
 	static cdstrqueue			sAlerts;			// Async alert messages
 	static CINETProtocolList	sPeriodics;			// Items for periodic checking
 	static CINETProtocolList	sPendingForceoffs;	// Forced disconnections waiting for the protocol to be idle

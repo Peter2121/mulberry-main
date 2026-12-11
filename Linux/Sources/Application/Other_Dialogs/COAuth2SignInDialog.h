@@ -24,6 +24,14 @@
 // account that cannot be checked is noted on standard error.  Cancel,
 // Escape and the window's close box request a stop: the dialog closes when
 // the sign-in has ended, so nothing it started outlives it.
+//
+// Another Device... (task 6.1, for providers with a device code endpoint)
+// stops the browser sign-in and starts the one on another device
+// (COAuth2SignIn::RunDevice) on the same thread, so the two never run at the
+// same time; the dialog then shows the address, the code, its remaining
+// time, Copy Code, Copy Address, and Use the Browser to go back.  Each start
+// is an attempt with its own stop source: the progress and the end of an
+// earlier attempt are ignored.
 
 #ifndef __COAUTH2SIGNINDIALOG__MULBERRY__
 #define __COAUTH2SIGNINDIALOG__MULBERRY__
@@ -32,6 +40,7 @@
 
 #include "COAuth2SignIn.h"
 
+#include <ctime>
 #include <memory>
 #include <optional>
 #include <stop_token>
@@ -65,6 +74,12 @@ protected:
 	virtual void Continue();
 
 private:
+	enum EMode
+	{
+		eBrowser,
+		eDevice
+	};
+
 	struct Outcome
 	{
 		bool					ok = false;
@@ -85,7 +100,7 @@ private:
 	COAuth2Manager::Request		mRequest;
 	std::string					mProviderName;
 	std::string					mURL;
-	std::stop_source			mStop;
+	std::stop_source			mStop;				// the dialog's: Cancel, the caller's stop
 	std::optional<std::stop_callback<Forward>>	mLink;		// the caller's stop
 	std::unique_ptr<mulberry::async::IoContext>	mIo;
 	std::shared_ptr<COAuth2SignInDialog*>		mSelf;		// NULL once destroyed: for work posted late
@@ -93,19 +108,34 @@ private:
 	bool						mCancelling;
 	Outcome						mOutcome;
 
+	EMode						mMode;
+	int							mAttempt;			// the current attempt; earlier ones are ignored
+	std::stop_source			mAttemptStop;		// the current attempt's
+	std::string					mCode;				// eDevice: the code shown
+	std::string					mAddress;			// eDevice: where to type it (with the code, if given)
+	std::time_t					mExpiresAt;			// eDevice: 0 until the code is shown
+	long						mShownRemaining;	// the seconds last shown
+
+	JXStaticText*				mTitle;
 	JXStaticText*				mStatus;
+	JXStaticText*				mCodeText;
+	JXStaticText*				mExpiry;
 	JXTextButton*				mCopyBtn;
-	JXTextButton*				mBrowserBtn;
+	JXTextButton*				mBrowserBtn;		// eDevice: Copy Address
+	JXTextButton*				mDeviceBtn;			// Another Device... / Use the Browser
 	JXTextButton*				mCancelBtn;
 
 	void Start(std::stop_token stop);
-	void Begin(bool select_account);
+	void Begin(EMode mode, bool select_account);
+	void ShowMode();
 	bool AccountAccepted(Outcome& outcome);
 	void OnProgress(const COAuth2SignIn::Progress& progress);
 	void OnFinished(const Outcome& outcome);
 	void OnCancel();
+	void OnSwitchMode();
 	void OnCopyURL();
 	void OnOpenBrowser();
+	void UpdateExpiry();
 };
 
 #endif

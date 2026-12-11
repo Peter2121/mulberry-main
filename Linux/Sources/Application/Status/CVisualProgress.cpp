@@ -121,5 +121,9 @@ CProgressDialog* CProgressDialog::StartDialog(const cdstring& rsrc)
 
 void CProgressDialog::StopDialog(CProgressDialog* dlog)
 {
+	// Hidden, then closed: CDialogDirector::Deactivate() only hides, so the
+	// dialog and its X window were leaked at every use (as the busy dialog
+	// was, CMailControl::RemoveBusyDialog)
 	dlog->EndDialog(kDialogClosed_Cancel);
+	dlog->Close();
 }

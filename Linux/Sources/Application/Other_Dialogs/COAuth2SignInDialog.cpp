@@ -26,6 +26,7 @@
 #include "IoContext.h"
 #include "MainLoop.h"
 
+#include <JXColormap.h>
 #include <JXStaticText.h>
 #include <JXTextButton.h>
 #include <JXUpRect.h>
@@ -50,15 +51,23 @@ async::IoContext& BrowserContext()
 	return sContext;
 }
 
-std::string WaitingText(const COAuth2SignIn::Progress& progress)
+std::string WaitingText(const COAuth2SignIn::Progress& progress, bool device)
 {
 	std::string text;
 	if (progress.browser_opened)
 		text = "Complete the sign-in in your browser.";
 	else
 		text = "The browser could not be opened (" + progress.browser_message +
-			"). Copy the URL and open it in a browser.";
+			"). Copy the URL and open it in a browser" + (device ? ", or sign in on another device." : ".");
 	text += " Waiting at most " + COAuth2SignIn::Duration(progress.timeout) + ".";
+	return text;
+}
+
+// "14:05"
+std::string MinutesSeconds(long seconds)
+{
+	char text[32];
+	std::snprintf(text, sizeof(text), "%ld:%02ld", seconds / 60, seconds % 60);
 	return text;
 }
 
@@ -68,7 +77,9 @@ COAuth2SignInDialog::COAuth2SignInDialog(JXDirector* supervisor, const COAuth2Ma
 	: CDialogDirector(supervisor), mRequest(request),
 	  mProviderName(request.provider.name.empty() ? request.provider.id : request.provider.name),
 	  mSelf(std::make_shared<COAuth2SignInDialog*>(this)), mDone(false), mCancelling(false),
-	  mStatus(NULL), mCopyBtn(NULL), mBrowserBtn(NULL), mCancelBtn(NULL)
+	  mMode(eBrowser), mAttempt(0), mExpiresAt(0), mShownRemaining(-1),
+	  mTitle(NULL), mStatus(NULL), mCodeText(NULL), mExpiry(NULL),
+	  mCopyBtn(NULL), mBrowserBtn(NULL), mDeviceBtn(NULL), mCancelBtn(NULL)
 {
 }
 
@@ -83,8 +94,8 @@ COAuth2SignInDialog::~COAuth2SignInDialog()
 
 void COAuth2SignInDialog::OnCreate()
 {
-	const int width = 480;
-	const int height = 190;
+	const int width = 520;
+	const int height = 250;
 
 	JXWindow* window = new JXWindow(this, width, height, "");
 	assert(window != NULL);
@@ -93,32 +104,50 @@ void COAuth2SignInDialog::OnCreate()
 	JXUpRect* frame = new JXUpRect(window, JXWidget::kHElastic, JXWidget::kVElastic, 0, 0, width, height);
 	assert(frame != NULL);
 
-	const std::string title = "Signing in to " + mProviderName + " as " + mRequest.user + " in your browser...";
-	JXStaticText* message = new JXStaticText(title.c_str(), kTrue, kFalse, NULL, frame,
+	mTitle = new JXStaticText("", kTrue, kFalse, NULL, frame,
 		JXWidget::kHElastic, JXWidget::kFixedTop, 15, 15, width - 30, 40);
-	assert(message != NULL);
+	assert(mTitle != NULL);
 
 	mStatus = new JXStaticText("", kTrue, kFalse, NULL, frame,
-		JXWidget::kHElastic, JXWidget::kFixedTop, 15, 60, width - 30, 80);
+		JXWidget::kHElastic, JXWidget::kFixedTop, 15, 60, width - 30, 70);
 	assert(mStatus != NULL);
+
+	// The code to type on the other device: large, bold, centred
+	mCodeText = new JXStaticText("", kFalse, kFalse, NULL, frame,
+		JXWidget::kHElastic, JXWidget::kFixedTop, 15, 135, width - 30, 30);
+	assert(mCodeText != NULL);
+	mCodeText->SetFontSize(20);
+	mCodeText->SetFontStyle(JFontStyle(kTrue, kFalse, 0, kFalse, (GetColormap())->GetBlackColor()));
+	mCodeText->SetFontAlign(JTextEditor::kAlignCenter);
+
+	mExpiry = new JXStaticText("", kFalse, kFalse, NULL, frame,
+		JXWidget::kHElastic, JXWidget::kFixedTop, 15, 170, width - 30, 20);
+	assert(mExpiry != NULL);
+	mExpiry->SetFontAlign(JTextEditor::kAlignCenter);
 
 	mCopyBtn = new JXTextButton("Copy URL", frame, JXWidget::kFixedLeft, JXWidget::kFixedBottom,
 		15, height - 35, 100, 25);
 	assert(mCopyBtn != NULL);
 	mBrowserBtn = new JXTextButton("Open Browser Again", frame, JXWidget::kFixedLeft, JXWidget::kFixedBottom,
-		125, height - 35, 160, 25);
+		125, height - 35, 150, 25);
 	assert(mBrowserBtn != NULL);
+	mDeviceBtn = new JXTextButton("Another Device...", frame, JXWidget::kFixedLeft, JXWidget::kFixedBottom,
+		285, height - 35, 135, 25);
+	assert(mDeviceBtn != NULL);
 	mCancelBtn = new JXTextButton("Cancel", frame, JXWidget::kFixedRight, JXWidget::kFixedBottom,
 		width - 85, height - 35, 70, 25);
 	assert(mCancelBtn != NULL);
 	mCancelBtn->SetShortcuts("^[");
 
-	// The URL comes with the browser
-	mCopyBtn->Deactivate();
-	mBrowserBtn->Deactivate();
+	// Only for a provider with a device code endpoint (Microsoft)
+	if (!mRequest.provider.SupportsDeviceCode())
+		mDeviceBtn->Hide();
+
+	ShowMode();
 
 	ListenTo(mCopyBtn);
 	ListenTo(mBrowserBtn);
+	ListenTo(mDeviceBtn);
 	ListenTo(mCancelBtn);
 
 	window->SetTitle("OAuth2 Sign-In");
@@ -132,33 +161,54 @@ void COAuth2SignInDialog::Start(std::stop_token stop)
 {
 	mLink.emplace(stop, Forward{mStop});
 	mIo.reset(new async::IoContext("oauth2 sign-in"));
-	Begin(false);
+	Begin(eBrowser, false);
 }
 
-void COAuth2SignInDialog::Begin(bool select_account)
+// A new attempt: the current one (if any) is stopped, and the new one runs
+// after it on the same thread
+void COAuth2SignInDialog::Begin(EMode mode, bool select_account)
 {
+	mAttemptStop.request_stop();
+	mAttemptStop = std::stop_source();
+	const int attempt = ++mAttempt;
+	mMode = mode;
+	mURL.clear();
+	mCode.clear();
+	mAddress.clear();
+	mExpiresAt = 0;
+	mShownRemaining = -1;
+	ShowMode();
+
 	const COAuth2Manager::Request request = mRequest;
 	COAuth2SignIn::Settings settings = COAuth2Tokens::SignInSettings();
 	settings.select_account = select_account;
 	const std::shared_ptr<COAuth2SignInDialog*> self = mSelf;
 	const std::stop_source cancel = mStop;
+	const std::stop_source attempt_stop = mAttemptStop;
+	const bool device = mode == eDevice;
 
 	auto signin = mx::starts_on(mIo->GetScheduler(), async::Blocking(
-		[request, settings, self, cancel](std::stop_token scope_stop)
+		[request, settings, self, cancel, attempt_stop, attempt, device](std::stop_token scope_stop)
 		{
-			// The dialog's Cancel, the caller's stop, or the application's
-			std::stop_callback quitting(scope_stop, Forward{cancel});
-			const COAuth2SignIn::ProgressFunction progress = [self](const COAuth2SignIn::Progress& step)
+			// The application's stop, the dialog's Cancel (or the caller's
+			// stop), or the next attempt
+			std::stop_callback quitting(scope_stop, Forward{attempt_stop});
+			std::stop_callback cancelling(cancel.get_token(), Forward{attempt_stop});
+			const COAuth2SignIn::ProgressFunction progress = [self, attempt](const COAuth2SignIn::Progress& step)
 			{
-				async::PostToMain([self, step]()
+				async::PostToMain([self, attempt, step]()
 				{
-					if (*self != NULL)
+					if (*self != NULL && (*self)->mAttempt == attempt)
 						(*self)->OnProgress(step);
 				});
 			};
 			Outcome outcome;
-			outcome.ok = COAuth2SignIn::Run(request, settings, progress, cancel.get_token(), outcome.response,
-				outcome.error);
+			if (device)
+				outcome.ok = COAuth2SignIn::RunDevice(request, settings, progress, attempt_stop.get_token(),
+					outcome.response, outcome.error);
+			else
+				outcome.ok = COAuth2SignIn::Run(request, settings, progress, attempt_stop.get_token(),
+					outcome.response, outcome.error);
 			return outcome;
 		}))
 		| mx::upon_error([](std::exception_ptr error) noexcept
@@ -187,12 +237,32 @@ void COAuth2SignInDialog::Begin(bool select_account)
 			return outcome;
 		})
 		| mx::continues_on(async::Main().GetScheduler())
-		| mx::then([self](Outcome outcome) noexcept
+		| mx::then([self, attempt](Outcome outcome) noexcept
 		{
-			if (*self != NULL)
+			// An earlier attempt, stopped by this one: nothing to do
+			if (*self != NULL && (*self)->mAttempt == attempt)
 				(*self)->OnFinished(outcome);
 		});
 	mx::spawn(std::move(signin), async::AppScope().get_token());
+}
+
+// The texts and buttons of the mode, before its progress
+void COAuth2SignInDialog::ShowMode()
+{
+	const bool device = mMode == eDevice;
+	const std::string title = "Signing in to " + mProviderName + " as " + mRequest.user +
+		(device ? " on another device..." : " in your browser...");
+	mTitle->SetText(title.c_str());
+	mStatus->SetText("");
+	mCodeText->SetText("");
+	mExpiry->SetText("");
+	mCopyBtn->SetLabel(device ? "Copy Code" : "Copy URL");
+	mBrowserBtn->SetLabel(device ? "Copy Address" : "Open Browser Again");
+	mDeviceBtn->SetLabel(device ? "Use the Browser" : "Another Device...");
+
+	// The URL, or the code, comes with the progress
+	mCopyBtn->Deactivate();
+	mBrowserBtn->Deactivate();
 }
 
 void COAuth2SignInDialog::OnProgress(const COAuth2SignIn::Progress& progress)
@@ -206,7 +276,7 @@ void COAuth2SignInDialog::OnProgress(const COAuth2SignIn::Progress& progress)
 		break;
 	case COAuth2SignIn::eWaiting:
 		mURL = progress.url;
-		mStatus->SetText(WaitingText(progress).c_str());
+		mStatus->SetText(WaitingText(progress, mRequest.provider.SupportsDeviceCode()).c_str());
 		mCopyBtn->Activate();
 		mBrowserBtn->Activate();
 		break;
@@ -215,7 +285,38 @@ void COAuth2SignInDialog::OnProgress(const COAuth2SignIn::Progress& progress)
 		mCopyBtn->Deactivate();
 		mBrowserBtn->Deactivate();
 		break;
+	case COAuth2SignIn::eRequestingCode:
+		mStatus->SetText(("Asking " + mProviderName + " for a code...").c_str());
+		break;
+	case COAuth2SignIn::eDeviceWaiting:
+		mCode = progress.user_code;
+		mAddress = progress.verification_uri_complete.empty() ? progress.verification_uri :
+			progress.verification_uri_complete;
+		mExpiresAt = progress.expires_at;
+		mShownRemaining = -1;
+		mStatus->SetText(("On a phone or another computer, open " + progress.verification_uri +
+			" and enter this code, then sign in as " + mRequest.user + ":").c_str());
+		mCodeText->SetText(mCode.c_str());
+		UpdateExpiry();
+		mCopyBtn->Activate();
+		mBrowserBtn->Activate();
+		break;
 	}
+}
+
+// The code's remaining time, when it changed
+void COAuth2SignInDialog::UpdateExpiry()
+{
+	if (mMode != eDevice || mExpiresAt == 0 || mDone || mCancelling)
+		return;
+	long remaining = static_cast<long>(mExpiresAt - std::time(NULL));
+	if (remaining < 0)
+		remaining = 0;
+	if (remaining == mShownRemaining)
+		return;
+	mShownRemaining = remaining;
+	mExpiry->SetText(remaining > 0 ? ("The code expires in " + MinutesSeconds(remaining) + ".").c_str() :
+		"The code has expired.");
 }
 
 void COAuth2SignInDialog::OnFinished(const Outcome& outcome)
@@ -262,12 +363,9 @@ bool COAuth2SignInDialog::AccountAccepted(Outcome& outcome)
 		NULL, text.c_str(), 2))
 	{
 	case CErrorDialog::eBtn1:
-		// The same dialog, the provider's account chooser this time
-		mURL.clear();
-		mCopyBtn->Deactivate();
-		mBrowserBtn->Deactivate();
-		mStatus->SetText("");
-		Begin(true);
+		// The same dialog and way, the provider's account chooser this time
+		// (in the browser; another device chooses its account itself)
+		Begin(mMode, true);
 		return false;
 	case CErrorDialog::eBtn3:
 		return true;
@@ -286,22 +384,45 @@ void COAuth2SignInDialog::OnCancel()
 		return;
 	mCancelling = true;
 	mStatus->SetText("Cancelling...");
+	mCodeText->SetText("");
+	mExpiry->SetText("");
 	mCopyBtn->Deactivate();
 	mBrowserBtn->Deactivate();
+	mDeviceBtn->Deactivate();
 	mCancelBtn->Deactivate();
 	mStop.request_stop();
 }
 
-void COAuth2SignInDialog::OnCopyURL()
+// Another Device... / Use the Browser
+void COAuth2SignInDialog::OnSwitchMode()
 {
-	if (mURL.empty())
+	if (mDone || mCancelling)
 		return;
-	CClipboard::CopyToPrimaryClipboard(GetDisplay(), mURL.c_str());
-	CClipboard::CopyToSecondaryClipboard(GetDisplay(), mURL.c_str());
+	Begin(mMode == eDevice ? eBrowser : eDevice, false);
 }
 
+// Copy URL, or (another device) Copy Code
+void COAuth2SignInDialog::OnCopyURL()
+{
+	const std::string& text = mMode == eDevice ? mCode : mURL;
+	if (text.empty())
+		return;
+	CClipboard::CopyToPrimaryClipboard(GetDisplay(), text.c_str());
+	CClipboard::CopyToSecondaryClipboard(GetDisplay(), text.c_str());
+}
+
+// Open Browser Again, or (another device) Copy Address
 void COAuth2SignInDialog::OnOpenBrowser()
 {
+	if (mMode == eDevice)
+	{
+		if (!mAddress.empty())
+		{
+			CClipboard::CopyToPrimaryClipboard(GetDisplay(), mAddress.c_str());
+			CClipboard::CopyToSecondaryClipboard(GetDisplay(), mAddress.c_str());
+		}
+		return;
+	}
 	if (mURL.empty())
 		return;
 	const std::string url = mURL;
@@ -317,9 +438,10 @@ void COAuth2SignInDialog::OnOpenBrowser()
 		| mx::continues_on(async::Main().GetScheduler())
 		| mx::then([self](oauth2::BrowserLaunch result) noexcept
 		{
-			// Only a failure changes the text
+			// Only a failure changes the text (in the browser mode still)
 			COAuth2SignInDialog* dialog = *self;
-			if (dialog == NULL || result.opened || dialog->mDone || dialog->mCancelling)
+			if (dialog == NULL || result.opened || dialog->mDone || dialog->mCancelling ||
+				dialog->mMode != eBrowser)
 				return;
 			dialog->mStatus->SetText(("The browser could not be opened (" + result.message +
 				"). Copy the URL and open it in a browser.").c_str());
@@ -346,6 +468,11 @@ void COAuth2SignInDialog::Receive(JBroadcaster* sender, const Message& message)
 			OnOpenBrowser();
 			return;
 		}
+		if (sender == mDeviceBtn)
+		{
+			OnSwitchMode();
+			return;
+		}
 	}
 	CDialogDirector::Receive(sender, message);
 }
@@ -369,6 +496,7 @@ void COAuth2SignInDialog::Continue()
 {
 	CDialogDirector::Continue();
 	async::PollMain();
+	UpdateExpiry();
 }
 
 bool COAuth2SignInDialog::PoseDialog(const COAuth2Manager::Request& request, std::stop_token stop,
@@ -377,7 +505,18 @@ bool COAuth2SignInDialog::PoseDialog(const COAuth2Manager::Request& request, std
 	COAuth2SignInDialog* dlog = new COAuth2SignInDialog(JXGetApplication(), request);
 	dlog->OnCreate();
 	dlog->Start(stop);
-	dlog->DoModal(false);
+
+	// The dialog ends only with OK, once the sign-in has ended
+	// (OKToDeactivate(), OnFinished()).  A Cancel result means DoModal()
+	// has already closed (deleted) it: nothing of it may be used
+	if (dlog->DoModal(false) == kDialogClosed_Cancel)
+	{
+		response = oauth2::TokenResponse();
+		error = oauth2::TokenError();
+		error.kind = oauth2::TokenError::Kind::Cancelled;
+		error.message = "cancelled";
+		return false;
+	}
 
 	const Outcome outcome = dlog->mOutcome;
 	dlog->Close();

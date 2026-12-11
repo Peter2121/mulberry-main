@@ -91,11 +91,12 @@ bool CMailControl::sAllowBusyKeys = false;
 std::atomic<bool> CMailControl::sWasBlocked(false);
 unsigned long CMailControl::sBusyCount = 0;
 bool CMailControl::sBusyDialog = false;
-bool CMailControl::sCancelOthers = false;
+std::atomic<bool> CMailControl::sCancelOthers(false);
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 bool CMailControl::sPreventYield = false;		// Prevent yielding in main thread - hack for non-re-entrant WinSock during blocking call (LDAP)
 #endif
 std::atomic<unsigned long> CMailControl::sBlockCount(0);
+std::mutex CMailControl::sAlertsLock;
 cdstrqueue CMailControl::sAlerts;
 CINETProtocolList CMailControl::sPeriodics;
 CINETProtocolList CMailControl::sPendingForceoffs;
@@ -1539,8 +1540,22 @@ bool CMailControl::CheckSizeWarning(const CAttachment* attach)
 	return true;
 }
 
+void CMailControl::PushAlert(cdstring& txt)
+{
+	std::lock_guard<std::mutex> guard(sAlertsLock);
+	sAlerts.push(txt);
+}
+
+bool CMailControl::HasAlert()
+{
+	std::lock_guard<std::mutex> guard(sAlertsLock);
+	return !sAlerts.empty();
+}
+
 void CMailControl::PopAlert(cdstring& txt)
 {
+	std::lock_guard<std::mutex> guard(sAlertsLock);
+
 	// Check for available string
 	if (!sAlerts.empty())
 	{

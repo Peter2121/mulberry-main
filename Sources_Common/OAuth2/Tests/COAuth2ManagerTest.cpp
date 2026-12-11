@@ -72,6 +72,7 @@ struct Fakes
 	std::atomic<std::time_t>			now{1000};
 	std::atomic<int>					delay_ms{0};		// each refresh takes this long
 	std::atomic<bool>					hold{false};		// refreshes wait while true (or until stopped)
+	std::atomic<bool>					sign_in_hold{false};	// sign-ins wait while true (or until stopped)
 	std::atomic<bool>					saw_stop{false};
 	std::string							last_refresh_token;	// sent by the last refresh
 	std::vector<std::string>			last_scopes;
@@ -180,10 +181,20 @@ COAuth2Manager::Backend MakeBackend(Fakes& fakes, bool with_sign_in)
 	};
 	if (with_sign_in)
 	{
-		backend.sign_in = [&fakes](const COAuth2Manager::Request& request, std::stop_token,
-			oauth2::TokenResponse& response, oauth2::TokenError&)
+		backend.sign_in = [&fakes](const COAuth2Manager::Request& request, std::stop_token stop,
+			oauth2::TokenResponse& response, oauth2::TokenError& error)
 		{
 			++fakes.sign_ins;
+			while (fakes.sign_in_hold)
+			{
+				if (stop.stop_requested())
+				{
+					error.kind = oauth2::TokenError::Kind::Cancelled;
+					error.message = "cancelled";
+					return false;
+				}
+				std::this_thread::sleep_for(5ms);
+			}
 			std::lock_guard<std::mutex> guard(fakes.lock);
 			fakes.last_sign_in_reason = request.sign_in_reason;
 			fakes.last_sign_in_scopes = request.sign_in_scopes;
@@ -376,6 +387,60 @@ void TestSignIn()
 	result = Ask(manager, MakeRequest(), true);
 	CHECK(result.status == COAuth2Manager::eOK && result.access_token == "access-2");
 	CHECK(fakes.last_refresh_token == "refresh-from-sign-in" && fakes.sign_ins == 1);
+}
+
+// A quiet caller joining a request that starts a sign-in stops waiting at
+// once with "sign-in required" (the main thread's quiet try: the sign-in's
+// dialog needs that thread); an interactive caller joins it and gets its
+// token; a quiet caller after it, the token in memory
+void TestQuietDuringSignIn()
+{
+	Fakes fakes;
+	fakes.keyring[cKey] = "refresh-1";
+	fakes.error = "invalid_grant";
+	fakes.sign_in_hold = true;
+	COAuth2Manager manager(MakeBackend(fakes, true));
+
+	COAuth2Manager::Result asked;
+	COAuth2Manager::Result joined;
+	COAuth2Manager::Result quiet;
+	{
+		std::jthread interactive([&]() { asked = manager.GetAccessToken(MakeRequest(), true); });
+		for (int i = 0; i < 400 && fakes.sign_ins == 0; ++i)
+			std::this_thread::sleep_for(5ms);
+		CHECK(fakes.sign_ins == 1);
+
+		// Joining while the sign-in runs: no wait
+		const auto start = std::chrono::steady_clock::now();
+		quiet = Ask(manager, MakeRequest(), false);
+		CHECK(std::chrono::steady_clock::now() - start < 1s);
+		CHECK(quiet.status == COAuth2Manager::eSignInRequired);
+		CHECK(quiet.message == "A sign-in of a@gmail.com to Google is in progress.");
+
+		// The interactive try that follows joins the same sign-in
+		std::jthread second([&]() { joined = manager.GetAccessToken(MakeRequest(), true); });
+		std::this_thread::sleep_for(50ms);
+		fakes.error.clear();
+		fakes.sign_in_hold = false;
+	}
+	CHECK(asked.status == COAuth2Manager::eOK && asked.access_token == "signed-in-1");
+	CHECK(joined.status == COAuth2Manager::eOK && joined.access_token == "signed-in-1");
+	CHECK(fakes.sign_ins == 1);
+	CHECK(Ask(manager, MakeRequest(), false).source == COAuth2Manager::eFromMemory);
+
+	// A quiet caller waiting for a refresh (no sign-in) still waits for it
+	fakes.now = 1000 + 3600;
+	fakes.hold = true;
+	{
+		std::jthread first([&]() { asked = manager.GetAccessToken(MakeRequest(), true); });
+		for (int i = 0; i < 400 && fakes.refreshes == 1; ++i)
+			std::this_thread::sleep_for(5ms);
+		std::jthread waiting([&]() { quiet = manager.GetAccessToken(MakeRequest(), false); });
+		std::this_thread::sleep_for(50ms);
+		fakes.hold = false;
+	}
+	CHECK(quiet.status == COAuth2Manager::eOK && quiet.access_token == asked.access_token);
+	CHECK(fakes.sign_ins == 1);
 }
 
 // A new sign-in asked for (task 4.1: a refreshed token refused), even with
@@ -587,6 +652,7 @@ int main()
 	TestRotation();
 	TestErrors();
 	TestSignIn();
+	TestQuietDuringSignIn();
 	TestForcedSignIn();
 	TestLifetime();
 	TestCancel();

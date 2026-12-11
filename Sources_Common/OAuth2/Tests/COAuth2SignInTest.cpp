@@ -177,11 +177,121 @@ COAuth2SignIn::ProgressFunction Record(Fakes& fakes)
 	return [&fakes](const COAuth2SignIn::Progress& progress)
 	{
 		std::lock_guard<std::mutex> guard(fakes.lock);
-		static const char* const names[] = { "checking", "waiting", "exchanging" };
+		static const char* const names[] = { "checking", "waiting", "exchanging", "requesting-code", "device-waiting" };
 		fakes.steps.push_back(names[progress.step]);
 		if (progress.step == COAuth2SignIn::eWaiting)
 			fakes.url = progress.url;
 	};
+}
+
+// The sign-in on another device (task 6.1): what the fakes saw and do
+struct DeviceFakes
+{
+	std::mutex					lock;
+	std::vector<std::string>	steps;
+	COAuth2SignIn::Progress		shown;			// the eDeviceWaiting progress
+	std::vector<std::string>	scopes;			// asked for
+	std::string					request_error;	// the code request fails with it ("AADSTS700016": unknown client)
+	std::string					wait_error;		// the polling ends with it; "timeout", "stop" (waits for the stop)
+	long						aadsts = 0;
+	std::string					device_code;	// polled with
+	std::atomic<bool>			waiting{false};
+};
+
+COAuth2SignIn::Settings MakeDeviceSettings(DeviceFakes& fakes)
+{
+	COAuth2SignIn::Settings settings;
+	settings.app_name = "Test";
+	settings.device_request = [&fakes](const oauth2::Provider&, const std::vector<std::string>& scopes,
+		const oauth2::HttpSettings&, oauth2::DeviceAuthorization& authorization, oauth2::TokenError& error)
+	{
+		fakes.scopes = scopes;
+		if (fakes.request_error == "AADSTS700016")
+		{
+			error.kind = oauth2::TokenError::Kind::OAuth;
+			error.error = "unauthorized_client";
+			error.aadsts = 700016;
+			error.message = "unauthorized_client: AADSTS700016: Application not found";
+			return false;
+		}
+		if (!fakes.request_error.empty())
+		{
+			error.kind = oauth2::TokenError::Kind::Network;
+			error.message = fakes.request_error;
+			return false;
+		}
+		authorization.device_code = "the-device-code";
+		authorization.user_code = "ABCD-1234";
+		authorization.verification_uri = "https://login.example.test/device";
+		authorization.verification_uri_complete = "https://login.example.test/device?code=ABCD-1234";
+		authorization.expires_in = 900;
+		authorization.interval = 5;
+		authorization.received_at = 1000;
+		return true;
+	};
+	settings.device_wait = [&fakes](const oauth2::TokenEndpoint& endpoint,
+		const oauth2::DeviceAuthorization& authorization, long, const oauth2::HttpSettings& http,
+		oauth2::TokenResponse& response, oauth2::TokenError& error)
+	{
+		fakes.device_code = authorization.device_code;
+		fakes.waiting = true;
+		if (fakes.wait_error == "stop")
+		{
+			while (!http.stop.stop_requested())
+				std::this_thread::sleep_for(5ms);
+			error.kind = oauth2::TokenError::Kind::Cancelled;
+			error.message = "cancelled";
+			return false;
+		}
+		if (fakes.wait_error == "timeout")
+		{
+			error.kind = oauth2::TokenError::Kind::Timeout;
+			error.message = "the code expired after 900 s without a sign-in";
+			return false;
+		}
+		if (!fakes.wait_error.empty())
+		{
+			error.kind = oauth2::TokenError::Kind::OAuth;
+			error.error = fakes.wait_error;
+			error.aadsts = fakes.aadsts;
+			error.message = fakes.wait_error + ": from the provider";
+			return false;
+		}
+		response.access_token = "access-" + endpoint.client_id;
+		response.refresh_token = "refresh";
+		response.expires_in = 3600;
+		return true;
+	};
+	return settings;
+}
+
+COAuth2SignIn::ProgressFunction RecordDevice(DeviceFakes& fakes)
+{
+	return [&fakes](const COAuth2SignIn::Progress& progress)
+	{
+		std::lock_guard<std::mutex> guard(fakes.lock);
+		static const char* const names[] = { "checking", "waiting", "exchanging", "requesting-code", "device-waiting" };
+		fakes.steps.push_back(names[progress.step]);
+		if (progress.step == COAuth2SignIn::eDeviceWaiting)
+			fakes.shown = progress;
+	};
+}
+
+COAuth2Manager::Request MakeDeviceRequest()
+{
+	COAuth2Manager::Request request;
+	request.provider.id = "microsoft";
+	request.provider.name = "Microsoft";
+	request.provider.authorization_endpoint = "https://login.example.test/authorize";
+	request.provider.token_endpoint = "https://login.example.test/token";
+	request.provider.device_authorization_endpoint = "https://login.example.test/devicecode";
+	request.provider.redirect = "http://127.0.0.1";
+	request.provider.client_id = "m-client";
+	request.user = "a@outlook.com";
+	request.scopes = { "offline_access", "https://outlook.office.com/IMAP.AccessAsUser.All" };
+	request.sign_in_scopes = { "openid", "offline_access", "https://outlook.office.com/IMAP.AccessAsUser.All",
+		"https://outlook.office.com/SMTP.Send" };
+	return request;
 }
 
 COAuth2Manager::Request MakeRequest()
@@ -378,6 +488,124 @@ int main()
 		// Issued to another client: noted
 		check = COAuth2SignIn::CheckAccount(request, WithIdToken("\"aud\":\"other\",\"email\":\"a@gmail.com\""));
 		CHECK(check.result == AccountCheck::eSame && Contains(check.note, "issued to another client"));
+	}
+
+	// --- Another device (task 6.1): the steps, the code shown, the tokens
+	{
+		DeviceFakes fakes;
+		oauth2::TokenResponse response;
+		oauth2::TokenError error;
+		CHECK(COAuth2SignIn::RunDevice(MakeDeviceRequest(), MakeDeviceSettings(fakes), RecordDevice(fakes),
+			std::stop_token(), response, error));
+		CHECK(response.access_token == "access-m-client" && response.refresh_token == "refresh");
+		CHECK(fakes.steps == std::vector<std::string>({ "requesting-code", "device-waiting" }));
+		CHECK(fakes.shown.user_code == "ABCD-1234");
+		CHECK(fakes.shown.verification_uri == "https://login.example.test/device");
+		CHECK(fakes.shown.verification_uri_complete == "https://login.example.test/device?code=ABCD-1234");
+		CHECK(fakes.shown.expires_at == 1900);
+		// One consent for every service (task 5.3); the device code polled with
+		CHECK(fakes.scopes.size() == 4 && fakes.scopes[0] == "openid");
+		CHECK(fakes.device_code == "the-device-code");
+	}
+
+	// --- A provider without a device code endpoint (Google): nothing sent
+	{
+		DeviceFakes fakes;
+		COAuth2Manager::Request request = MakeDeviceRequest();
+		request.provider.name = "Google";
+		request.provider.device_authorization_endpoint.clear();
+		oauth2::TokenResponse response;
+		oauth2::TokenError error;
+		CHECK(!COAuth2SignIn::RunDevice(request, MakeDeviceSettings(fakes), RecordDevice(fakes), std::stop_token(),
+			response, error));
+		CHECK(error.kind == oauth2::TokenError::Kind::Config);
+		CHECK(error.message == "Google offers no sign-in on another device");
+		CHECK(fakes.steps.empty() && fakes.scopes.empty());
+	}
+
+	// --- A client ID not in the provider's form: nothing sent
+	{
+		DeviceFakes fakes;
+		COAuth2Manager::Request request = MakeDeviceRequest();
+		request.provider.client_id_format = oauth2::cClientIdUuid;
+		oauth2::TokenResponse response;
+		oauth2::TokenError error;
+		CHECK(!COAuth2SignIn::RunDevice(request, MakeDeviceSettings(fakes), RecordDevice(fakes), std::stop_token(),
+			response, error));
+		CHECK(error.kind == oauth2::TokenError::Kind::Config && fakes.scopes.empty());
+	}
+
+	// --- The code refused: Microsoft's unknown client is the client's problem
+	{
+		DeviceFakes fakes;
+		fakes.request_error = "AADSTS700016";
+		oauth2::TokenResponse response;
+		oauth2::TokenError error;
+		CHECK(!COAuth2SignIn::RunDevice(MakeDeviceRequest(), MakeDeviceSettings(fakes), RecordDevice(fakes),
+			std::stop_token(), response, error));
+		CHECK(error.IsClientProblem());
+		CHECK(error.message == "no code from Microsoft: unauthorized_client: AADSTS700016: Application not found");
+		CHECK(fakes.steps == std::vector<std::string>({ "requesting-code" }) && fakes.device_code.empty());
+
+		// A network failure is said as it is
+		fakes.request_error = "connection refused";
+		CHECK(!COAuth2SignIn::RunDevice(MakeDeviceRequest(), MakeDeviceSettings(fakes), RecordDevice(fakes),
+			std::stop_token(), response, error));
+		CHECK(error.kind == oauth2::TokenError::Kind::Network && error.message == "connection refused");
+	}
+
+	// --- Refused on the other device, expired, the code's lifetime over
+	{
+		DeviceFakes fakes;
+		oauth2::TokenResponse response;
+		oauth2::TokenError error;
+		fakes.wait_error = "access_denied";
+		CHECK(!COAuth2SignIn::RunDevice(MakeDeviceRequest(), MakeDeviceSettings(fakes), RecordDevice(fakes),
+			std::stop_token(), response, error));
+		CHECK(error.message == "the sign-in was refused on the other device (access_denied)");
+		fakes.wait_error = "authorization_declined";
+		CHECK(!COAuth2SignIn::RunDevice(MakeDeviceRequest(), MakeDeviceSettings(fakes), RecordDevice(fakes),
+			std::stop_token(), response, error));
+		CHECK(error.message == "the sign-in was refused on the other device (authorization_declined)");
+		fakes.wait_error = "expired_token";
+		CHECK(!COAuth2SignIn::RunDevice(MakeDeviceRequest(), MakeDeviceSettings(fakes), RecordDevice(fakes),
+			std::stop_token(), response, error));
+		CHECK(error.message == "Microsoft says the code expired (expired_token): sign in again");
+		fakes.wait_error = "timeout";
+		CHECK(!COAuth2SignIn::RunDevice(MakeDeviceRequest(), MakeDeviceSettings(fakes), RecordDevice(fakes),
+			std::stop_token(), response, error));
+		CHECK(error.kind == oauth2::TokenError::Kind::Timeout);
+		CHECK(error.message == "the code expired after 15 minutes without a sign-in");
+
+		// Microsoft: public client flows off in the registration
+		fakes.wait_error = "invalid_client";
+		fakes.aadsts = 7000218;
+		CHECK(!COAuth2SignIn::RunDevice(MakeDeviceRequest(), MakeDeviceSettings(fakes), RecordDevice(fakes),
+			std::stop_token(), response, error));
+		CHECK(Contains(error.message, "turn on \"Allow public client flows\" in the app registration"));
+		CHECK(Contains(error.message, "invalid_client: from the provider"));
+	}
+
+	// --- Cancelled while waiting for the other device
+	{
+		DeviceFakes fakes;
+		fakes.wait_error = "stop";
+		std::stop_source stop;
+		oauth2::TokenResponse response;
+		oauth2::TokenError error;
+		bool ok = true;
+		std::jthread signin([&]()
+		{
+			ok = COAuth2SignIn::RunDevice(MakeDeviceRequest(), MakeDeviceSettings(fakes), RecordDevice(fakes),
+				stop.get_token(), response, error);
+		});
+		for (int i = 0; i < 400 && !fakes.waiting; ++i)
+			std::this_thread::sleep_for(5ms);
+		const auto start = std::chrono::steady_clock::now();
+		stop.request_stop();
+		signin.join();
+		CHECK(!ok && error.kind == oauth2::TokenError::Kind::Cancelled && error.message == "cancelled");
+		CHECK(std::chrono::steady_clock::now() - start < 2s);
 	}
 
 	CHECK(COAuth2SignIn::Duration(300) == "5 minutes" && COAuth2SignIn::Duration(60) == "1 minute");

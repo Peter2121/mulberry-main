@@ -247,3 +247,93 @@ bool COAuth2SignIn::Run(const COAuth2Manager::Request& request, const Settings& 
 		error.message = "the code from the browser was refused: " + error.message;
 	return exchanged;
 }
+
+bool COAuth2SignIn::RunDevice(const COAuth2Manager::Request& request, const Settings& settings,
+	const ProgressFunction& progress, std::stop_token stop, oauth2::TokenResponse& response,
+	oauth2::TokenError& error)
+{
+	const oauth2::Provider& provider = request.provider;
+	const std::string provider_name = provider.name.empty() ? provider.id : provider.name;
+	oauth2::HttpSettings http = settings.http;
+	http.stop = stop;
+
+	// 1. The client ID, offline
+	if (!provider.SupportsDeviceCode())
+		return Fail(error, Kind::Config, provider_name + " offers no sign-in on another device");
+	if (provider.client_id.empty())
+		return Fail(error, Kind::Config, "no client ID");
+	std::string form_error;
+	if (!oauth2::CheckClientIdFormat(provider, form_error))
+		return Fail(error, Kind::Config, form_error);
+
+	// 2. The code; the request also checks the client registration
+	if (progress)
+	{
+		Progress step;
+		step.step = eRequestingCode;
+		progress(step);
+	}
+	const std::vector<std::string>& scopes = request.sign_in_scopes.empty() ? request.scopes : request.sign_in_scopes;
+	oauth2::DeviceAuthorization authorization;
+	const bool requested = settings.device_request ?
+		settings.device_request(provider, scopes, http, authorization, error) :
+		oauth2::RequestDeviceAuthorization(provider, scopes, http, authorization, error);
+	if (stop.stop_requested())
+		return Cancelled(error);
+	if (!requested)
+	{
+		// Microsoft's "unknown client" (AADSTS700016...) is reported as the
+		// client's problem, as by the browser sign-in's client check
+		if (error.kind == Kind::OAuth && oauth2::IsUnknownClient(error) && !error.IsClientProblem())
+			error.error = "invalid_client";
+		if (error.kind == Kind::OAuth)
+			error.message = "no code from " + provider_name + ": " + error.message;
+		return false;
+	}
+
+	// 3. The code shown
+	if (progress)
+	{
+		Progress step;
+		step.step = eDeviceWaiting;
+		step.user_code = authorization.user_code;
+		step.verification_uri = authorization.verification_uri;
+		step.verification_uri_complete = authorization.verification_uri_complete;
+		step.expires_at = authorization.received_at + authorization.expires_in;
+		progress(step);
+	}
+
+	// 4. The sign-in on the other device
+	const oauth2::TokenEndpoint endpoint = oauth2::TokenEndpointOf(provider);
+	const bool granted = settings.device_wait ?
+		settings.device_wait(endpoint, authorization, 0, http, response, error) :
+		oauth2::WaitForDeviceToken(endpoint, authorization, 0, http, response, error);
+	if (granted)
+		return true;
+	if (error.kind == Kind::Cancelled || stop.stop_requested())
+		return Cancelled(error);
+	if (error.kind == Kind::Timeout)
+	{
+		error.message = "the code expired after " + Duration(authorization.expires_in) + " without a sign-in";
+		return false;
+	}
+	if (error.kind == Kind::OAuth)
+	{
+		switch (oauth2::ClassifyDevicePoll(error))
+		{
+		case oauth2::DevicePoll::Denied:
+			error.message = "the sign-in was refused on the other device (" + error.error + ")";
+			break;
+		case oauth2::DevicePoll::Expired:
+			error.message = provider_name + " says the code expired (" + error.error + "): sign in again";
+			break;
+		default:
+			// Microsoft: the device code is a "public client flow", off by
+			// default in an app registration
+			if (error.aadsts == 7000218)
+				error.message += "; turn on \"Allow public client flows\" in the app registration";
+			break;
+		}
+	}
+	return false;
+}

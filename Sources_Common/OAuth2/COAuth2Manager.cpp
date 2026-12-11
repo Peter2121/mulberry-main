@@ -33,6 +33,7 @@ namespace async = mulberry::async;
 struct COAuth2Manager::Pending
 {
 	bool			done = false;
+	bool			signing_in = false;		// the sign-in started: quiet callers stop waiting
 	EMode			mode = eQuiet;
 	std::string		scopes_key;
 	Result			result;
@@ -269,8 +270,15 @@ COAuth2Manager::Result COAuth2Manager::Get(const Request& request, EMode mode, s
 			mx::spawn(std::move(work), mScope->scope.get_token());
 		}
 
-		if (!mDone.wait(lock, stop, [this, &pending] { return pending->done || mClosing; }))
+		// A quiet caller does not wait for a sign-in: its dialog may need this
+		// caller's thread (the main thread's quiet try, which then asks
+		// interactively and joins it)
+		if (!mDone.wait(lock, stop, [this, &pending, interactive]
+			{ return pending->done || mClosing || (!interactive && pending->signing_in); }))
 			return Failure(eCancelled, "Cancelled.");
+		if (!pending->done && !mClosing)
+			return Failure(eSignInRequired, "A sign-in of " + request.user + " to " +
+				ProviderName(request.provider) + " is in progress.");
 		if (!pending->done)
 			return Failure(eCancelled, "Cancelled: the application is quitting.");
 
@@ -389,6 +397,14 @@ COAuth2Manager::Result COAuth2Manager::SignIn(Entry& entry, const Request& reque
 {
 	if (!mBackend.sign_in)
 		return Failure(eSignInRequired, request.user + " is not signed in to " + ProviderName(request.provider) + ".");
+
+	// Quiet callers waiting for this request stop waiting (Get())
+	{
+		std::lock_guard<std::mutex> guard(mLock);
+		if (entry.pending)
+			entry.pending->signing_in = true;
+	}
+	mDone.notify_all();
 
 	oauth2::TokenResponse response;
 	oauth2::TokenError error;

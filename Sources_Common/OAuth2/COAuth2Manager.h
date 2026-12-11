@@ -158,7 +158,11 @@ public:
 
 	// An access token for the request.  interactive: a sign-in may be asked
 	// for (a user's action, not a background check).  Blocks until the
-	// token is known, the refresh or sign-in ends, or stop.
+	// token is known, the refresh or sign-in ends, or stop.  Not interactive,
+	// a caller that joined another caller's request stops waiting with
+	// eSignInRequired when that request starts a sign-in: the sign-in's
+	// dialog may need the thread that waits (the main thread's quiet try in
+	// COAuth2Tokens::TokenForLogon, whose interactive try then joins it).
 	Result GetAccessToken(const Request& request, bool interactive, std::stop_token stop = std::stop_token());
 
 	// A new sign-in, even with a refresh token (task 4.1): the server
