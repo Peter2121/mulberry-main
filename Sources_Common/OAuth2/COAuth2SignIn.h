@@ -24,7 +24,11 @@
 //    error page in the browser;
 // 4. the authorization URL (PKCE, state, login_hint: the account's user) is
 //    given to the progress function, and the browser is opened;
-// 5. the browser's redirect is waited for (time limit, stop token);
+// 5. the browser's redirect is waited for (time limit, stop token), or the
+//    URL the browser ended on, pasted by the user (task 6.2: Mulberry on
+//    another computer than the browser, whose redirect cannot reach it):
+//    Settings::take_pasted; a pasted URL that is not the answer is reported
+//    as progress (ePasteRefused) and the wait goes on;
 // 6. the code is exchanged for the tokens.
 // 7. (task 3.5) the caller checks the account signed in (CheckAccount()):
 //    the user may have chosen another account in the browser.
@@ -66,7 +70,8 @@ public:
 		eWaiting,		// the URL is known, the browser opened (or not): waiting for it
 		eExchanging,	// the browser came back: the code is exchanged
 		eRequestingCode,	// another device: a code is asked for
-		eDeviceWaiting		// another device: the code is shown, the token endpoint polled
+		eDeviceWaiting,		// another device: the code is shown, the token endpoint polled
+		ePasteRefused		// a pasted URL is not the answer (message): still waiting
 	};
 
 	struct Progress
@@ -76,6 +81,8 @@ public:
 		bool		browser_opened = false;	// eWaiting
 		std::string	browser_message;	// eWaiting, not opened: what was tried
 		long		timeout = 0;		// eWaiting: seconds
+		bool		listening = true;	// eWaiting: false: only a pasted URL can come (debug switch)
+		std::string	message;			// ePasteRefused: why
 		std::string	user_code;			// eDeviceWaiting: what the user types
 		std::string	verification_uri;	// eDeviceWaiting: where
 		std::string	verification_uri_complete;	// eDeviceWaiting: the same with the code; may be empty
@@ -91,6 +98,15 @@ public:
 		long					timeout = 300;	// seconds, for the browser
 		bool					select_account = false;	// the provider shows its account chooser
 		oauth2::HttpSettings	http;			// the stop token is Run()'s
+
+		// Task 6.2: the URL the browser ended on, pasted by the user, taken
+		// (empty: none); called on the sign-in's thread every 100 ms while
+		// waiting for the browser
+		std::function<std::string()>	take_pasted;
+		// Debug switch (task 6.2): false closes the listener once its port
+		// is known, as if the browser could not reach it (another computer):
+		// only a pasted URL ends the wait
+		bool					listen = true;
 
 		// The core's functions; tests replace them
 		std::function<oauth2::BrowserLaunch(const std::string& url)>	browser;

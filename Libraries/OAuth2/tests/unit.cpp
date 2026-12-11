@@ -1293,6 +1293,86 @@ void TestInterpretRedirect()
 	CHECK(listener.Wait(state, oauth2::ListenerSettings()).outcome == Outcome::Failed);
 }
 
+// A redirect URL pasted by the user (task 6.2)
+void TestPastedRedirect()
+{
+	using Outcome = oauth2::RedirectResult::Outcome;
+	oauth2::Params params;
+	std::string error;
+
+	CHECK(oauth2::ParsePastedRedirect("http://127.0.0.1:4711/?code=c1&state=s1", params, error));
+	CHECK(params == oauth2::Params({ {"code", "c1"}, {"state", "s1"} }));
+	// White space (a URL broken over lines) and a fragment
+	CHECK(oauth2::ParsePastedRedirect("  http://localhost:4711/cb?code=c%2F2&\n state=s1#x=y \n", params, error));
+	CHECK(params == oauth2::Params({ {"code", "c/2"}, {"state", "s1"} }));
+	// The query alone
+	CHECK(oauth2::ParsePastedRedirect("error=access_denied&state=s1", params, error));
+	CHECK(params.size() == 2 && params[0].first == "error");
+
+	params.clear();
+	CHECK(!oauth2::ParsePastedRedirect(" \t\n", params, error) && error == "nothing was pasted");
+	CHECK(!oauth2::ParsePastedRedirect("http://127.0.0.1:4711/", params, error));
+	CHECK(error.find("no parameters") != std::string::npos);
+	// Any query is read; InterpretRedirect() judges it
+	CHECK(oauth2::ParsePastedRedirect("http://x/?a=b", params, error));
+	CHECK(!oauth2::ParsePastedRedirect("http://127.0.0.1:4711/?code=%zz&state=s1", params, error));
+	CHECK(error == "the address's parameters are unreadable");
+	CHECK(!oauth2::ParsePastedRedirect("https://accounts.example/auth?response_type=code&state=s1", params, error));
+	CHECK(error.find("sign-in address opened in the browser") != std::string::npos);
+	// The error never repeats the text (it may hold a code)
+	CHECK(!oauth2::ParsePastedRedirect("http://127.0.0.1:4711/?code=secret%zz", params, error));
+	CHECK(error.find("secret") == std::string::npos);
+
+	// The wait: a refused paste is reported and the wait goes on; the right
+	// one ends it, also with the listener closed
+	oauth2::LoopbackListener listener;
+	CHECK(listener.Open("http://127.0.0.1", error));
+	const std::string redirect = listener.RedirectUri();
+	listener.Close();
+	CHECK(listener.RedirectUri().empty());
+
+	std::vector<std::string> pasted = { "", "http://127.0.0.1/?code=c1&state=forged", "garbage",
+		redirect + "?code=c1&state=s-1" };
+	std::vector<std::string> refused;
+	std::vector<std::string> logged;
+	oauth2::ListenerSettings settings;
+	settings.timeout = 5;
+	settings.take_pasted = [&pasted]()
+	{
+		if (pasted.empty())
+			return std::string();
+		const std::string next = pasted.front();
+		pasted.erase(pasted.begin());
+		return next;
+	};
+	settings.pasted_refused = [&refused](const std::string& message) { refused.push_back(message); };
+	settings.log = [&logged](const std::string& line) { logged.push_back(line); };
+	oauth2::RedirectResult r = listener.Wait("s-1", settings);
+	CHECK(r.outcome == Outcome::Code && r.code == "c1");
+	CHECK(refused.size() == 2);
+	CHECK(refused.size() == 2 && refused[0].find("wrong state") == 0 && refused[1].find("no parameters") != std::string::npos);
+	bool code_logged = false;
+	for (const std::string& line : logged)
+		code_logged = code_logged || line.find("c1") != std::string::npos || line.find("forged") != std::string::npos;
+	CHECK(!code_logged);
+
+	// The provider's error, pasted
+	oauth2::LoopbackListener second;
+	CHECK(second.Open("http://127.0.0.1", error));
+	pasted = { "http://127.0.0.1/?error=access_denied&error_description=No&state=s-2" };
+	r = second.Wait("s-2", settings);
+	CHECK(r.outcome == Outcome::Error && r.error == "access_denied");
+
+	// Closed, nothing pasted: the time limit
+	oauth2::LoopbackListener third;
+	CHECK(third.Open("http://127.0.0.1", error));
+	third.Close();
+	settings.timeout = 1;
+	CHECK(third.Wait("s-3", settings).outcome == Outcome::Timeout);
+	// Closed without take_pasted: nothing can come
+	CHECK(third.Wait("s-3", oauth2::ListenerSettings()).outcome == Outcome::Failed);
+}
+
 // The authorization request and the granted scopes (task 1.6)
 void TestAuthorizationUrl()
 {
@@ -1686,6 +1766,7 @@ int main()
 	TestPaths();
 	TestRedirectRules();
 	TestInterpretRedirect();
+	TestPastedRedirect();
 	TestTokenResponse();
 	TestTokenRotation();
 	TestTokenLog();

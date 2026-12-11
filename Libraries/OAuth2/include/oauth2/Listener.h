@@ -19,6 +19,13 @@
 // every socket.  Anything else (favicon, wrong path or method, wrong or
 // missing state, a foreign Host header) gets an error status and the
 // listener keeps waiting.  Wait() blocks; call it off the UI thread.
+//
+// A redirect URL pasted by the user (task 6.2: the browser runs on another
+// computer, a remote X session, and cannot reach this one's loopback) is
+// taken through ListenerSettings::take_pasted and judged like a browser's
+// request: the expected state with a code or an error ends the wait,
+// anything else is refused (ListenerSettings::pasted_refused) and the wait
+// goes on.
 
 #ifndef OAUTH2_LISTENER_H
 #define OAUTH2_LISTENER_H
@@ -26,6 +33,7 @@
 #include "oauth2/Encoding.h"
 #include "oauth2/Http.h"
 
+#include <functional>
 #include <stop_token>
 #include <string>
 #include <vector>
@@ -43,6 +51,14 @@ struct ListenerSettings
 	long timeout = 300;						// seconds, whole wait
 	std::stop_token stop;					// a stop requested on it ends the wait (cancelled)
 	LogFunction log;						// code and state redacted
+
+	// A redirect URL pasted by the user, taken (empty: none); called on the
+	// waiting thread at each check (every 100 ms).  With it, Wait() also
+	// runs after Close(): only a pasted URL can then end it.
+	std::function<std::string()> take_pasted;
+	// A pasted URL that is not the redirect expected: why (one line, never
+	// the code); the wait goes on.  Called on the waiting thread.
+	std::function<void(const std::string& message)> pasted_refused;
 };
 
 // What the browser brought back
@@ -74,6 +90,14 @@ const char* OutcomeName(RedirectResult::Outcome outcome);
 // given twice).  Also for a redirect URL pasted by the user (task 6.2).
 RedirectResult InterpretRedirect(const Params& params, const std::string& expected_state);
 
+// The parameters of a pasted redirect URL: its query, after '?' (a fragment
+// "#..." dropped).  White space anywhere is ignored (a URL broken over
+// lines); a text without '?' and "://" is taken as the query itself.
+// False, with error (one line, never the text), when there is no query, it
+// has a bad % sequence, or it is the authorization URL (the one opened in
+// the browser, with response_type) instead of the one the browser ended on.
+bool ParsePastedRedirect(const std::string& text, Params& params, std::string& error);
+
 class LoopbackListener
 {
 public:
@@ -90,11 +114,15 @@ public:
 	std::string RedirectUri() const;
 	unsigned short Port() const;
 
-	// Serves until the redirect with expected_state arrives, the time limit,
-	// or the cancellation; then closes.  Open() must have succeeded.
+	// Serves until the redirect with expected_state arrives (or is pasted:
+	// settings.take_pasted), the time limit, or the cancellation; then
+	// closes.  Open() must have succeeded; Close() may have been called
+	// since if settings.take_pasted is set (the redirect URI stays).
 	RedirectResult Wait(const std::string& expected_state, const ListenerSettings& settings);
 
-	// Closes every socket (also done by Wait() and the destructor)
+	// Closes every socket (also done by Wait() and the destructor).  A
+	// Wait() with take_pasted still works after it, for the redirect URI
+	// read before (RedirectUri() is then empty)
 	void Close();
 
 private:

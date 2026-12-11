@@ -55,7 +55,10 @@ public:
 	static void SetSignInHandler(SignInHandler handler);
 
 	// The settings of a sign-in: the application's name on the browser's
-	// last page, 5 minutes for the browser
+	// last page, 5 minutes for the browser.  Debug switch (task 6.2):
+	// MULBERRY_OAUTH2_NO_LISTENER set (not "0") closes the listener, so the
+	// browser cannot come back and the URL it ends on must be pasted (as
+	// from a remote X session)
 	static COAuth2SignIn::Settings SignInSettings();
 
 	// GetAccessToken() for the main thread (the preferences' Sign In Now):

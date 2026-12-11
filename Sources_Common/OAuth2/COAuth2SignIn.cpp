@@ -147,6 +147,12 @@ bool COAuth2SignIn::Run(const COAuth2Manager::Request& request, const Settings& 
 	if (!listener.Open(provider.redirect, listen_error, http.log))
 		return Fail(error, Kind::Config, "cannot wait for the browser: " + listen_error);
 	const std::string redirect_uri = listener.RedirectUri();		// kept: Wait() forgets it
+	if (!settings.listen)
+	{
+		listener.Close();
+		if (http.log)
+			http.log("* listener closed (debug switch): only a pasted URL can end the sign-in");
+	}
 
 	// 3. The registration, with the provider
 	if (progress)
@@ -198,6 +204,7 @@ bool COAuth2SignIn::Run(const COAuth2Manager::Request& request, const Settings& 
 		step.browser_opened = launch.opened;
 		step.browser_message = launch.message;
 		step.timeout = settings.timeout;
+		step.listening = settings.listen;
 		progress(step);
 	}
 
@@ -207,6 +214,17 @@ bool COAuth2SignIn::Run(const COAuth2Manager::Request& request, const Settings& 
 	wait.timeout = settings.timeout;
 	wait.stop = stop;
 	wait.log = http.log;
+	wait.take_pasted = settings.take_pasted;
+	wait.pasted_refused = [&progress](const std::string& message)
+	{
+		if (progress)
+		{
+			Progress step;
+			step.step = ePasteRefused;
+			step.message = message;
+			progress(step);
+		}
+	};
 	const oauth2::RedirectResult redirect = listener.Wait(state, wait);
 	switch (redirect.outcome)
 	{

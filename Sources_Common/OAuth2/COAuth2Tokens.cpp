@@ -163,6 +163,20 @@ COAuth2SignIn::Settings COAuth2Tokens::SignInSettings()
 	COAuth2SignIn::Settings settings;
 	settings.app_name = CAppIdentity::Get().name;
 	settings.timeout = 300;
+
+	// Debug switch (task 6.2): the browser cannot come back, the URL it
+	// ends on must be pasted
+	static const bool sNoListener = []()
+	{
+		const std::string name = CAppIdentity::EnvironmentVariable("OAUTH2_NO_LISTENER");
+		const char* value = ::getenv(name.c_str());
+		const bool set = value != NULL && *value != 0 && std::string(value) != "0";
+		if (set)
+			std::fprintf(stderr, "%s: %s is set: the browser's sign-ins do not come back, paste the URL\n",
+				CAppIdentity::Get().name.c_str(), name.c_str());
+		return set;
+	}();
+	settings.listen = !sNoListener;
 	return settings;
 }
 

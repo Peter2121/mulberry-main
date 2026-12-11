@@ -20,6 +20,7 @@
 #include "CClipboard.h"
 #include "CErrorDialog.h"
 #include "COAuth2Tokens.h"
+#include "CTextField.h"
 
 #include "AppScope.h"
 #include "Blocking.h"
@@ -55,7 +56,10 @@ async::IoContext& BrowserContext()
 std::string WaitingText(const COAuth2SignIn::Progress& progress, bool device)
 {
 	std::string text;
-	if (progress.browser_opened)
+	if (!progress.listening)
+		text = std::string("Complete the sign-in in your browser, then paste the address it ends on below") +
+			" (the browser cannot come back: debug switch).";
+	else if (progress.browser_opened)
 		text = "Complete the sign-in in your browser.";
 	else
 		text = "The browser could not be opened (" + progress.browser_message +
@@ -84,6 +88,7 @@ COAuth2SignInDialog::COAuth2SignInDialog(JXDirector* supervisor, const COAuth2Ma
 	  mSelf(std::make_shared<COAuth2SignInDialog*>(this)), mDone(false), mCancelling(false),
 	  mMode(eBrowser), mAttempt(0), mExpiresAt(0), mShownRemaining(-1),
 	  mTitle(NULL), mStatus(NULL), mCodeText(NULL), mExpiry(NULL),
+	  mPasteLabel(NULL), mPasteInput(NULL), mPasteBtn(NULL), mPasteNote(NULL),
 	  mCopyBtn(NULL), mBrowserBtn(NULL), mDeviceBtn(NULL), mNewCodeBtn(NULL), mCancelBtn(NULL)
 {
 }
@@ -138,6 +143,22 @@ void COAuth2SignInDialog::OnCreate()
 	assert(mExpiry != NULL);
 	mExpiry->SetFontAlign(JTextEditor::kAlignCenter);
 
+	// In the browser mode, in the same place (task 6.2): the address the
+	// browser ends on, pasted, when the browser cannot come back (it runs on
+	// another computer: a remote X session)
+	mPasteLabel = new JXStaticText("Browser on another computer? Paste the address it ends on after the sign-in:",
+		kFalse, kFalse, NULL, frame, JXWidget::kHElastic, JXWidget::kFixedTop, 15, 135, width - 30, 20);
+	assert(mPasteLabel != NULL);
+	mPasteInput = new CTextInputField(frame, JXWidget::kHElastic, JXWidget::kFixedTop, 15, 158, width - 140, 25);
+	assert(mPasteInput != NULL);
+	mPasteBtn = new JXTextButton("Use Address", frame, JXWidget::kFixedRight, JXWidget::kFixedTop,
+		width - 115, 158, 100, 25);
+	assert(mPasteBtn != NULL);
+	mPasteBtn->SetShortcuts("^M");
+	mPasteNote = new JXStaticText("", kFalse, kFalse, NULL, frame,
+		JXWidget::kHElastic, JXWidget::kFixedTop, 15, 188, width - 30, 20);
+	assert(mPasteNote != NULL);
+
 	mCopyBtn = new JXTextButton("Copy URL", frame, JXWidget::kFixedLeft, JXWidget::kFixedBottom,
 		15, height - 35, 100, 25);
 	assert(mCopyBtn != NULL);
@@ -173,6 +194,7 @@ void COAuth2SignInDialog::OnCreate()
 	ListenTo(mBrowserBtn);
 	ListenTo(mDeviceBtn);
 	ListenTo(mNewCodeBtn);
+	ListenTo(mPasteBtn);
 	ListenTo(mCancelBtn);
 
 	window->SetTitle("OAuth2 Sign-In");
@@ -197,6 +219,7 @@ void COAuth2SignInDialog::Begin(EMode mode, bool select_account)
 	mAttemptStop = std::stop_source();
 	const int attempt = ++mAttempt;
 	mMode = mode;
+	mPaste = std::make_shared<PasteBox>();
 	mURL.clear();
 	mCode.clear();
 	mAddress.clear();
@@ -207,6 +230,15 @@ void COAuth2SignInDialog::Begin(EMode mode, bool select_account)
 	const COAuth2Manager::Request request = mRequest;
 	COAuth2SignIn::Settings settings = COAuth2Tokens::SignInSettings();
 	settings.select_account = select_account;
+	// The URL pasted for this attempt, taken by the sign-in's thread
+	const std::shared_ptr<PasteBox> paste = mPaste;
+	settings.take_pasted = [paste]()
+	{
+		std::lock_guard<std::mutex> guard(paste->lock);
+		std::string text;
+		text.swap(paste->text);
+		return text;
+	};
 	const std::shared_ptr<COAuth2SignInDialog*> self = mSelf;
 	const std::stop_source cancel = mStop;
 	const std::stop_source attempt_stop = mAttemptStop;
@@ -289,6 +321,19 @@ void COAuth2SignInDialog::ShowMode()
 	else
 		mNewCodeBtn->Hide();
 
+	// The code (another device), or the pasted address (browser), in the
+	// same place; a pasted address belongs to its attempt
+	JXWidget* const device_widgets[] = { mCodeText, mExpiry };
+	JXWidget* const paste_widgets[] = { mPasteLabel, mPasteInput, mPasteBtn, mPasteNote };
+	for (JXWidget* widget : device_widgets)
+		device ? widget->Show() : widget->Hide();
+	for (JXWidget* widget : paste_widgets)
+		device ? widget->Hide() : widget->Show();
+	mPasteInput->SetText(cdstring());
+	mPasteNote->SetText("");
+	mPasteInput->Deactivate();
+	mPasteBtn->Deactivate();
+
 	// The URL, or the code, comes with the progress
 	mCopyBtn->Deactivate();
 	mBrowserBtn->Deactivate();
@@ -308,11 +353,19 @@ void COAuth2SignInDialog::OnProgress(const COAuth2SignIn::Progress& progress)
 		mStatus->SetText(WaitingText(progress, mRequest.provider.SupportsDeviceCode()).c_str());
 		mCopyBtn->Activate();
 		mBrowserBtn->Activate();
+		mPasteInput->Activate();
+		mPasteBtn->Activate();
 		break;
 	case COAuth2SignIn::eExchanging:
 		mStatus->SetText(("Getting the tokens from " + mProviderName + "...").c_str());
 		mCopyBtn->Deactivate();
 		mBrowserBtn->Deactivate();
+		mPasteInput->Deactivate();
+		mPasteBtn->Deactivate();
+		mPasteNote->SetText("");
+		break;
+	case COAuth2SignIn::ePasteRefused:
+		mPasteNote->SetText(("This address does not end the sign-in: " + progress.message + ".").c_str());
 		break;
 	case COAuth2SignIn::eRequestingCode:
 		mStatus->SetText(("Asking " + mProviderName + " for a code...").c_str());
@@ -421,6 +474,9 @@ void COAuth2SignInDialog::OnCancel()
 	mBrowserBtn->Deactivate();
 	mDeviceBtn->Deactivate();
 	mNewCodeBtn->Deactivate();
+	mPasteInput->Deactivate();
+	mPasteBtn->Deactivate();
+	mPasteNote->SetText("");
 	mCancelBtn->Deactivate();
 	mStop.request_stop();
 }
@@ -442,6 +498,26 @@ void COAuth2SignInDialog::OnNewCode()
 	if (mDone || mCancelling || mMode != eDevice)
 		return;
 	Begin(eDevice, false);
+}
+
+// Use Address (task 6.2): the address pasted, for the sign-in's thread to
+// take (it is judged there, against the attempt's state; a refusal comes
+// back as progress).  Never logged: it holds the code.
+void COAuth2SignInDialog::OnUsePasted()
+{
+	if (mDone || mCancelling || mMode != eBrowser || !mPasteBtn->IsActive())
+		return;
+	const std::string text = mPasteInput->GetText().c_str();
+	if (text.find_first_not_of(" \t\r\n") == std::string::npos)
+	{
+		mPasteNote->SetText("Paste the address first.");
+		return;
+	}
+	{
+		std::lock_guard<std::mutex> guard(mPaste->lock);
+		mPaste->text = text;
+	}
+	mPasteNote->SetText("Checking the address...");
 }
 
 // Copy URL, or (another device) Copy Code
@@ -519,6 +595,11 @@ void COAuth2SignInDialog::Receive(JBroadcaster* sender, const Message& message)
 		if (sender == mNewCodeBtn)
 		{
 			OnNewCode();
+			return;
+		}
+		if (sender == mPasteBtn)
+		{
+			OnUsePasted();
 			return;
 		}
 	}

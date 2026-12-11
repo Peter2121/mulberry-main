@@ -323,6 +323,53 @@ RedirectResult InterpretRedirect(const Params& params, const std::string& expect
 	return result;
 }
 
+bool ParsePastedRedirect(const std::string& text, Params& params, std::string& error)
+{
+	std::string url;
+	for (char c : text)
+	{
+		if (!std::isspace(static_cast<unsigned char>(c)))
+			url += c;
+	}
+	if (url.empty())
+	{
+		error = "nothing was pasted";
+		return false;
+	}
+	const size_t hash = url.find('#');
+	if (hash != std::string::npos)
+		url.erase(hash);
+
+	std::string query;
+	const size_t mark = url.find('?');
+	if (mark != std::string::npos)
+		query = url.substr(mark + 1);
+	else if (url.find("://") == std::string::npos && url.find('=') != std::string::npos)
+		query = url;
+	if (query.empty())
+	{
+		error = "the address has no parameters (the one the browser ends on has ?code=... or ?error=...)";
+		return false;
+	}
+
+	Params parsed;
+	if (!ParseQuery(query, parsed) || parsed.empty())
+	{
+		error = "the address's parameters are unreadable";
+		return false;
+	}
+	for (const auto& param : parsed)
+	{
+		if (param.first == "response_type")
+		{
+			error = "this is the sign-in address opened in the browser, not the one the browser ends on after the sign-in";
+			return false;
+		}
+	}
+	params = std::move(parsed);
+	return true;
+}
+
 struct LoopbackListener::Impl
 {
 	std::vector<int> listeners;
@@ -546,7 +593,7 @@ RedirectResult LoopbackListener::Wait(const std::string& expected_state, const L
 {
 	const auto log = [&settings](const std::string& line) { if (settings.log) settings.log(line); };
 	RedirectResult result;
-	if (mImpl->listeners.empty())
+	if (mImpl->listeners.empty() && (!settings.take_pasted || mImpl->redirect_uri.empty()))
 	{
 		result.outcome = RedirectResult::Outcome::Failed;
 		result.message = "the listener is not open";
@@ -574,6 +621,31 @@ RedirectResult LoopbackListener::Wait(const std::string& expected_state, const L
 			result.outcome = RedirectResult::Outcome::Timeout;
 			result.message = "no answer from the browser within " + std::to_string(settings.timeout) + " s";
 			break;
+		}
+
+		// A URL pasted by the user: judged as a browser's request would be
+		// (the URL itself is never logged: it has the code)
+		if (settings.take_pasted)
+		{
+			const std::string pasted = settings.take_pasted();
+			if (!pasted.empty())
+			{
+				RedirectResult answer;
+				Params params;
+				std::string pasted_error;
+				if (ParsePastedRedirect(pasted, params, pasted_error))
+					answer = InterpretRedirect(params, expected_state);
+				else
+					answer.message = pasted_error;
+				log("* pasted URL: " + std::string(OutcomeName(answer.outcome)) + ": " + answer.message);
+				if (answer.outcome != RedirectResult::Outcome::None)
+				{
+					result = std::move(answer);
+					break;
+				}
+				if (settings.pasted_refused)
+					settings.pasted_refused(answer.message);
+			}
 		}
 
 		// Connections that took too long to send their request

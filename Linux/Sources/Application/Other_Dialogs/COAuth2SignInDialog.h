@@ -31,7 +31,13 @@
 // same time; the dialog then shows the address, the code, its remaining
 // time (a minute less than the provider's, for clocks that differ), Copy
 // Code, Copy Address, New Code (another code, e.g. after a sign-in that
-// failed on the other device) and Use the Browser to go back.  Each start
+// failed on the other device) and Use the Browser to go back.
+//
+// In the browser mode (task 6.2), for a browser that cannot come back (it
+// runs on another computer: a remote X session), the address it ends on can
+// be pasted (Use Address): the sign-in's thread takes it from a box of the
+// attempt and judges it like the browser's redirect; one that is not the
+// answer is said under the field and the wait goes on.  Each start
 // is an attempt with its own stop source: the progress and the end of an
 // earlier attempt are ignored.
 
@@ -44,10 +50,12 @@
 
 #include <ctime>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stop_token>
 #include <string>
 
+class CTextInputField;
 class JXStaticText;
 class JXTextButton;
 
@@ -89,6 +97,14 @@ private:
 		oauth2::TokenError		error;
 	};
 
+	// The address pasted for an attempt: put by the main thread, taken by
+	// the sign-in's
+	struct PasteBox
+	{
+		std::mutex		lock;
+		std::string		text;
+	};
+
 	// A stop request passed on to the sign-in's stop source
 	struct Forward
 	{
@@ -117,11 +133,16 @@ private:
 	std::string					mAddress;			// eDevice: where to type it (with the code, if given)
 	std::time_t					mExpiresAt;			// eDevice: 0 until the code is shown
 	long						mShownRemaining;	// the seconds last shown
+	std::shared_ptr<PasteBox>	mPaste;				// the current attempt's
 
 	JXStaticText*				mTitle;
 	JXStaticText*				mStatus;
 	JXStaticText*				mCodeText;
 	JXStaticText*				mExpiry;
+	JXStaticText*				mPasteLabel;		// eBrowser: the pasted address
+	CTextInputField*			mPasteInput;
+	JXTextButton*				mPasteBtn;			// Use Address
+	JXStaticText*				mPasteNote;			// a refused address: why
 	JXTextButton*				mCopyBtn;
 	JXTextButton*				mBrowserBtn;		// eDevice: Copy Address
 	JXTextButton*				mDeviceBtn;			// Another Device... / Use the Browser
@@ -137,6 +158,7 @@ private:
 	void OnCancel();
 	void OnSwitchMode();
 	void OnNewCode();
+	void OnUsePasted();
 	void OnCopyURL();
 	void OnOpenBrowser();
 	void UpdateExpiry();

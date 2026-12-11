@@ -124,7 +124,31 @@ struct Fakes
 	std::string					verifier;
 	std::string					redirect_uri;
 	std::vector<std::jthread>	browsers_running;
+	bool						listening = true;	// eWaiting's
+	std::vector<std::string>	refused;		// ePasteRefused's messages
+	std::vector<std::string>	to_paste;		// pasted in turn once the URL is known; "{redirect}", "{state}" replaced
 };
+
+// Pastes fakes.to_paste in turn, once the authorization URL is known
+std::function<std::string()> Paster(Fakes& fakes)
+{
+	return [&fakes]()
+	{
+		std::lock_guard<std::mutex> guard(fakes.lock);
+		if (fakes.url.empty() || fakes.to_paste.empty())
+			return std::string();
+		std::string text = fakes.to_paste.front();
+		fakes.to_paste.erase(fakes.to_paste.begin());
+		for (const char* name : { "redirect", "state" })
+		{
+			const std::string mark = std::string("{") + name + "}";
+			const std::string value = Param(fakes.url, std::string(name) == "redirect" ? "redirect_uri" : name);
+			for (std::string::size_type at; (at = text.find(mark)) != std::string::npos; )
+				text.replace(at, mark.size(), value);
+		}
+		return text;
+	};
+}
 
 COAuth2SignIn::Settings MakeSettings(Fakes& fakes, long timeout = 10)
 {
@@ -177,10 +201,16 @@ COAuth2SignIn::ProgressFunction Record(Fakes& fakes)
 	return [&fakes](const COAuth2SignIn::Progress& progress)
 	{
 		std::lock_guard<std::mutex> guard(fakes.lock);
-		static const char* const names[] = { "checking", "waiting", "exchanging", "requesting-code", "device-waiting" };
+		static const char* const names[] = { "checking", "waiting", "exchanging", "requesting-code", "device-waiting",
+			"paste-refused" };
 		fakes.steps.push_back(names[progress.step]);
 		if (progress.step == COAuth2SignIn::eWaiting)
+		{
 			fakes.url = progress.url;
+			fakes.listening = progress.listening;
+		}
+		if (progress.step == COAuth2SignIn::ePasteRefused)
+			fakes.refused.push_back(progress.message);
 	};
 }
 
@@ -432,6 +462,58 @@ int main()
 		signin.join();
 		CHECK(!ok && error.kind == oauth2::TokenError::Kind::Cancelled);
 		CHECK(std::chrono::steady_clock::now() - start < 2s);
+	}
+
+	// --- The URL the browser ended on, pasted (task 6.2), the listener
+	// closed (the debug switch): refused pastes are reported, the right one
+	// is exchanged with the sign-in's own redirect URI and verifier
+	{
+		Fakes fakes;
+		fakes.to_paste = { "{redirect}?code=c1&state=forged", "{redirect}",
+			"  {redirect}?code=pasted-code&\n state={state}  " };
+		COAuth2SignIn::Settings settings = MakeSettings(fakes);
+		settings.listen = false;
+		settings.take_pasted = Paster(fakes);
+		oauth2::TokenResponse response;
+		oauth2::TokenError error;
+		CHECK(COAuth2SignIn::Run(MakeRequest(), settings, Record(fakes), std::stop_token(), response, error));
+		CHECK(response.access_token == "access-g-client");
+		CHECK(!fakes.listening);
+		CHECK(fakes.steps == std::vector<std::string>({ "checking", "waiting", "paste-refused", "paste-refused",
+			"exchanging" }));
+		CHECK(fakes.refused.size() == 2 && Contains(fakes.refused[0], "wrong state"));
+		CHECK(fakes.refused.size() == 2 && Contains(fakes.refused[1], "no parameters"));
+		CHECK(fakes.code == "pasted-code" && fakes.redirect_uri == Param(fakes.url, "redirect_uri"));
+		CHECK(oauth2::PkceChallengeS256(fakes.verifier) == Param(fakes.url, "code_challenge"));
+		// The browser was still opened: the user signs in there
+		CHECK(fakes.browsers == 1);
+	}
+
+	// --- The provider's refusal, pasted; and a paste while listening
+	{
+		Fakes fakes;
+		fakes.to_paste = { "{redirect}?error=access_denied&error_description=No&state={state}" };
+		COAuth2SignIn::Settings settings = MakeSettings(fakes);
+		settings.take_pasted = Paster(fakes);
+		oauth2::TokenResponse response;
+		oauth2::TokenError error;
+		CHECK(!COAuth2SignIn::Run(MakeRequest(), settings, Record(fakes), std::stop_token(), response, error));
+		CHECK(fakes.listening);
+		CHECK(error.kind == oauth2::TokenError::Kind::OAuth && error.error == "access_denied");
+		CHECK(error.message == "the provider did not sign you in: access_denied: No");
+		CHECK(fakes.code.empty());
+	}
+
+	// --- The listener closed and nothing pasted: the time limit, as usual
+	{
+		Fakes fakes;
+		COAuth2SignIn::Settings settings = MakeSettings(fakes, 1);
+		settings.listen = false;
+		settings.take_pasted = Paster(fakes);
+		oauth2::TokenResponse response;
+		oauth2::TokenError error;
+		CHECK(!COAuth2SignIn::Run(MakeRequest(), settings, Record(fakes), std::stop_token(), response, error));
+		CHECK(error.kind == oauth2::TokenError::Kind::Timeout);
 	}
 
 	// --- Sign In Again (task 3.5): the provider's account chooser, its own
