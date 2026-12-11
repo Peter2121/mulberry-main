@@ -180,29 +180,35 @@ COAuth2SignIn::Settings COAuth2Tokens::SignInSettings()
 	return settings;
 }
 
-bool COAuth2Tokens::GetAccessTokenAsync(const COAuth2Manager::Request& request, bool interactive,
-	std::stop_token stop, std::function<void(const COAuth2Manager::Result& result)> done)
+namespace
 {
-	COAuth2Manager* manager = Manager();
+
+// The manager's work on an I/O thread (callers of the manager are never the
+// main thread), then done on the main thread, unless the application quits
+// first.  False when nothing was started.
+template <class Work>
+bool RunAsync(COAuth2Manager* manager, std::unique_ptr<async::IoContext>& waits, std::mutex& lock,
+	std::stop_token stop, Work work, std::function<void(const COAuth2Manager::Result& result)> done)
+{
 	async::IoContext* io = NULL;
 	{
-		std::lock_guard<std::mutex> guard(sLock);
-		if (manager != NULL && !sWaits)
-			sWaits.reset(new async::IoContext("oauth2 waits"));
-		io = sWaits.get();
+		std::lock_guard<std::mutex> guard(lock);
+		if (manager != NULL && !waits)
+			waits.reset(new async::IoContext("oauth2 waits"));
+		io = waits.get();
 	}
 	if (manager == NULL || io == NULL)
 		return false;
 
 	typedef COAuth2Manager::Result Result;
 	auto wait = mx::starts_on(io->GetScheduler(), async::Blocking(
-		[manager, request, interactive, stop](std::stop_token scope_stop)
+		[manager, work, stop](std::stop_token scope_stop)
 		{
 			// Either stop ends the wait: the caller's, or the application's
 			std::stop_source both;
 			std::stop_callback caller(stop, [&both]() { both.request_stop(); });
 			std::stop_callback application(scope_stop, [&both]() { both.request_stop(); });
-			return manager->GetAccessToken(request, interactive, both.get_token());
+			return work(manager, both.get_token());
 		}))
 		| mx::upon_error([](std::exception_ptr) noexcept
 		{
@@ -224,6 +230,28 @@ bool COAuth2Tokens::GetAccessTokenAsync(const COAuth2Manager::Request& request, 
 		});
 	mx::spawn(std::move(wait), async::AppScope().get_token());
 	return true;
+}
+
+} // namespace
+
+bool COAuth2Tokens::GetAccessTokenAsync(const COAuth2Manager::Request& request, bool interactive,
+	std::stop_token stop, std::function<void(const COAuth2Manager::Result& result)> done)
+{
+	return RunAsync(Manager(), sWaits, sLock, stop,
+		[request, interactive](COAuth2Manager* manager, std::stop_token both)
+		{
+			return manager->GetAccessToken(request, interactive, both);
+		}, std::move(done));
+}
+
+bool COAuth2Tokens::SignOutAsync(const COAuth2Manager::Request& request, bool revoke, std::stop_token stop,
+	std::function<void(const COAuth2Manager::Result& result)> done)
+{
+	return RunAsync(Manager(), sWaits, sLock, stop,
+		[request, revoke](COAuth2Manager* manager, std::stop_token both)
+		{
+			return manager->SignOut(request, revoke, both);
+		}, std::move(done));
 }
 
 namespace

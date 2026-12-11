@@ -490,6 +490,120 @@ void COAuth2Manager::Keep(Entry& entry, const std::string& scopes_key, const oau
 	}
 }
 
+COAuth2Manager::Result COAuth2Manager::SignOut(const Request& request, bool revoke, std::stop_token stop)
+{
+	if (async::InMainThread())
+		return Failure(eFailed, "Internal error: an OAuth2 sign-out was asked for on the main thread.");
+	if (request.provider.id.empty() || request.user.empty())
+		return Failure(eFailed, "Internal error: an OAuth2 sign-out was asked for without a provider or a user.");
+	const std::string provider = ProviderName(request.provider);
+	const std::string key = secretkeys::RefreshToken(request.provider.id, request.user);
+
+	// Counted as a caller: the destructor waits for it
+	std::string refresh_token;
+	bool loaded = false;
+	{
+		std::unique_lock<std::mutex> lock(mLock);
+		++mCallers;
+		struct Leave
+		{
+			COAuth2Manager& mManager;
+			~Leave() { --mManager.mCallers; mManager.mDone.notify_all(); }		// mLock held
+		} leave{*this};
+
+		std::unique_ptr<Entry>& slot = mEntries[key];
+		if (!slot)
+		{
+			slot.reset(new Entry);
+			slot->key = key;
+		}
+		Entry& entry = *slot;
+
+		// A refresh or a sign-in in progress ends first: its tokens would be
+		// kept after the sign-out
+		if (!mDone.wait(lock, stop, [this, &entry] { return !entry.pending || mClosing; }))
+			return Failure(eCancelled, "Cancelled.");
+		if (mClosing)
+			return Failure(eCancelled, "Cancelled: the application is quitting.");
+
+		refresh_token = entry.refresh_token;
+		loaded = entry.loaded;
+		entry.refresh_token.clear();
+		entry.access.clear();
+		entry.signed_in_at = 0;
+		entry.loaded = true;		// nothing to read from the keyring any more
+		++mCallers;					// kept for the steps below, without the lock
+	}
+	struct Done
+	{
+		COAuth2Manager& mManager;
+		~Done()
+		{
+			std::lock_guard<std::mutex> guard(mManager.mLock);
+			--mManager.mCallers;
+			mManager.mDone.notify_all();
+		}
+	} done{*this};
+
+	// The keyring's copy: read for the revocation if it was never loaded,
+	// then removed
+	if (!loaded && mBackend.get_secret)
+	{
+		std::string stored;
+		if (mBackend.get_secret(key, stored))
+			refresh_token = stored;
+	}
+	if (mBackend.remove_secret)
+		mBackend.remove_secret(key);
+
+	Result result;
+	result.status = eOK;
+	if (refresh_token.empty())
+	{
+		result.message = request.user + " was not signed in to " + provider + " on this computer.";
+		return result;
+	}
+
+	const std::string every = " Every account of " + request.user + " at " + provider +
+		" asks to sign in again at its next connection; connections already open stay open until they close.";
+	const std::string removed = "Signed out " + request.user + " from " + provider +
+		": the authorization is removed from this computer";
+	if (request.provider.revocation_endpoint.empty())
+	{
+		const std::string manage = COAuth2ErrorAdvice::ManageAccess(request.provider);
+		result.message = removed + "." + every + " " + provider +
+			" offers applications no way to revoke it: the access stays listed in the account's settings" +
+			(manage.empty() ? std::string(".") : ". " + manage);
+		return result;
+	}
+	if (!revoke)
+	{
+		// This computer only: the grant stays at the provider
+		const std::string manage = COAuth2ErrorAdvice::ManageAccess(request.provider);
+		result.message = removed + "; it stays granted at " + provider + " (not revoked)." + every +
+			(manage.empty() ? std::string() : " To revoke it later: Sign Out and Revoke. " + manage);
+		return result;
+	}
+
+	oauth2::HttpSettings settings = mBackend.http;
+	settings.stop = stop;
+	oauth2::TokenError error;
+	const bool revoked = mBackend.revoke ? mBackend.revoke(request.provider, refresh_token, settings, error) :
+		oauth2::RevokeToken(request.provider, refresh_token, std::string(), settings, error);
+	if (revoked)
+	{
+		result.message = removed + " and revoked at " + provider + "." + every;
+		return result;
+	}
+	const std::string manage = COAuth2ErrorAdvice::ManageAccess(request.provider);
+	result.status = error.kind == oauth2::TokenError::Kind::Cancelled ? eCancelled : eFailed;
+	result.error = error;
+	result.message = removed + ", but revoking it at " + provider + " failed: " +
+		(error.message.empty() ? std::string(oauth2::KindName(error.kind)) : error.message) + "." + every +
+		(manage.empty() ? std::string() : " " + manage);
+	return result;
+}
+
 void COAuth2Manager::InvalidateAccessToken(const std::string& provider, const std::string& user,
 	const std::string& access_token)
 {

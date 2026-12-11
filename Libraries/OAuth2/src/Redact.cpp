@@ -27,7 +27,8 @@ const std::vector<std::string>& SecretFieldNames()
 {
 	static const std::vector<std::string> sNames = {
 		"access_token", "refresh_token", "id_token", "code", "code_verifier",
-		"client_secret", "device_code", "assertion", "password"
+		"client_secret", "device_code", "assertion", "password",
+		"token"		// the revocation request's (RFC 7009, task 6.5)
 	};
 	return sNames;
 }

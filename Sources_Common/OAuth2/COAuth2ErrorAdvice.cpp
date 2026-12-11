@@ -33,6 +33,8 @@ const char* const cMicrosoftPublic = "Step 3: allow public client flows (for the
 const char* const cMicrosoftConsent = "Step 5: consent";
 const char* const cMicrosoftRecord = "What to record";
 const char* const cMicrosoftTrouble = "Troubleshooting";
+const char* const cGoogleRevoke = "Revoking access (for tests)";
+const char* const cMicrosoftRevoke = "Revoking access (for tests)";
 const char* const cYahooAccess = "C. Request mail access (commercial access form)";
 const char* const cYahooTrouble = "Troubleshooting";
 
@@ -211,6 +213,20 @@ std::string COAuth2ErrorAdvice::BrowserErrors(const oauth2::Provider& provider)
 			"- invalid_scope: Yahoo has not granted mail access to this application.\n"
 			"- a redirect_uri error: the redirect URI differs from the registered one.\n";
 		return text + "More in \"" + cYahooTrouble + "\" of " + GuideName(provider) + ".";
+	default:
+		return std::string();
+	}
+}
+
+std::string COAuth2ErrorAdvice::ManageAccess(const oauth2::Provider& provider)
+{
+	switch (Which(provider))
+	{
+	case eGoogle:
+		return "Remove it at https://myaccount.google.com/permissions if needed." + See(provider, cGoogleRevoke);
+	case eMicrosoft:
+		return "Remove it at https://account.live.com/consent/Manage (personal account) or "
+			"https://myapps.microsoft.com (work account)." + See(provider, cMicrosoftRevoke);
 	default:
 		return std::string();
 	}

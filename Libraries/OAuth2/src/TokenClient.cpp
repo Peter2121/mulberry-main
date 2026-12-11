@@ -236,6 +236,59 @@ void SetOAuthError(const Json& object, long http_status, TokenError& error)
 
 using namespace internal;
 
+bool RevokeToken(const Provider& provider, const std::string& token, const std::string& token_type_hint,
+	const HttpSettings& settings, TokenError& error)
+{
+	error = TokenError();
+	const auto log = [&settings](const std::string& line) { if (settings.log) settings.log(line); };
+	if (provider.revocation_endpoint.empty())
+	{
+		SetError(error, TokenError::Kind::Config, "no revocation endpoint for this provider");
+		return false;
+	}
+	if (token.empty())
+	{
+		SetError(error, TokenError::Kind::Config, "no token to revoke");
+		return false;
+	}
+
+	Params form = { { "token", token } };
+	if (!token_type_hint.empty())
+		form.emplace_back("token_type_hint", token_type_hint);
+	log("* revoking " + Redact(token));
+
+	HttpResult result;
+	if (!PostForm(provider.ResolveEndpoint(provider.revocation_endpoint), form, provider.redirect_domains,
+			settings, result))
+	{
+		SetTransportError(error, result, "revocation endpoint", "revocation request");
+		return false;
+	}
+	if (!result.body.empty())
+		log("< " + RedactJsonBody(result.body));
+	if (result.status == 200)
+	{
+		log("* revoked");
+		return true;
+	}
+
+	// The error, as a token endpoint's (RFC 7009 section 2.2.1 uses the
+	// same form)
+	TokenResponse unused;
+	ParseTokenResponse(result.status, result.content_type, result.body, std::time(nullptr), unused, error);
+	if (error.kind == TokenError::Kind::OAuth && error.error == "invalid_token")
+	{
+		// Already expired or revoked: nothing left to revoke
+		log("* already invalid: " + error.message);
+		error = TokenError();
+		return true;
+	}
+	if (error.kind == TokenError::Kind::None)
+		SetError(error, TokenError::Kind::Http, "revocation endpoint: HTTP " + std::to_string(result.status));
+	log("* revocation failed: " + error.message);
+	return false;
+}
+
 long FindAadstsCode(const std::string& text)
 {
 	const size_t at = text.find("AADSTS");

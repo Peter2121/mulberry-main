@@ -90,6 +90,10 @@ struct Fakes
 	std::vector<std::string>			sign_in_grants;
 	std::string							last_sign_in_reason;
 	std::vector<std::string>			last_sign_in_scopes;	// asked by the last sign-in
+
+	// Sign Out (task 6.5)
+	std::vector<std::string>			revoked;		// the tokens revoked
+	std::string							revoke_error;	// the revocation fails with it
 };
 
 COAuth2Manager::Backend MakeBackend(Fakes& fakes, bool with_sign_in)
@@ -211,6 +215,21 @@ COAuth2Manager::Backend MakeBackend(Fakes& fakes, bool with_sign_in)
 			return true;
 		};
 	}
+	backend.revoke = [&fakes](const oauth2::Provider& provider, const std::string& token,
+		const oauth2::HttpSettings&, oauth2::TokenError& error)
+	{
+		std::lock_guard<std::mutex> guard(fakes.lock);
+		if (provider.revocation_endpoint.empty())
+			return false;
+		if (!fakes.revoke_error.empty())
+		{
+			error.kind = oauth2::TokenError::Kind::Network;
+			error.message = fakes.revoke_error;
+			return false;
+		}
+		fakes.revoked.push_back(token);
+		return true;
+	};
 	backend.now = [&fakes]() { return fakes.now.load(); };
 	return backend;
 }
@@ -226,6 +245,15 @@ COAuth2Manager::Request MakeRequest(const std::string& user = "a@gmail.com",
 	request.user = user;
 	request.scopes = scopes;
 	return request;
+}
+
+// SignOut() on another thread
+COAuth2Manager::Result SignOut(COAuth2Manager& manager, const COAuth2Manager::Request& request, bool revoke = true)
+{
+	COAuth2Manager::Result result;
+	std::jthread caller([&]() { result = manager.SignOut(request, revoke); });
+	caller.join();
+	return result;
 }
 
 // GetAccessToken() on another thread (callers are never the main thread)
@@ -646,6 +674,146 @@ void TestScopes()
 
 } // namespace
 
+// Sign Out (task 6.5): forgotten here and in the keyring, revoked where the
+// provider can, the next connection asks to sign in
+void TestSignOut()
+{
+	const auto contains = [](const std::string& text, const std::string& part)
+		{ return text.find(part) != std::string::npos; };
+
+	// Signed in, with a revocation endpoint (Google)
+	{
+		Fakes fakes;
+		fakes.keyring[cKey] = "refresh-1";
+		COAuth2Manager manager(MakeBackend(fakes, true));
+		COAuth2Manager::Request request = MakeRequest();
+		request.provider.revocation_endpoint = "https://oauth2.example.test/revoke";
+		CHECK(Ask(manager, request).status == COAuth2Manager::eOK);
+
+		COAuth2Manager::Result result = SignOut(manager, request);
+		CHECK(result.status == COAuth2Manager::eOK);
+		CHECK(result.message.rfind("Signed out a@gmail.com from Google: the authorization is removed from this "
+			"computer and revoked at Google.", 0) == 0);
+		CHECK(contains(result.message, "Every account of a@gmail.com at Google asks to sign in again"));
+		CHECK(fakes.revoked == std::vector<std::string>({ "refresh-1" }));
+		CHECK(fakes.keyring.count(cKey) == 0 && fakes.removes == 1);
+
+		// The access token in memory is gone too; quiet: no request, no
+		// keyring read; interactive: a sign-in
+		const int refreshes = fakes.refreshes;
+		const int reads = fakes.reads;
+		CHECK(Ask(manager, request).status == COAuth2Manager::eSignInRequired);
+		CHECK(fakes.refreshes == refreshes && fakes.reads == reads);
+		CHECK(Ask(manager, request, true).status == COAuth2Manager::eOK && fakes.sign_ins == 1);
+
+		// Signed out again after that sign-in: its refresh token is revoked
+		CHECK(SignOut(manager, request).status == COAuth2Manager::eOK);
+		CHECK(fakes.revoked.size() == 2 && fakes.revoked[1] == "refresh-from-sign-in");
+
+		// Nothing left: said so, nothing revoked
+		result = SignOut(manager, request);
+		CHECK(result.status == COAuth2Manager::eOK);
+		CHECK(result.message == "a@gmail.com was not signed in to Google on this computer.");
+		CHECK(fakes.revoked.size() == 2);
+	}
+
+	// On this computer only (the user's choice): forgotten, not revoked
+	{
+		Fakes fakes;
+		fakes.keyring[cKey] = "refresh-1";
+		COAuth2Manager manager(MakeBackend(fakes, false));
+		COAuth2Manager::Request request = MakeRequest();
+		request.provider.revocation_endpoint = "https://oauth2.example.test/revoke";
+		CHECK(Ask(manager, request).status == COAuth2Manager::eOK);
+		const COAuth2Manager::Result result = SignOut(manager, request, false);
+		CHECK(result.status == COAuth2Manager::eOK && fakes.revoked.empty());
+		CHECK(result.message.rfind("Signed out a@gmail.com from Google: the authorization is removed from this "
+			"computer; it stays granted at Google (not revoked).", 0) == 0);
+		CHECK(contains(result.message, "Sign Out and Revoke") &&
+			contains(result.message, "https://myaccount.google.com/permissions"));
+		CHECK(fakes.keyring.empty());
+		CHECK(Ask(manager, request).status == COAuth2Manager::eSignInRequired);
+	}
+
+	// Never used in this run: the keyring's refresh token is revoked
+	{
+		Fakes fakes;
+		fakes.keyring[cKey] = "refresh-kept";
+		COAuth2Manager manager(MakeBackend(fakes, false));
+		COAuth2Manager::Request request = MakeRequest();
+		request.provider.revocation_endpoint = "https://oauth2.example.test/revoke";
+		CHECK(SignOut(manager, request).status == COAuth2Manager::eOK);
+		CHECK(fakes.revoked == std::vector<std::string>({ "refresh-kept" }) && fakes.keyring.empty());
+		CHECK(fakes.refreshes == 0);
+	}
+
+	// No revocation endpoint (Microsoft): removed here only, said so
+	{
+		Fakes fakes;
+		fakes.keyring[cKey] = "refresh-1";
+		COAuth2Manager manager(MakeBackend(fakes, false));
+		COAuth2Manager::Request request = MakeRequest();
+		request.provider.id = "microsoft";
+		request.provider.name = "Microsoft";
+		const std::string key = "oauth2:microsoft:a@gmail.com";
+		fakes.keyring[key] = "refresh-ms";
+		const COAuth2Manager::Result result = SignOut(manager, request);
+		CHECK(result.status == COAuth2Manager::eOK && fakes.revoked.empty());
+		CHECK(contains(result.message, "removed from this computer.") && !contains(result.message, "revoked at"));
+		CHECK(contains(result.message, "Microsoft offers applications no way to revoke it"));
+		CHECK(contains(result.message, "https://account.live.com/consent/Manage"));
+		CHECK(fakes.keyring.count(key) == 0 && fakes.keyring.count(cKey) == 1);
+	}
+
+	// The revocation fails: removed here all the same, the failure said
+	{
+		Fakes fakes;
+		fakes.keyring[cKey] = "refresh-1";
+		fakes.revoke_error = "connection refused";
+		COAuth2Manager manager(MakeBackend(fakes, false));
+		COAuth2Manager::Request request = MakeRequest();
+		request.provider.revocation_endpoint = "https://oauth2.example.test/revoke";
+		const COAuth2Manager::Result result = SignOut(manager, request);
+		CHECK(result.status == COAuth2Manager::eFailed);
+		CHECK(contains(result.message, "removed from this computer, but revoking it at Google failed: "
+			"connection refused."));
+		CHECK(contains(result.message, "https://myaccount.google.com/permissions"));
+		CHECK(fakes.keyring.empty());
+		CHECK(Ask(manager, request).status == COAuth2Manager::eSignInRequired);
+	}
+
+	// A refresh in progress ends first; its token is not kept
+	{
+		Fakes fakes;
+		fakes.keyring[cKey] = "refresh-1";
+		fakes.hold = true;
+		COAuth2Manager manager(MakeBackend(fakes, false));
+		COAuth2Manager::Request request = MakeRequest();
+		request.provider.revocation_endpoint = "https://oauth2.example.test/revoke";
+		COAuth2Manager::Result asked;
+		std::jthread caller([&]() { asked = manager.GetAccessToken(request, false); });
+		for (int i = 0; i < 400 && fakes.refreshes == 0; ++i)
+			std::this_thread::sleep_for(5ms);
+		COAuth2Manager::Result signed_out;
+		std::jthread out([&]() { signed_out = manager.SignOut(request, true); });
+		std::this_thread::sleep_for(50ms);
+		CHECK(fakes.revoked.empty());		// still waiting for the refresh
+		fakes.hold = false;
+		caller.join();
+		out.join();
+		CHECK(asked.status == COAuth2Manager::eOK);
+		CHECK(signed_out.status == COAuth2Manager::eOK && fakes.revoked.size() == 1);
+		CHECK(Ask(manager, request).status == COAuth2Manager::eSignInRequired);
+	}
+
+	// Not on the main thread
+	{
+		Fakes fakes;
+		COAuth2Manager manager(MakeBackend(fakes, false));
+		CHECK(manager.SignOut(MakeRequest(), true).status == COAuth2Manager::eFailed);
+	}
+}
+
 int main()
 {
 	// As Mulberry does at start: otherwise the first thread using the main
@@ -661,6 +829,7 @@ int main()
 	TestLifetime();
 	TestCancel();
 	TestScopes();
+	TestSignOut();
 
 	if (sFailures)
 	{

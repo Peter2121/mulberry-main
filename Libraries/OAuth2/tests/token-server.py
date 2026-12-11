@@ -174,6 +174,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.devicecode(form)
             elif route.startswith('/device/'):
                 self.device_flow(form, route[len('/device/'):])
+            elif route == '/revoke':
+                # RFC 7009 / Google: 200, the token in the form
+                if form.get('token', '').startswith('S3CR3T-'):
+                    self.send(200, {})
+                else:
+                    self.error(400, 'invalid_request', 'no token')
+            elif route == '/revoke-invalid':
+                self.send(400, {'error': 'invalid_token', 'error_description': 'Token expired or revoked'})
+            elif route == '/revoke-unsupported':
+                self.send(400, {'error': 'unsupported_token_type', 'error_description': 'not supported'})
             elif route == '/google-rapt':
                 self.send(400, GOOGLE_RAPT)
             elif route == '/ms-invalid-client':

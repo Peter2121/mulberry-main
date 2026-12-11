@@ -243,6 +243,18 @@ int main()
 		CHECK(Contains(COAuth2ErrorAdvice::BrowserErrors(yahoo), "invalid_scope"));
 	}
 
+	// --- Sign Out (task 6.5): where to remove the access, and the guide's section
+	{
+		const std::string google = COAuth2ErrorAdvice::ManageAccess(Google());
+		CHECK(Contains(google, "https://myaccount.google.com/permissions"));
+		CHECK_SECTION(Google(), google);
+		const std::string microsoft = COAuth2ErrorAdvice::ManageAccess(Microsoft());
+		CHECK(Contains(microsoft, "https://account.live.com/consent/Manage") &&
+			Contains(microsoft, "https://myapps.microsoft.com"));
+		CHECK_SECTION(Microsoft(), microsoft);
+		CHECK(COAuth2ErrorAdvice::ManageAccess(Yahoo()).empty());
+	}
+
 	// --- A provider without a guide: nothing
 	{
 		oauth2::Provider other;

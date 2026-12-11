@@ -265,6 +265,23 @@ run refused "http://127.0.0.1:1/token" refresh "$TOKENFILE"
 check "connection refused: network error" sh -c "grep -q -x 'kind: network' '$OUT/refused.out'"
 
 # What the requests carried
+# Revocation (RFC 7009, task 6.5)
+run revoke "$BASE/revoke" revoke S3CR3T-refresh-9
+sent=$(requests '"path": "/revoke"' '"token": "S3CR3T-refresh-9"')
+with_client=$(requests '"path": "/revoke"' 'client_id')
+check "revoke: success" sh -c "[ \"\$(cat '$OUT/revoke.status')\" = 0 ] && grep -q -x 'result: revoked' '$OUT/revoke.out'"
+check "revoke: the form has the token, nothing else" sh -c "[ '$sent' = 1 ] && [ '$with_client' = 0 ]"
+check "revoke: the token redacted in the log" grep -q '^\* revoking <redacted 16 bytes>' "$LOG"
+run revoke-invalid "$BASE/revoke-invalid" revoke S3CR3T-refresh-9
+check "revoke: already invalid (400 invalid_token) is a success" sh -c "[ \"\$(cat '$OUT/revoke-invalid.status')\" = 0 ] &&
+	grep -q -x 'result: revoked' '$OUT/revoke-invalid.out'"
+run revoke-refused "$BASE/revoke-unsupported" revoke S3CR3T-refresh-9
+check "revoke: another error fails, as an OAuth2 error" sh -c "[ \"\$(cat '$OUT/revoke-refused.status')\" = 1 ] &&
+	grep -q -x 'error: unsupported_token_type' '$OUT/revoke-refused.out'"
+run revoke-500 "$BASE/http-500" revoke S3CR3T-refresh-9
+check "revoke: HTTP 500 fails" sh -c "[ \"\$(cat '$OUT/revoke-500.status')\" = 1 ] &&
+	grep -q -x 'kind: http' '$OUT/revoke-500.out'"
+
 check "the secrets were sent (the next checks are not empty)" grep -q S3CR3T "$SLOG"
 check "no Cookie header sent (cookies were set)" sh -c "! grep -q -i '\"cookie\"' '$SLOG'"
 check "no Authorization header sent" sh -c "! grep -q -i '\"authorization\"' '$SLOG'"

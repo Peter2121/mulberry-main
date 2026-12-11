@@ -60,6 +60,10 @@ public:
 	// provider or without a client ID.
 	static std::string AdminConsentUrl(const oauth2::Provider& provider);
 
+	// Sign Out (task 6.5): where the user withdraws the application's access
+	// at the provider ('Remove the access in ...'); empty without a guide
+	static std::string ManageAccess(const oauth2::Provider& provider);
+
 	// "register-google.md"; empty for a provider without a guide
 	static std::string GuideName(const oauth2::Provider& provider);
 };

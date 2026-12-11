@@ -32,6 +32,7 @@
 // is replaced (through a temporary file, mode 0600).  Output: "name: value"
 // lines.  Exit status: 0 success, 1 the request failed, 2 usage error.
 
+#include "oauth2/Provider.h"
 #include "oauth2/Redact.h"
 #include "oauth2/TokenClient.h"
 
@@ -67,9 +68,10 @@ int Usage()
 	std::fprintf(stderr,
 		"usage: %s [options] URL exchange CODE REDIRECT_URI\n"
 		"       %s [options] URL refresh TOKENFILE\n"
+		"       %s [options] URL revoke TOKEN\n"
 		"options: --client-id ID, --client-secret S, --verifier V, --scope \"A B\",\n"
 		"         --redirect-domain D, --save FILE, --timeout S, --log FILE, --show-token\n",
-		cName, cName);
+		cName, cName, cName);
 	return 2;
 }
 
@@ -260,6 +262,20 @@ int main(int argc, char* argv[])
 			status = 0;
 			if (rotated && !WriteTokenFile(file, tokens.refresh_token))
 				status = 1;
+		}
+	}
+	else if (command == "revoke" && options.arguments.size() == 3)
+	{
+		// The URL is the revocation endpoint (task 6.5)
+		oauth2::Provider provider;
+		provider.revocation_endpoint = options.endpoint.url;
+		provider.redirect_domains = options.endpoint.redirect_domains;
+		if (!oauth2::RevokeToken(provider, options.arguments[2], std::string(), settings, error))
+			status = PrintError(error);
+		else
+		{
+			std::printf("result: revoked\n");
+			status = 0;
 		}
 	}
 	else

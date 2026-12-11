@@ -140,6 +140,10 @@ public:
 		std::function<bool(const Request& request, std::stop_token stop,
 			oauth2::TokenResponse& response, oauth2::TokenError& error)>			sign_in;
 
+		// The revocation endpoint (task 6.5); empty: oauth2::RevokeToken()
+		std::function<bool(const oauth2::Provider& provider, const std::string& token,
+			const oauth2::HttpSettings& settings, oauth2::TokenError& error)>	revoke;
+
 		// The clock; empty: std::time()
 		std::function<std::time_t()>											now;
 
@@ -169,6 +173,19 @@ public:
 	// refused a token just refreshed.  A sign-in made in the last minute
 	// counts as this one (several connections refused at once ask once).
 	Result SignIn(const Request& request, std::stop_token stop = std::stop_token());
+
+	// Sign Out (task 6.5): the refresh token and the access tokens of the
+	// request's provider and user are forgotten, here and in the keyring
+	// (every service: one sign-in serves them all), after the refresh or
+	// sign-in in progress, if any, has ended; then, with revoke, the refresh
+	// token is revoked at the provider when it has a revocation endpoint
+	// (Google).  Without revoke the grant stays at the provider (a sign-out
+	// on this computer only, the user's choice).
+	// eOK with a message saying what was done (also when nothing was kept);
+	// eFailed when the revocation failed (the local removal is done all the
+	// same; the message says so); eCancelled on stop before the removal.
+	// Not on the main thread: it may wait, and the revocation is a request.
+	Result SignOut(const Request& request, bool revoke, std::stop_token stop = std::stop_token());
 
 	// The server refused the access token: it is forgotten (only when it is
 	// still the one in memory), so the next call refreshes

@@ -95,12 +95,18 @@ void CPrefsAuthOAuth2::OnCreate()
 		JXWidget::kFixedLeft, JXWidget::kFixedTop, 170,168, 150,25);
 	assert(mSignInBtn != NULL);
 
+	// The refresh token removed, and revoked where the provider can (task 6.5)
+	mSignOutBtn = new JXTextButton("Sign Out", this,
+		JXWidget::kFixedLeft, JXWidget::kFixedTop, 330,168, 90,25);
+	assert(mSignOutBtn != NULL);
+
 	BuildProviderPopup(COAuth2AccountClient::cAutomatic);
 
 	ListenTo(mUser);
 	ListenTo(mProviderPopup);
 	ListenTo(mClientBtn);
 	ListenTo(mSignInBtn);
+	ListenTo(mSignOutBtn);
 }
 
 CPrefsAuthOAuth2::~CPrefsAuthOAuth2()
@@ -170,9 +176,15 @@ void CPrefsAuthOAuth2::UpdateItems(bool enable)
 void CPrefsAuthOAuth2::UpdateSignInButton()
 {
 	if (mEnabled && !mSigningIn)
+	{
 		mSignInBtn->Activate();
+		mSignOutBtn->Activate();
+	}
 	else
+	{
 		mSignInBtn->Deactivate();
+		mSignOutBtn->Deactivate();
+	}
 }
 
 void CPrefsAuthOAuth2::Receive(JBroadcaster* sender, const Message& message)
@@ -191,6 +203,11 @@ void CPrefsAuthOAuth2::Receive(JBroadcaster* sender, const Message& message)
 	if (sender == mSignInBtn && message.Is(JXButton::kPushed))
 	{
 		OnSignInNow();
+		return;
+	}
+	if (sender == mSignOutBtn && message.Is(JXButton::kPushed))
+	{
+		OnSignOut();
 		return;
 	}
 	CPrefsAuthPanel::Receive(sender, message);
@@ -351,18 +368,17 @@ bool CPrefsAuthOAuth2::MoveClientSecret(const oauth2::Provider& provider)
 
 // The settings shown, not yet saved, are used: the refresh token is stored
 // at once (it belongs to the provider and the user, not to the preferences)
-void CPrefsAuthOAuth2::OnSignInNow()
+// The request of the settings shown (not yet saved): false, after saying
+// why, when there is none
+bool CPrefsAuthOAuth2::MakeRequest(COAuth2Manager::Request& request)
 {
-	if (mSigningIn)
-		return;
-
 	COAuth2AccountClient::Settings settings;
 	GetSettings(settings);
 	if (settings.user.empty())
 	{
 		CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "OK", NULL, NULL, NULL,
 			"Enter the account's e-mail address first.", 1);
-		return;
+		return false;
 	}
 
 	const COAuth2AccountClient::SecretLookup keyring = [](const std::string& provider, const std::string& client_id,
@@ -378,14 +394,24 @@ void CPrefsAuthOAuth2::OnSignInNow()
 			::memset(stored.c_str_mod(), 0, stored.length());
 		return true;
 	};
-	COAuth2Manager::Request request;
 	std::string error;
 	if (!COAuth2AccountClient::MakeRequest(COAuth2Providers::Get(), settings, mClient.mClientSecret.c_str(), keyring,
 			mGroups, request, error))
 	{
 		CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "OK", NULL, NULL, NULL, error.c_str(), 1);
-		return;
+		return false;
 	}
+	return true;
+}
+
+void CPrefsAuthOAuth2::OnSignInNow()
+{
+	if (mSigningIn)
+		return;
+
+	COAuth2Manager::Request request;
+	if (!MakeRequest(request))
+		return;
 
 	const std::string provider = request.provider.name.empty() ? request.provider.id : request.provider.name;
 	const std::string user = request.user;
@@ -416,6 +442,80 @@ void CPrefsAuthOAuth2::SignInDone(const COAuth2Manager::Result& result, const st
 		CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Note, "OK", NULL, NULL, NULL, text.c_str(), 1, false);
 		break;
 	}
+	case COAuth2Manager::eCancelled:
+		break;
+	default:
+		CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "OK", NULL, NULL, NULL,
+			result.message.c_str(), 1);
+		break;
+	}
+}
+
+// Sign Out (task 6.5): asked first (where the provider can revoke the grant:
+// on this computer only, or also revoked), then done by the token manager on an
+// I/O thread (it may wait for a refresh in progress, and the revocation is
+// a request); its answer is shown
+void CPrefsAuthOAuth2::OnSignOut()
+{
+	if (mSigningIn)
+		return;
+
+	COAuth2Manager::Request request;
+	if (!MakeRequest(request))
+		return;
+
+	const std::string provider = request.provider.name.empty() ? request.provider.id : request.provider.name;
+	const bool can_revoke = !request.provider.revocation_endpoint.empty();
+	std::string question = "Sign out " + request.user + " from " + provider + "?\n\n";
+	if (can_revoke)
+		question += "Sign Out removes the authorization from this computer only: it stays granted at " + provider +
+			". Sign Out and Revoke also revokes it at " + provider + ".";
+	else
+		question += "The authorization is removed from this computer.";
+	question += " Every account of " + request.user + " at " + provider + " asks to sign in again at its next connection.";
+	bool revoke = false;
+	if (can_revoke)
+	{
+		switch (CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "Sign Out", "Sign Out and Revoke",
+				"Cancel", NULL, question.c_str(), 3))
+		{
+		case CErrorDialog::eBtn1:
+			break;
+		case CErrorDialog::eBtn2:
+			revoke = true;
+			break;
+		default:
+			return;
+		}
+	}
+	else if (CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, "Sign Out", "Cancel", NULL, NULL,
+			question.c_str(), 2) != CErrorDialog::eBtn1)
+		return;
+
+	const std::shared_ptr<CPrefsAuthOAuth2*> self = mSelf;
+	mSignInStop = std::stop_source();
+	if (!COAuth2Tokens::SignOutAsync(request, revoke, mSignInStop.get_token(),
+			[self](const COAuth2Manager::Result& result)
+			{
+				if (*self != NULL)
+					(*self)->SignOutDone(result);
+			}))
+		return;
+	mSigningIn = true;
+	UpdateSignInButton();
+}
+
+void CPrefsAuthOAuth2::SignOutDone(const COAuth2Manager::Result& result)
+{
+	mSigningIn = false;
+	UpdateSignInButton();
+
+	switch (result.status)
+	{
+	case COAuth2Manager::eOK:
+		CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Note, "OK", NULL, NULL, NULL, result.message.c_str(), 1,
+			false);
+		break;
 	case COAuth2Manager::eCancelled:
 		break;
 	default:

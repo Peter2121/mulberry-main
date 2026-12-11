@@ -141,6 +141,16 @@ bool RefreshToken(const TokenEndpoint& endpoint, const std::string& refresh_toke
 	const std::vector<std::string>& scopes, const HttpSettings& settings,
 	TokenResponse& response, TokenError& error);
 
+// Revokes a token at the provider's revocation endpoint (RFC 7009; task
+// 6.5): the form has "token" only, as Google documents it (Google: a refresh
+// token revokes the whole grant).  token_type_hint, if not empty, is added.
+// An answer 200, or 400 invalid_token (already expired or revoked), is a
+// success.  False, with error, when the provider has no revocation endpoint
+// (Config), on a network failure, or on another answer.  The token is never
+// logged.
+bool RevokeToken(const Provider& provider, const std::string& token, const std::string& token_type_hint,
+	const HttpSettings& settings, TokenError& error);
+
 // Interprets a token endpoint answer (used by the functions above; public
 // for tests and for the device code polling)
 bool ParseTokenResponse(long http_status, const std::string& content_type,

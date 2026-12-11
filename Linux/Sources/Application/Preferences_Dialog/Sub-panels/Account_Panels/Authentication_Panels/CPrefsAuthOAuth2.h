@@ -52,7 +52,7 @@ public:
 							 const JCoordinate x, const JCoordinate y,
 							 const JCoordinate w, const JCoordinate h)
 		: CPrefsAuthPanel(enclosure, hSizing, vSizing, x, y, w, h),
-		  mUser(NULL), mProviderPopup(NULL), mChosen(NULL), mClientInfo(NULL), mClientBtn(NULL), mSignInBtn(NULL),
+		  mUser(NULL), mProviderPopup(NULL), mChosen(NULL), mClientInfo(NULL), mClientBtn(NULL), mSignInBtn(NULL), mSignOutBtn(NULL),
 		  mSelf(std::make_shared<CPrefsAuthOAuth2*>(this)), mEnabled(true), mSigningIn(false) {}
 	virtual ~CPrefsAuthOAuth2();
 
@@ -73,6 +73,7 @@ protected:
 	JXStaticText*		mClientInfo;
 	JXTextButton*		mClientBtn;
 	JXTextButton*		mSignInBtn;
+	JXTextButton*		mSignOutBtn;		// task 6.5
 
 	cdstring			mServer;
 	std::vector<std::string>			mGroups;	// scope groups of the account's service
@@ -80,7 +81,7 @@ protected:
 	CPrefsOAuth2ClientDialog::SClient	mClient;	// the account's own
 	std::map<std::string, bool>			mInKeyring;	// client secret keys looked up (task 3.2c)
 
-	// Sign In Now (task 3.4)
+	// Sign In Now (task 3.4) and Sign Out (task 6.5): one at a time
 	std::shared_ptr<CPrefsAuthOAuth2*>	mSelf;		// NULL once destroyed: for the answer coming late
 	std::stop_source					mSignInStop;
 	bool								mEnabled;
@@ -95,7 +96,10 @@ protected:
 	void			Refresh();
 	void			OnClientSettings();
 	bool			MoveClientSecret(const oauth2::Provider& provider);
+	bool			MakeRequest(COAuth2Manager::Request& request);
 	void			OnSignInNow();
+	void			OnSignOut();
+	void			SignOutDone(const COAuth2Manager::Result& result);
 	void			SignInDone(const COAuth2Manager::Result& result, const std::string& provider,
 						const std::string& user);
 	void			UpdateSignInButton();
