@@ -629,6 +629,50 @@ each account (R6), and the GUI layer shows it:
 
 With another toolkit, only this display is rewritten.
 
+**The splash screen** (noted 2026-12-11, at the developer's request: the
+splash should stay until the main window is shown). Today:
+
+- `CMulberryApp::StartUp` (`CMulberryAppInit.cpp`) first calls
+  `CSplashScreen::PoseDialog()` (`Linux/Sources/Application/General/CSplashScreen.cpp`),
+  which shows the splash, handles its events for exactly 3 seconds and
+  closes it. Only then are the preferences read, the keyring opened and the
+  accounts started (9.1), with the "Mulberry Status" window
+  (`CStatusWindow`, bottom left of the monitor by default) showing their
+  progress; the main window comes last.
+- So the splash is gone during the longest part of the start-up, and on a
+  fast start-up it costs 3 seconds of blocking for nothing.
+- Its close request is only buffered by Xlib: while the start-up blocks
+  without talking to the X server (the account starts, 9.1), the splash may
+  stay on screen until the next flush, so how long it is seen depends on the
+  servers (seen 2026-12-11: much shorter on a start where every account
+  logged on at once).
+- It is an **overlay** window (`new JXWindow(..., kTrue)`: override-redirect,
+  not managed by the window manager, above every other window). Kept open
+  longer as it is, it would cover every dialog of the start-up, and the
+  application would look hung: the keyring's passphrase or unlock prompt,
+  the password migration (task 2.7 of OAUTH2-PLAN.md), the default mail
+  client and disconnected-mode questions, the screen-size check, password
+  prompts, certificates, the OAuth2 sign-in, error alerts.
+
+Proposed (task B9):
+
+1. `PoseDialog()` only shows the splash and returns; the start-up goes on
+   under it (no 3-second wait).
+2. It is closed just before the main window is shown, at the end of
+   `StartUp()`, after the account starts and their status messages.
+3. It is closed earlier at the first dialog: one hook where every dialog
+   starts (`CDialogDirector`, which `CErrorDialog` uses too) closes it before
+   the dialog appears, so no prompt is ever hidden.
+4. The status window is not covered in practice (a screen corner, the splash
+   centred); a status window moved to the middle and saved there would be
+   hidden until the main window, which is harmless.
+
+With 9.3 done, the main window comes at once and the account starts follow
+it, so the splash closes almost immediately; the rules above stay right.
+Until then they also give the splash its intended role. The same rules apply
+with the new toolkit (a splash above the other windows: closed at the first
+dialog and before the main window).
+
 ### 9.4 Tasks
 
 | Task | Content | Done when |
@@ -642,8 +686,10 @@ With another toolkit, only this display is rewritten.
 | **B6** | After start per account: auto-creates, open at login, 3-pane restore per account, mail check | the same windows and mailboxes reopen as before |
 | **B7** | JX display: states, disabled commands, status text, Stop command | the manual checks of 9.5 |
 | **B8** | Tests (R8); CODING-NOTES.md and CHANGELOG.md | `gmake check` passes |
+| **B9** | The splash (9.3): shown without blocking, closed before the main window, or at the first dialog | can be done before B0–B8; the checks of 9.5 |
 
 Order: B0 first; then B1–B4, independent of each other; then B5, B6, B7, B8.
+B9 is independent and may come first.
 H0–H3 are done. H4 is recommended before B5, so that a stop interrupts a
 keyring wait at once.
 
@@ -663,7 +709,10 @@ By hand, with the B0 timings before and after:
 - started disconnected, then connecting (`DoOfflineSync`, unchanged);
 - a click on a mailbox of an account still starting: disabled, no wait;
 - the open-at-login mailboxes and the 3-pane restore as before; the mail check
-  finds new mail in every account.
+  finds new mail in every account;
+- the splash (B9): it stays until the main window; a start-up with a keyring
+  prompt, a password prompt or an OAuth2 sign-in closes it at that dialog,
+  which is never hidden; the status window stays visible.
 
 ### 9.6 Risks
 

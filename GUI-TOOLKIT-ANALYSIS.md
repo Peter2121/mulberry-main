@@ -776,6 +776,17 @@ good, which section 8 advises against.
 
 ## 10. Notes for the migration
 
+- **Layouts in pixels with font sizes in points** (noted 2026-12-11). JX
+  dialogs place every widget at fixed pixel positions and sizes, but fonts
+  are sized in points, so their pixel size grows with the screen's
+  resolution (`Xft.dpi`; 102 on the developer's screen). Text then no
+  longer fits its box and is cut off. Seen: the "Mulberry Status" window's
+  label "Network:" shown as "Networ" (10-point bold in a 55-pixel box,
+  `CStatusWindow.cpp`), left as it is until the migration; the OAuth2 sign-in
+  dialog's code (20 points in 30 pixels), fixed on 2026-12-11 by sizing the
+  box from the font's measured line height. In the new toolkit: layouts
+  computed from the text (no fixed geometry), and every window checked at
+  96 dpi and at a higher resolution.
 - **Sanitize text input fields in all forms** (noted 2026-12-04). JX's input
   fields are multi-line editors: Return, or a paste with line ends, puts line
   breaks into values that must be one line. Found with an account's server
