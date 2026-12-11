@@ -26,6 +26,7 @@
 #include "IoContext.h"
 #include "MainLoop.h"
 
+#include <JFontManager.h>
 #include <JXColormap.h>
 #include <JXStaticText.h>
 #include <JXTextButton.h>
@@ -63,6 +64,10 @@ std::string WaitingText(const COAuth2SignIn::Progress& progress, bool device)
 	return text;
 }
 
+// The code's validity shown this much shorter than the provider's: the
+// countdown runs on this computer's clock, the expiry on the provider's
+const long cExpiryMargin = 60;
+
 // "14:05"
 std::string MinutesSeconds(long seconds)
 {
@@ -79,7 +84,7 @@ COAuth2SignInDialog::COAuth2SignInDialog(JXDirector* supervisor, const COAuth2Ma
 	  mSelf(std::make_shared<COAuth2SignInDialog*>(this)), mDone(false), mCancelling(false),
 	  mMode(eBrowser), mAttempt(0), mExpiresAt(0), mShownRemaining(-1),
 	  mTitle(NULL), mStatus(NULL), mCodeText(NULL), mExpiry(NULL),
-	  mCopyBtn(NULL), mBrowserBtn(NULL), mDeviceBtn(NULL), mCancelBtn(NULL)
+	  mCopyBtn(NULL), mBrowserBtn(NULL), mDeviceBtn(NULL), mNewCodeBtn(NULL), mCancelBtn(NULL)
 {
 }
 
@@ -94,7 +99,7 @@ COAuth2SignInDialog::~COAuth2SignInDialog()
 
 void COAuth2SignInDialog::OnCreate()
 {
-	const int width = 520;
+	const int width = 620;
 	const int height = 250;
 
 	JXWindow* window = new JXWindow(this, width, height, "");
@@ -113,15 +118,23 @@ void COAuth2SignInDialog::OnCreate()
 	assert(mStatus != NULL);
 
 	// The code to type on the other device: large, bold, centred
+	const int code_height = 30;
 	mCodeText = new JXStaticText("", kFalse, kFalse, NULL, frame,
-		JXWidget::kHElastic, JXWidget::kFixedTop, 15, 135, width - 30, 30);
+		JXWidget::kHElastic, JXWidget::kFixedTop, 15, 135, width - 30, code_height);
 	assert(mCodeText != NULL);
-	mCodeText->SetFontSize(20);
+	mCodeText->SetFontSize(16);
 	mCodeText->SetFontStyle(JFontStyle(kTrue, kFalse, 0, kFalse, (GetColormap())->GetBlackColor()));
 	mCodeText->SetFontAlign(JTextEditor::kAlignCenter);
 
+	// Its height from the font's: a font size is in points, its pixels depend
+	// on the screen's resolution (Xft.dpi), and a code taller than its box
+	// was cut off
+	const int code_line = static_cast<int>(mCodeText->TEGetFontManager()->GetLineHeight(
+		mCodeText->GetDefaultFontName(), mCodeText->GetDefaultFontSize(), mCodeText->GetDefaultFontStyle()));
+	const int code_extra = code_line + 6 > code_height ? code_line + 6 - code_height : 0;
+
 	mExpiry = new JXStaticText("", kFalse, kFalse, NULL, frame,
-		JXWidget::kHElastic, JXWidget::kFixedTop, 15, 170, width - 30, 20);
+		JXWidget::kHElastic, JXWidget::kFixedTop, 15, 170 + code_extra, width - 30, 20);
 	assert(mExpiry != NULL);
 	mExpiry->SetFontAlign(JTextEditor::kAlignCenter);
 
@@ -134,10 +147,21 @@ void COAuth2SignInDialog::OnCreate()
 	mDeviceBtn = new JXTextButton("Another Device...", frame, JXWidget::kFixedLeft, JXWidget::kFixedBottom,
 		285, height - 35, 135, 25);
 	assert(mDeviceBtn != NULL);
+	mNewCodeBtn = new JXTextButton("New Code", frame, JXWidget::kFixedLeft, JXWidget::kFixedBottom,
+		430, height - 35, 100, 25);
+	assert(mNewCodeBtn != NULL);
 	mCancelBtn = new JXTextButton("Cancel", frame, JXWidget::kFixedRight, JXWidget::kFixedBottom,
 		width - 85, height - 35, 70, 25);
 	assert(mCancelBtn != NULL);
 	mCancelBtn->SetShortcuts("^[");
+
+	// The room the code needs: the code grows, what is below it moves down
+	// (the buttons with the window's bottom)
+	if (code_extra > 0)
+	{
+		window->AdjustSize(0, code_extra);
+		mCodeText->AdjustSize(0, code_extra);
+	}
 
 	// Only for a provider with a device code endpoint (Microsoft)
 	if (!mRequest.provider.SupportsDeviceCode())
@@ -148,6 +172,7 @@ void COAuth2SignInDialog::OnCreate()
 	ListenTo(mCopyBtn);
 	ListenTo(mBrowserBtn);
 	ListenTo(mDeviceBtn);
+	ListenTo(mNewCodeBtn);
 	ListenTo(mCancelBtn);
 
 	window->SetTitle("OAuth2 Sign-In");
@@ -259,6 +284,10 @@ void COAuth2SignInDialog::ShowMode()
 	mCopyBtn->SetLabel(device ? "Copy Code" : "Copy URL");
 	mBrowserBtn->SetLabel(device ? "Copy Address" : "Open Browser Again");
 	mDeviceBtn->SetLabel(device ? "Use the Browser" : "Another Device...");
+	if (device)
+		mNewCodeBtn->Show();
+	else
+		mNewCodeBtn->Hide();
 
 	// The URL, or the code, comes with the progress
 	mCopyBtn->Deactivate();
@@ -292,7 +321,9 @@ void COAuth2SignInDialog::OnProgress(const COAuth2SignIn::Progress& progress)
 		mCode = progress.user_code;
 		mAddress = progress.verification_uri_complete.empty() ? progress.verification_uri :
 			progress.verification_uri_complete;
-		mExpiresAt = progress.expires_at;
+		// Shown a minute shorter (cExpiryMargin); the wait for the sign-in
+		// still lasts the provider's whole validity
+		mExpiresAt = progress.expires_at - cExpiryMargin;
 		mShownRemaining = -1;
 		mStatus->SetText(("On a phone or another computer, open " + progress.verification_uri +
 			" and enter this code, then sign in as " + mRequest.user + ":").c_str());
@@ -316,7 +347,7 @@ void COAuth2SignInDialog::UpdateExpiry()
 		return;
 	mShownRemaining = remaining;
 	mExpiry->SetText(remaining > 0 ? ("The code expires in " + MinutesSeconds(remaining) + ".").c_str() :
-		"The code has expired.");
+		"The code has expired: press New Code for another one.");
 }
 
 void COAuth2SignInDialog::OnFinished(const Outcome& outcome)
@@ -389,6 +420,7 @@ void COAuth2SignInDialog::OnCancel()
 	mCopyBtn->Deactivate();
 	mBrowserBtn->Deactivate();
 	mDeviceBtn->Deactivate();
+	mNewCodeBtn->Deactivate();
 	mCancelBtn->Deactivate();
 	mStop.request_stop();
 }
@@ -399,6 +431,17 @@ void COAuth2SignInDialog::OnSwitchMode()
 	if (mDone || mCancelling)
 		return;
 	Begin(mMode == eDevice ? eBrowser : eDevice, false);
+}
+
+// New Code (another device): the current code is dropped (its attempt
+// stopped) and another one requested, e.g. after a sign-in that failed on
+// the other device, which the provider does not report: its code would be
+// waited for until it expires
+void COAuth2SignInDialog::OnNewCode()
+{
+	if (mDone || mCancelling || mMode != eDevice)
+		return;
+	Begin(eDevice, false);
 }
 
 // Copy URL, or (another device) Copy Code
@@ -471,6 +514,11 @@ void COAuth2SignInDialog::Receive(JBroadcaster* sender, const Message& message)
 		if (sender == mDeviceBtn)
 		{
 			OnSwitchMode();
+			return;
+		}
+		if (sender == mNewCodeBtn)
+		{
+			OnNewCode();
 			return;
 		}
 	}

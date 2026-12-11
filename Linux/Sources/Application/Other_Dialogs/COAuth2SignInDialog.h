@@ -29,7 +29,9 @@
 // stops the browser sign-in and starts the one on another device
 // (COAuth2SignIn::RunDevice) on the same thread, so the two never run at the
 // same time; the dialog then shows the address, the code, its remaining
-// time, Copy Code, Copy Address, and Use the Browser to go back.  Each start
+// time (a minute less than the provider's, for clocks that differ), Copy
+// Code, Copy Address, New Code (another code, e.g. after a sign-in that
+// failed on the other device) and Use the Browser to go back.  Each start
 // is an attempt with its own stop source: the progress and the end of an
 // earlier attempt are ignored.
 
@@ -123,6 +125,7 @@ private:
 	JXTextButton*				mCopyBtn;
 	JXTextButton*				mBrowserBtn;		// eDevice: Copy Address
 	JXTextButton*				mDeviceBtn;			// Another Device... / Use the Browser
+	JXTextButton*				mNewCodeBtn;		// eDevice only
 	JXTextButton*				mCancelBtn;
 
 	void Start(std::stop_token stop);
@@ -133,6 +136,7 @@ private:
 	void OnFinished(const Outcome& outcome);
 	void OnCancel();
 	void OnSwitchMode();
+	void OnNewCode();
 	void OnCopyURL();
 	void OnOpenBrowser();
 	void UpdateExpiry();
