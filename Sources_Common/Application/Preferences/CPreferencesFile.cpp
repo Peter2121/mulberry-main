@@ -33,6 +33,7 @@
 
 #include "CErrorHandler.h"
 #include "CLog.h"
+#include "CMailControl.h"
 #include "CMulberryApp.h"
 #include "COptionsProtocol.h"
 #include "CPreferences.h"
@@ -146,6 +147,7 @@ extern void Read_Str(LStream* stream, cdstring& str);
 // C O N S T R U C T I O N / D E S T R U C T I O N  M E T H O D S
 
 bool CPreferencesFile::sQuietSave = false;
+CPreferencesFile::SecretsHandler CPreferencesFile::sSecretsHandler;
 bool CPreferencesFile::sHeldWarned = false;
 
 // Default constructor
@@ -463,6 +465,22 @@ void CPreferencesFile::SavePrefs(bool verify, bool force_dirty)
 		// Write to map (if remote do dirty only, otherwise write out all)
 		mItsPrefs->WriteToMap(mMap, can_partial_save && !force_dirty);
 
+		// Secrets in it (task 2.9c): removed, kept or the save given up
+		if (!DecideSecrets())
+		{
+			if (!mRemoteFile)
+			{
+#if __dest_os == __linux_os
+				Close();
+				SafeSaveAbort(mSaveTemp);
+				mSaveTemp = cdstring::null_str;
+#endif
+			}
+			else if (!was_logged_in && CMulberryApp::sOptionsProtocol)
+				CMulberryApp::sOptionsProtocol->Logoff();
+			return;
+		}
+
 		// Flush map to store
 		bool did_write = mMap->WriteMap(verify);
 
@@ -608,6 +626,109 @@ void CPreferencesFile::SavePrefs(bool verify, bool force_dirty)
 }
 
 // Save the connected state back to the local prefs file that started a remote prefs file
+// The secrets found in the map just filled (task 2.9c), explained and
+// decided: true when the map is to be written
+bool CPreferencesFile::DecideSecrets()
+{
+	const std::vector<COptionsMap::SecretFinding>& found = mMap->GetSecretFindings();
+	if (found.empty())
+		return true;
+
+	// Where and what, never the value; the log gets the same
+	const cdstring app = CAppIdentity::Get().name.c_str();
+	cdstring text = "The preferences about to be saved contain secrets:";
+	bool shapes_only = true;
+	for (const COptionsMap::SecretFinding& entry : found)
+	{
+		for (const secretscan::Finding& finding : entry.findings)
+		{
+			if (!finding.IsShape())
+				shapes_only = false;
+			cdstring line = "\n- ";
+			line += secretscan::KindText(finding.kind);
+			if (!finding.parameter.empty())
+			{
+				line += " (\"";
+				line += finding.parameter.c_str();
+				line += "\")";
+			}
+			if (!finding.host.empty())
+			{
+				line += " for ";
+				line += finding.host.c_str();
+			}
+			if (!entry.account.empty())
+			{
+				line += ", in the account \"";
+				line += entry.account;
+				line += "\"";
+			}
+			line += " (preference ";
+			line += entry.key;
+			line += ")";
+			text += line;
+			std::fprintf(stderr, "%s: preferences: %s\n", app.c_str(), line.c_str() + 3);
+		}
+	}
+
+	// Removed from the text saved, then read back into memory (G2 of the
+	// live test: a password removed from a signature stayed in it until the
+	// end of the session): what cannot be read back is said
+	cdstrvect cleaned_keys;
+	for (const COptionsMap::SecretFinding& entry : found)
+		cleaned_keys.push_back(entry.key);
+	const auto remove = [this, cleaned_keys]() -> cdstring
+	{
+		mMap->RemoveSecrets(true);
+		cdstrvect not_read_back;
+		mItsPrefs->ReadBackCleaned(mMap, cleaned_keys, not_read_back);
+		cdstring rest;
+		for (const cdstring& key : not_read_back)
+		{
+			rest += rest.empty() ? "" : ", ";
+			rest += key;
+		}
+		if (rest.empty())
+			return rest;
+		return cdstring("Still in the settings in use until edited in Preferences (removed from the file only): ") +
+			rest + ".";
+	};
+
+	// Nobody to ask (the window-state autosave, SIGTERM, the X server
+	// gone), or no handler: removed, said at the next opportunity
+	if (sQuietSave || !sSecretsHandler)
+	{
+		const cdstring rest = remove();
+		// Once per session for the same findings: the settings in memory
+		// still hold them, and the window-state autosave comes every few
+		// seconds
+		static cdstring sShown;
+		if (text != sShown)
+		{
+			sShown = text;
+			cdstring notice = text + "\n\nThey were removed from the preferences saved and from the settings in use.";
+			if (!rest.empty())
+				notice += cdstring(" ") + rest;
+			CMailControl::PushAlert(notice);
+		}
+		return true;
+	}
+
+	ESecretsChoice choice = sSecretsHandler(text, !CMulberryApp::mQuitting, shapes_only);
+	if (choice == eSecretsEdit && !CMulberryApp::mQuitting)
+		return false;
+	if (choice == eSecretsKeep && shapes_only)
+	{
+		mItsPrefs->mSecretReadBacks.clear();
+		return true;
+	}
+	// Removed (also: Edit when quitting, Keep of a known secret)
+	const cdstring rest = remove();
+	if (!rest.empty() && !CMulberryApp::mQuitting)
+		CErrorHandler::PutNoteAlert(rest);
+	return true;
+}
+
 void CPreferencesFile::SaveOriginalLocal()
 {
 	// Only if it had original local; never while passwords read from it

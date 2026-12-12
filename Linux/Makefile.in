@@ -52,6 +52,8 @@ OBJS = \
 	../Sources_Common/OAuth2/COAuth2Manager$O \
 	../Sources_Common/OAuth2/COAuth2SignIn$O \
 	../Sources_Common/OAuth2/COAuth2ErrorAdvice$O \
+	../Sources_Common/Utilities/CSecretScan$O \
+	../Sources_Common/Utilities/CSecretForms$O \
 	../Sources_Common/OAuth2/COAuth2SecretMove$O \
 	Sources/Application/Other_Dialogs/COAuth2SignInDialog$O \
 	../Sources_Common/OAuth2/COAuth2Tokens$O \
@@ -1026,7 +1028,7 @@ clean:
 		$(STORE_CHOICE_TEST) $(MX_TEST) $(ASYNC_TEST) $(OAUTH2_PROVIDERS_TEST) \
 		$(OAUTH2_ACCOUNT_CLIENT_TEST) $(OAUTH2_CLIENT_SECRETS_TEST) $(OAUTH2_MANAGER_TEST) \
 		$(OAUTH2_SIGN_IN_TEST) $(OAUTH2_SECRET_MOVE_TEST) $(TEXT_INPUT_TEST) $(OAUTH2_BEARER_TEST) $(HTTP_ERROR_BODY_TEST) \
-		$(OAUTH2_ERROR_ADVICE_TEST) $(XPM_GENERATORS) *~
+		$(OAUTH2_ERROR_ADVICE_TEST) $(SECRET_SCAN_TEST) $(XPM_GENERATORS) *~
 
 #
 # Tests of the keyring file (CKeyringFile, OAUTH2-PLAN.md task 2.3): built
@@ -1234,6 +1236,21 @@ check-oauth2-error-advice: $(OAUTH2_ERROR_ADVICE_TEST)
 	./$(OAUTH2_ERROR_ADVICE_TEST)
 
 #
+# Secrets found in text to be written (secretscan, task 2.9): the registry,
+# the credential shapes, merging, removal, speed
+#
+SECRET_SCAN_TEST = secret-scan-test$E
+SECRET_SCAN_SOURCES = ../Sources_Common/Utilities/Tests/CSecretScanTest.cpp \
+	../Sources_Common/Utilities/CSecretScan.cpp
+
+$(SECRET_SCAN_TEST): $(SECRET_SCAN_SOURCES) ../Sources_Common/Utilities/CSecretScan.h @OAUTH2_LIBS@
+	$(CXX) @CXXFLAGS@ -Wall -Wextra -I../Sources_Common/Utilities @OAUTH2_CPPFLAGS@ \
+		-o $@ $(SECRET_SCAN_SOURCES) @OAUTH2_LIBS@ @OAUTH2_SYS_LIBS@ -lpthread @OAUTH2_TOOL_LIBS@
+
+check-secret-scan: $(SECRET_SCAN_TEST)
+	./$(SECRET_SCAN_TEST)
+
+#
 # Moving a client secret from the user provider file to the keyring
 # (COAuth2SecretMove, task 3.6): when it is possible, and the move in a
 # temporary folder; the keyring is a map, no GUI
@@ -1296,7 +1313,7 @@ check-http-error-body: $(HTTP_ERROR_BODY_TEST)
 check: check-keyring check-store-choice check-secret-service check-mx-execution check-async check-oauth2-providers \
 	check-oauth2-account-client check-oauth2-client-secrets check-oauth2-manager check-oauth2-sign-in \
 	check-oauth2-secret-move check-text-input check-oauth2-bearer check-http-error-body \
-	check-oauth2-error-advice
+	check-oauth2-error-advice check-secret-scan
 
 distclean:
 	-$(MAKE) clean

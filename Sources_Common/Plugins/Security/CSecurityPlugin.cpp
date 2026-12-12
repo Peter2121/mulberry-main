@@ -33,6 +33,8 @@
 
 #include "CSecurityPlugin.h"
 
+#include "CSecretForms.h"
+
 #include "CAddressList.h"
 #include "CAttachment.h"
 #include "CAttachmentList.h"
@@ -2706,6 +2708,8 @@ bool CSecurityPlugin::GetPassphrase(const char** users, char* passphrase, unsign
 	{
 		if (new_phrase.length() < 256)
 		{
+			// Never written in the preferences (task 2.9a)
+			secretforms::Remember(new_phrase);
 			// Cache the new passphrase
 			if (CPreferences::sPrefs->mCachePassphrase.GetValue())
 			{

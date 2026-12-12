@@ -85,6 +85,11 @@ public:
 	virtual cdstring GetInfo(void) const;
 	virtual bool SetInfo(char_stream& info, NumVersion vers_prefs);
 
+protected:
+	// The base path field, for the credentials kept out of it (task 2.9d)
+	virtual cdstring* GetBaseRURLField()
+		{ return &mBaseRURL; }
+
 private:
 	bool					mDisconnected;
 	cdstring				mBaseRURL;

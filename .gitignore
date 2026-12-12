@@ -57,6 +57,8 @@ Linux/oauth2-secret-move-test
 Linux/text-input-test
 Linux/oauth2-bearer-test
 Linux/http-error-body-test
+Linux/oauth2-error-advice-test
+Linux/secret-scan-test
 build-stamp
 configure-stamp
 debian/files

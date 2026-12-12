@@ -20,6 +20,9 @@
 #ifndef __CPREFERENCES__MULBERRY__
 #define __CPREFERENCES__MULBERRY__
 
+#include <functional>
+#include <vector>
+
 #include "CCalendarAccount.h"
 #include "CCalendarStoreNode.h"
 #include "CConnectionManager.h"
@@ -592,6 +595,23 @@ public:
 	void	ToolbarChanged();												// Toolbar has changed - sync. it
 
 	// Read/write
+	// Secrets taken out of the text saved (OAUTH2-PLAN.md, task 2.9c): the
+	// values whose text had some, read back from the cleaned map so that
+	// memory holds what the file holds.  keys: the full keys cleaned.  The
+	// account lists are not read back (open connections point to their
+	// accounts: they are cleaned when saved, task 2.9d), nor the values
+	// written by other writers (rules, plugins, window states, labels):
+	// their keys are given in not_read_back, to be edited by hand.
+	void	ReadBackCleaned(COptionsMap* theMap, const cdstrvect& keys, cdstrvect& not_read_back);
+
+	struct SSecretReadBack
+	{
+		cdstrvect							sections;	// the map's sections when written
+		cdstring							full_key;
+		std::function<void(COptionsMap*)>	read;		// empty: not read back (an account list)
+	};
+	std::vector<SSecretReadBack>	mSecretReadBacks;		// filled by WriteToMap
+
 	void 	WriteToMap(COptionsMap* theMap, bool dirty_only,
 						bool servers_only = false, bool not_windows = false,
 						bool local = true, bool remote = true);	// Write data to a stream

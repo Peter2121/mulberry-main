@@ -25,6 +25,7 @@
 #include "COAuth2AccountClient.h"
 #include "COAuth2Providers.h"
 #include "CPasswordManager.h"
+#include "CSecretForms.h"
 #include "IoContext.h"
 #include "MainLoop.h"
 #include "WaitPumping.h"
@@ -289,6 +290,15 @@ COAuth2Manager::Result WaitOnMain(COAuth2Manager* manager, const COAuth2Manager:
 	}
 }
 
+// The access token remembered by the secret registry (task 2.9a): never
+// written in the preferences
+COAuth2Manager::Result Remembered(const COAuth2Manager::Result& result)
+{
+	if (result.status == COAuth2Manager::eOK)
+		secretforms::Remember(result.access_token.c_str());
+	return result;
+}
+
 } // namespace
 
 COAuth2Manager::Result COAuth2Tokens::TokenForLogon(const COAuth2Manager::Request& request, bool sign_in,
@@ -300,7 +310,7 @@ COAuth2Manager::Result COAuth2Tokens::TokenForLogon(const COAuth2Manager::Reques
 
 	// A protocol thread waits; a sign-in's dialog is shown by the main thread
 	if (!async::InMainThread())
-		return sign_in ? manager->SignIn(request) : manager->GetAccessToken(request, true);
+		return Remembered(sign_in ? manager->SignIn(request) : manager->GetAccessToken(request, true));
 
 	// The main thread: first without a sign-in, the busy machinery running
 	if (!sign_in)
@@ -317,7 +327,7 @@ COAuth2Manager::Result COAuth2Tokens::TokenForLogon(const COAuth2Manager::Reques
 		// service, task 5.3): asked below, interactively
 		if ((result.status != COAuth2Manager::eSignInRequired) &&
 			(result.status != COAuth2Manager::eScopeNotGranted))
-			return result;
+			return Remembered(result);
 	}
 
 	// A sign-in: its dialog is posted to the main thread, run here
@@ -330,7 +340,7 @@ COAuth2Manager::Result COAuth2Tokens::TokenForLogon(const COAuth2Manager::Reques
 	});
 	if (pause)
 		pause(false);
-	return result;
+	return Remembered(result);
 }
 
 std::string COAuth2Tokens::ChooseMechanism(const std::vector<std::string>& provider_sasl,

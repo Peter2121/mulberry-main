@@ -19,6 +19,9 @@
 
 #include "CPropCalendarWebcal.h"
 
+#include "CErrorHandler.h"
+#include "CPasswordManager.h"
+
 #include "CCalendarProtocol.h"
 #include "CCalendarStoreManager.h"
 #include "CCalendarStoreNode.h"
@@ -279,6 +282,17 @@ void CPropCalendarWebcal::ApplyChanges(void)
 		{
 			changed = true;
 			mCalList->front()->GetWebcal()->SetURL(url);
+
+			// Without a keyring the address stays in the calendar's file
+			// (task 2.9e): said once per session
+			static bool sSaid = false;
+			if (!url.empty() && !CPasswordManager::KeyringInUse() && !sSaid)
+			{
+				sSaid = true;
+				CErrorHandler::PutNoteAlert("No keyring is in use: the subscription's address is kept in the "
+					"calendar's file. A \"secret address\" (a private calendar's) is readable there by anyone "
+					"who can read your files.");
+			}
 		}
 	}
 

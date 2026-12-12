@@ -21,6 +21,8 @@
 
 #include "COptionsAccount.h"
 
+#include <cstdio>
+
 #include "char_stream.h"
 #include "CPreferenceVersions.h"
 #include "CStringUtils.h"
@@ -86,6 +88,11 @@ bool COptionsAccount::SetInfo(char_stream& txt, NumVersion vers_prefs)
 		mBaseRURL = mFuture.front();
 		mFuture.erase(mFuture.begin(), mFuture.begin() + 1);
 	}
+
+	// A password in the base path's address (task 2.9d): taken out of it
+	const cdstring note = TakeURLCredentials(true);
+	if (!note.empty())
+		std::fprintf(stderr, "Preferences, account \"%s\": %s\n", GetName().c_str(), note.c_str());
 
 	return result;
 }

@@ -18,6 +18,8 @@
 
 #include "CPasswordManager.h"
 
+#include "CSecretForms.h"
+
 #include "CAdminLock.h"
 #include "CAppIdentity.h"
 #include "CINETAccount.h"
@@ -141,12 +143,16 @@ bool CPasswordManager::GetSecret(const cdstring& key, cdstring& secret)
 		return false;
 	secret.assign(value.c_str(), value.length());
 	CSecretStore::Wipe(value);
+	// Never written in the preferences (task 2.9a)
+	secretforms::Remember(secret);
 	return true;
 }
 
 bool CPasswordManager::SetSecret(const cdstring& key, const cdstring& secret)
 {
 	CSecretStore* store = GetStore();
+	// Never written in the preferences (task 2.9a), stored or not
+	secretforms::Remember(secret);
 	if (store == NULL || sHoldSecrets)
 		return false;
 	std::string value = ToStd(secret);

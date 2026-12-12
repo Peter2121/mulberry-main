@@ -22,6 +22,7 @@
 #ifndef __CAUTHENTICATOR__MULBERRY__
 #define __CAUTHENTICATOR__MULBERRY__
 
+#include "CSecretForms.h"
 #include "CFutureItems.h"
 #include "cdstring.h"
 
@@ -145,7 +146,7 @@ public:
 	virtual const cdstring& GetPswd(void) const
 		{ return mPswd; }
 	virtual void SetPswd(const cdstring& pswd)
-		{ mPswd = pswd; }
+		{ mPswd = pswd; secretforms::Remember(pswd); }		// never written in the preferences (task 2.9a)
 	
 	virtual bool GetSaveUID(void) const
 		{ return mSaveUID; }
@@ -240,7 +241,7 @@ public:
 	const cdstring& GetClientSecret() const
 		{ return mClientSecret; }
 	void SetClientSecret(const cdstring& secret)
-		{ mClientSecret = secret; }
+		{ mClientSecret = secret; secretforms::Remember(secret); }
 
 	const cdstring& GetTenant() const
 		{ return mTenant; }

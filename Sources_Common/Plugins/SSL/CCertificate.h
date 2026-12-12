@@ -36,6 +36,7 @@
 #include <Security/Security.h>
 #endif
 
+#include "CSecretForms.h"
 #include "CCertificateManager.h"
 
 // Classes
@@ -84,7 +85,7 @@ public:
 	void ClearPKey();
 
 	void SetPassphrase(const cdstring& passphrase)
-		{ mPassphrase = passphrase; }
+		{ mPassphrase = passphrase; secretforms::Remember(passphrase); }		// never written in the preferences (task 2.9a)
 	const cdstring& GetPassphrase() const
 		{ return mPassphrase; }
 

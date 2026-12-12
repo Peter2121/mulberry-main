@@ -46,8 +46,17 @@ public:
 	// Remove whole section
 	virtual void ClearSection(void);
 
+	// Secrets in the values written (task 2.9c)
+	virtual void StartSecretCheck();
+	virtual void StopSecretCheck();
+	virtual const std::vector<SecretFinding>& GetSecretFindings() const
+		{ return mSecretFindings; }
+	virtual void RemoveSecrets(bool shapes);
+
 protected:
 	cdstrmap	mMap;
+	bool		mSecretCheck = false;
+	std::vector<SecretFinding>	mSecretFindings;
 
 	virtual bool WriteKeyValue(const cdstring& key, const cdstring& value);
 	virtual bool ReadKeyValue(const cdstring& key, cdstring& value);

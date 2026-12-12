@@ -21,6 +21,8 @@
 
 #include "CCalendarAccount.h"
 
+#include <cstdio>
+
 #include "char_stream.h"
 #include "CIdentity.h"
 #include "CPreferences.h"
@@ -151,6 +153,11 @@ bool CCalendarAccount::SetInfo(char_stream& txt, NumVersion vers_prefs)
 
 	mFuture.SetInfo(txt, vers_prefs);
 	txt.end_sexpression();
+
+	// A password in the base path's address (task 2.9d): taken out of it
+	const cdstring note = TakeURLCredentials(true);
+	if (!note.empty())
+		std::fprintf(stderr, "Preferences, account \"%s\": %s\n", GetName().c_str(), note.c_str());
 
 	return result;
 }

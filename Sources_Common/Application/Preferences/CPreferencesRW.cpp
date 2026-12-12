@@ -61,10 +61,103 @@
 #pragma mark ____________________________Read/write
 
 // Write data to a handle stream
+namespace
+{
+
+// Task 2.9c: how a value whose text had a secret is read back from the
+// cleaned map (the key, under the sections current when it was written)
+cdstring FullKey(COptionsMap* theMap, const cdstring& key)
+{
+	cdstring full = theMap->GetSection();
+	if (!full.empty())
+		full += cdstring(theMap->GetSeparator());
+	full += key;
+	return full;
+}
+
+template <class V> void NoteSecretValue(std::vector<CPreferences::SSecretReadBack>& list, COptionsMap* theMap,
+	const cdstring& key, V& value, NumVersion vers)
+{
+	CPreferences::SSecretReadBack entry;
+	entry.sections = theMap->GetSectionStack();
+	entry.full_key = FullKey(theMap, key);
+	entry.read = [&value, key, vers](COptionsMap* map) mutable { value.ReadFromMap(key, map, vers); };
+	list.push_back(entry);
+}
+
+// The account lists: never read back (open connections point to their
+// accounts)
+#define NOT_READ_BACK(T) \
+void NoteSecretValue(std::vector<CPreferences::SSecretReadBack>& list, COptionsMap* theMap, \
+	const cdstring& key, CPreferenceValueMap<T>&, NumVersion) \
+{ \
+	CPreferences::SSecretReadBack entry; \
+	entry.full_key = FullKey(theMap, key); \
+	list.push_back(entry); \
+}
+NOT_READ_BACK(CMailAccountList)
+NOT_READ_BACK(CSMTPAccountList)
+NOT_READ_BACK(COptionsAccountList)
+NOT_READ_BACK(CAddressAccountList)
+NOT_READ_BACK(CManageSIEVEAccountList)
+NOT_READ_BACK(CCalendarAccountList)
+#undef NOT_READ_BACK
+
+} // namespace
+
+void CPreferences::ReadBackCleaned(COptionsMap* theMap, const cdstrvect& keys, cdstrvect& not_read_back)
+{
+	for (const cdstring& key : keys)
+	{
+		bool done = false;
+		for (const SSecretReadBack& entry : mSecretReadBacks)
+		{
+			if (entry.full_key != key || !entry.read)
+				continue;
+			// Under the sections it was written in
+			cdstrvect saved = theMap->GetSectionStack();
+			for (std::size_t i = 0; i < saved.size(); ++i)
+				theMap->PopSection();
+			for (const cdstring& section : entry.sections)
+				theMap->PushSection(section);
+			entry.read(theMap);
+			for (std::size_t i = 0; i < entry.sections.size(); ++i)
+				theMap->PopSection();
+			for (const cdstring& section : saved)
+				theMap->PushSection(section);
+			done = true;
+			break;
+		}
+		if (!done)
+			not_read_back.push_back(key);
+	}
+	mSecretReadBacks.clear();
+}
+
 void CPreferences::WriteToMap(COptionsMap* theMap, bool dirty_only,
 								bool servers_only, bool not_windows, bool local, bool remote)
 {
-#define WRITETOMAP(x, y) x.WriteToMap(y, theMap, dirty_only);
+// A value written, noted for reading back when its text had a secret (task
+// 2.9c: the findings grew)
+#define WRITETOMAP(x, y) \
+	{ \
+		const std::size_t found_before = theMap->GetSecretFindings().size(); \
+		x.WriteToMap(y, theMap, dirty_only); \
+		if (theMap->GetSecretFindings().size() != found_before) \
+			NoteSecretValue(mSecretReadBacks, theMap, y, x, vers); \
+	}
+
+	// No secret is written (OAUTH2-PLAN.md, task 2.9c): every value written
+	// below, by every writer it calls, is searched for the secrets the
+	// application holds and for credential shapes; the caller decides
+	// before the map is stored (CPreferencesFile::SavePrefs)
+	struct StSecretCheck
+	{
+		COptionsMap* mMap;
+		explicit StSecretCheck(COptionsMap* map) : mMap(map) { mMap->StartSecretCheck(); }
+		~StSecretCheck() { mMap->StopSecretCheck(); }
+	} secret_check(theMap);
+	mSecretReadBacks.clear();
 
 	// Section is just prefs
 	StMapSection section(theMap, cPrefsSection);

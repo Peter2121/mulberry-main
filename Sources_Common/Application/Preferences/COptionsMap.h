@@ -21,6 +21,7 @@
 #define __COPTIONSMAP__MULBERRY__
 
 #include "cdstring.h"
+#include "CSecretScan.h"
 #include "CACL.h"
 #include "CAddressAccount.h"
 #include "CCalendarAccount.h"
@@ -222,6 +223,31 @@ public:
 	virtual void ClearSection(void) = 0;
 
 	// Hierarchy separator
+	// Secrets in the values written (OAUTH2-PLAN.md, task 2.9c): between
+	// StartSecretCheck() and StopSecretCheck() every value written is
+	// searched (secretscan: the registry's secrets, the credential shapes);
+	// the findings say where, never the text.  RemoveSecrets() takes the
+	// parts found out of the values written (shapes too, or known secrets
+	// only).  Maps that keep no values (the registry on Windows): nothing.
+	struct SecretFinding
+	{
+		cdstring							key;		// the full key (section and key)
+		cdstring							account;	// the account's name, for an account list
+		std::vector<secretscan::Finding>	findings;
+	};
+	virtual void StartSecretCheck()
+		{}
+	virtual void StopSecretCheck()
+		{}
+	virtual const std::vector<SecretFinding>& GetSecretFindings() const;
+	virtual void RemoveSecrets(bool shapes)
+		{}
+
+	// The current section, as pushed (for a value to be read back later
+	// under the same key, task 2.9c)
+	const cdstrvect& GetSectionStack() const
+		{ return mSectionStack; }
+
 	virtual void SetSeparator(char separator)
 					{ mSeparator = separator; }
 	virtual char GetSeparator(void) const

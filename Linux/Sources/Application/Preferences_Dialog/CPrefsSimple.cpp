@@ -21,6 +21,8 @@
 
 #include "CPrefsSimple.h"
 
+#include "CErrorHandler.h"
+
 #include "CHintArea.h"
 #include "CPasswordManager.h"
 
@@ -606,6 +608,14 @@ void CPrefsSimple::UpdatePrefs(CPreferences* prefs)
 
 	if ((type != CINETAccount::eLocal) && auth)
 		auth->SetSaveUID(mSaveUser->IsChecked());
+
+	// A user and password typed into an address (task 2.9d): taken out of it
+	cdstring taken = imap->TakeURLCredentials(false);
+	const cdstring smtp_taken = smtp->TakeURLCredentials(false);
+	if (!smtp_taken.empty())
+		taken += taken.empty() ? smtp_taken : cdstring(" ") + smtp_taken;
+	if (!taken.empty())
+		CErrorHandler::PutNoteAlert(taken);
 
 	if ((type != CINETAccount::eLocal) && auth && !CAdminLock::sAdminLock.mLockSavePswd)
 		auth->SetSavePswd(mSavePswd->IsChecked());

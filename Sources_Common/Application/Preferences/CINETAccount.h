@@ -108,6 +108,23 @@ public:
 	// pasted value or a Return in the field brings line breaks
 	void SetServerIP(const cdstring& server_ip);
 
+	// Credentials kept out of the addresses (OAUTH2-PLAN.md, task 2.9d): the
+	// user information of the server field and of the base path (accounts
+	// that have one) taken out: the user becomes the account's user when it
+	// has none, the password the account's password (kept in the keyring
+	// after a logon, when the account keeps its password; from_file: counted
+	// as a password read from the file, task 2.7); an account without a
+	// password (OAuth2, none) only loses it.  A credential-named query
+	// parameter stays (the server needs it) with a warning.  What was done,
+	// for a note (never a value); empty: nothing.
+	// Then the server field is reduced to "host[:port]" (live test of
+	// 2.9d: "https://host" was kept, and the clients add their own scheme):
+	// a scheme removed ("https" and the "s" schemes turn on TLS from the
+	// start when the account has none; TLS is never turned off), a path
+	// moved to the account's base path when it has an empty one (else
+	// removed), a trailing '/' removed; said in the note.
+	cdstring TakeURLCredentials(bool from_file);
+
 	ETLSType GetTLSType() const
 		{ return mTLSType; }
 	void SetTLSType(ETLSType type)
@@ -160,6 +177,12 @@ public:
 		{ return mCWD; }
 
 protected:
+	// The base path field of the accounts that have one (task 2.9d)
+	virtual cdstring* GetBaseRURLField()
+		{ return NULL; }
+	void TakeURLCredentialsFrom(cdstring& field, const char* what, bool from_file, cdstring& note);
+	void ReduceServerField(cdstring& note);
+
 	cdstring				mName;
 	EINETServerType			mServerType;
 	cdstring				mServerIP;

@@ -24,6 +24,8 @@
 
 #include "cdstring.h"
 
+#include <functional>
+
 // Consts
 
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
@@ -135,6 +137,23 @@ public:
 
 			void	SavePrefs(bool verify, bool force_dirty);	// Save prefs in file
 
+			// Secrets found in the preferences to be saved (OAUTH2-PLAN.md,
+			// task 2.9c): the GUI layer explains them (text: where and what,
+			// never the value) and asks.  can_edit: the save may be given up
+			// (not when quitting); can_keep: only credential shapes were found
+			// (a false alarm is possible), never a secret the application
+			// knows.  Without a handler, and for a quiet save, the parts found
+			// are removed and the explanation is shown later.
+	enum ESecretsChoice
+	{
+		eSecretsRemove,		// the parts found removed, then saved
+		eSecretsEdit,		// not saved: the user fixes the preferences
+		eSecretsKeep		// saved as they are (shapes only)
+	};
+	typedef std::function<ESecretsChoice(const cdstring& text, bool can_edit, bool can_keep)> SecretsHandler;
+	static	void	SetSecretsHandler(SecretsHandler handler)
+				{ sSecretsHandler = handler; }
+
 			// No dialog at all while saving (the emergency save when the
 			// process ends on SIGTERM or with the X server gone)
 	static	void	SetQuietSave(bool quiet)
@@ -166,6 +185,9 @@ private:
 
 private:
 	static	bool	sQuietSave;
+	static	SecretsHandler	sSecretsHandler;
+
+			bool	DecideSecrets();					// false: not to be saved
 	static	bool	sHeldWarned;		// the "not saved" warning shown this session
 
 			void	InitMap();

@@ -221,6 +221,18 @@ void CAdbkManagerTable::DoSingleClick(unsigned long row, const CKeyModifiers& mo
 // Handle double click
 void CAdbkManagerTable::DoDoubleClick(unsigned long row, const CKeyModifiers& mods)
 {
+	// An account not logged on: double-click logs it on, as its Login
+	// button does (the same in the mail, calendar and contacts lists; an
+	// account not logged on has no twister to expand)
+	{
+		CAddressBook* adbk = GetCellNode(row);
+		if ((adbk != NULL) && adbk->IsProtocol() && !adbk->GetProtocol()->IsLoggedOn())
+		{
+			OnLogin();
+			return;
+		}
+	}
+
 	// Determine whether preview is triggered
 	const CUserAction& preview = mTableView->GetPreviewAction();
 	if (preview.GetDoubleClick() &&

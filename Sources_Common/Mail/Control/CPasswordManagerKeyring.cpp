@@ -18,6 +18,8 @@
 
 #include "CPasswordManagerKeyring.h"
 
+#include "CSecretForms.h"
+
 #include "CAppIdentity.h"
 #include "CConnectionManager.h"
 #include "CLocalCommon.h"
@@ -90,6 +92,7 @@ bool CPasswordManagerKeyring::KeyringExists() const
 
 bool CPasswordManagerKeyring::SetPassphrase(const cdstring& passphrase)
 {
+	secretforms::Remember(passphrase);		// never written in the preferences (task 2.9a)
 	std::string text(passphrase.c_str());
 	std::unique_lock<std::mutex> lock = LockStore();
 	const bool opened = mStore->Open(text);
@@ -99,6 +102,7 @@ bool CPasswordManagerKeyring::SetPassphrase(const cdstring& passphrase)
 
 bool CPasswordManagerKeyring::ChangePassphrase(const cdstring& passphrase)
 {
+	secretforms::Remember(passphrase);
 	std::string text(passphrase.c_str());
 	std::unique_lock<std::mutex> lock = LockStore();
 	const bool changed = mStore->ChangePassphrase(text);

@@ -19,6 +19,9 @@
 
 #include "CBlockOptionsMap.h"
 
+#include <cstring>
+#include <string>
+
 #include "CMulberryApp.h"
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 #include "CMulberryCommon.h"
@@ -122,6 +125,77 @@ void CBlockOptionsMap::ClearSection(void)
 }
 
 // Write key/value
+namespace
+{
+
+// The account whose entry holds offset, in an account list: the name that
+// begins its entry, '("name" ...'
+cdstring AccountBefore(const std::string& value, std::size_t offset)
+{
+	std::size_t at = offset;
+	while (at > 0)
+	{
+		const std::size_t open = value.rfind("(\"", at - 1);
+		if (open == std::string::npos)
+			break;
+		const std::size_t close = value.find('"', open + 2);
+		if (close != std::string::npos && close < offset)
+			return cdstring(value.substr(open + 2, close - open - 2).c_str());
+		at = open;
+	}
+	return cdstring();
+}
+
+} // namespace
+
+void CBlockOptionsMap::StartSecretCheck()
+{
+	mSecretCheck = true;
+	mSecretFindings.clear();
+}
+
+void CBlockOptionsMap::StopSecretCheck()
+{
+	mSecretCheck = false;
+}
+
+void CBlockOptionsMap::RemoveSecrets(bool shapes)
+{
+	std::vector<SecretFinding> kept;
+	for (SecretFinding& found : mSecretFindings)
+	{
+		cdstrmap::iterator entry = mMap.find(found.key);
+		if (entry == mMap.end())
+			continue;
+		std::vector<secretscan::Finding> remove;
+		std::vector<secretscan::Finding> keep;
+		for (const secretscan::Finding& finding : found.findings)
+			(shapes || !finding.IsShape() ? remove : keep).push_back(finding);
+		std::string text((*entry).second.c_str(), (*entry).second.length());
+		const std::string cleaned = secretscan::Remove(text, remove);
+		secretscan::Wipe(text);
+		if ((*entry).second.length())
+			::memset((*entry).second.c_str_mod(), 0, (*entry).second.length());
+		(*entry).second = cdstring(cleaned.c_str(), cleaned.length());
+		if (!keep.empty())
+		{
+			// The offsets of what is kept, after what was removed before it
+			for (secretscan::Finding& finding : keep)
+			{
+				std::size_t shift = 0;
+				for (const secretscan::Finding& removed : remove)
+					if (removed.offset < finding.offset)
+						shift += removed.length;
+				finding.offset -= shift;
+			}
+			SecretFinding rest = found;
+			rest.findings = keep;
+			kept.push_back(rest);
+		}
+	}
+	mSecretFindings.swap(kept);
+}
+
 bool CBlockOptionsMap::WriteKeyValue(const cdstring& key, const cdstring& value)
 {
 	// Catenate section and key
@@ -129,6 +203,28 @@ bool CBlockOptionsMap::WriteKeyValue(const cdstring& key, const cdstring& value)
 	if (!full_key.empty())
 		full_key += mSeparator;
 	full_key += key;
+
+	// Secrets in it (task 2.9c): found now, decided before the map is written
+	if (mSecretCheck && value.length())
+	{
+		const std::string text(value.c_str(), value.length());
+		SecretFinding found;
+		found.findings = secretscan::FindAll(secretscan::Registry::Get(), text);
+		// A key written again replaces its earlier findings
+		for (std::vector<SecretFinding>::iterator it = mSecretFindings.begin(); it != mSecretFindings.end(); ++it)
+			if ((*it).key == full_key)
+			{
+				mSecretFindings.erase(it);
+				break;
+			}
+		if (!found.findings.empty())
+		{
+			found.key = full_key;
+			if (::strstr(full_key.c_str(), "Account") != NULL)
+				found.account = AccountBefore(text, found.findings.front().offset);
+			mSecretFindings.push_back(found);
+		}
+	}
 
 	// Insert
 	std::pair<cdstrmap::iterator, bool> result = mMap.insert(cdstrmap::value_type(full_key, value));

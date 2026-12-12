@@ -60,6 +60,12 @@ COptionsMap::~COptionsMap(void)
 #pragma mark ____________________________cdstring
 
 // Write key & string
+const std::vector<COptionsMap::SecretFinding>& COptionsMap::GetSecretFindings() const
+{
+	static const std::vector<SecretFinding> sNone;
+	return sNone;
+}
+
 bool COptionsMap::WriteValue(const cdstring& key, const cdstring& value, bool quote, bool convert)
 {
 	// Quote it and do possible charset/line-end conversion

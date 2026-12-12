@@ -206,6 +206,22 @@ void CServerTable::DoSingleClick(unsigned long row, const CKeyModifiers& mods)
 // Handle double click
 void CServerTable::DoDoubleClick(unsigned long row, const CKeyModifiers& mods)
 {
+	// An account not logged on: double-click logs it on, as its Login
+	// button does (the same in the mail, calendar and contacts lists; an
+	// account not logged on has no twister to expand)
+	{
+		TableIndexT woRow = mCollapsableTree->GetWideOpenIndex(row + TABLE_ROW_ADJUST);
+		if (GetCellDataType(woRow) == eServerBrowseServer)
+		{
+			CMboxProtocol* proto = GetCellServer(woRow);
+			if ((proto != NULL) && !proto->IsLoggedOn())
+			{
+				LogonAction(proto);
+				return;
+			}
+		}
+	}
+
 	// Determine whether preview is triggered
 	const CUserAction& preview = mTableView->GetPreviewAction();
 	if (preview.GetDoubleClick() &&

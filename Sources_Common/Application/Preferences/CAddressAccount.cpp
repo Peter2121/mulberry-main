@@ -21,6 +21,8 @@
 
 #include "CAddressAccount.h"
 
+#include <cstdio>
+
 #include "char_stream.h"
 #include "CPreferenceVersions.h"
 #include "CUtils.h"
@@ -335,6 +337,11 @@ bool CAddressAccount::SetInfo(char_stream& txt, NumVersion vers_prefs)
 
 		result = false;
 	}
+
+	// A password in the base path's address (task 2.9d): taken out of it
+	const cdstring note = TakeURLCredentials(true);
+	if (!note.empty())
+		std::fprintf(stderr, "Preferences, account \"%s\": %s\n", GetName().c_str(), note.c_str());
 
 	return result;
 }

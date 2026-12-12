@@ -33,6 +33,7 @@
 #include "COAuth2Tokens.h"
 #include "CPasswordManagerKeyring.h"
 #include "CPreferences.h"
+#include "CPreferencesFile.h"
 #include "CSecretStore.h"
 
 #include "MainLoop.h"
@@ -128,6 +129,45 @@ void WipeAccounts(std::vector<COAuth2ClientSecrets::Account>& accounts)
 }
 
 } // namespace
+
+// Secrets found in the preferences about to be saved (OAUTH2-PLAN.md, task
+// 2.9c): explained (where and what, never the value), then Remove and Save,
+// Edit (the save given up, when not quitting) and, for credential shapes
+// only (a false alarm is possible), Keep
+void CMulberryApp::InstallSecretsCheck()
+{
+	CPreferencesFile::SetSecretsHandler([](const cdstring& text, bool can_edit, bool can_keep)
+	{
+		cdstring question = text;
+		question += "\n\nRemove and Save takes these parts out of the preferences saved; the rest is saved.";
+		if (can_edit)
+			question += " Edit saves nothing now: correct the settings in Preferences, then save again "
+				"(they are checked again).";
+		if (can_keep)
+			question += " Keep saves them as they are (only if they are not secrets).";
+		const char* buttons[3] = { "Remove and Save", NULL, NULL };
+		int index = 1;
+		int edit = -1;
+		int keep = -1;
+		if (can_edit)
+		{
+			edit = index;
+			buttons[index++] = "Edit";
+		}
+		if (can_keep)
+		{
+			keep = index;
+			buttons[index++] = "Keep";
+		}
+		const int chosen = CErrorDialog::PoseDialogTxt(CErrorDialog::eErrDialog_Caution, buttons[0], buttons[1],
+			buttons[2], NULL, question.c_str(), can_edit ? 2 : 1);
+		if (chosen == edit)
+			return CPreferencesFile::eSecretsEdit;
+		if (chosen == keep)
+			return CPreferencesFile::eSecretsKeep;
+		return CPreferencesFile::eSecretsRemove;
+	});
+}
 
 // The token manager asks for a sign-in on its own thread: the dialog is
 // shown on the main thread, which that thread waits for (pattern 6.2; the

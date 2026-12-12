@@ -962,6 +962,20 @@ void CPrefsAccount::UpdateAccount(void)
 	}
 	
 	static_cast<CPrefsAccountPanel*>(mPanels->GetCurrentCard())->UpdateData(account);
+
+	// A user and password typed into an address (task 2.9d): taken out of
+	// it, said once; the field shows the address without them
+	// The server field reduced to "host[:port]" (scheme, path, TLS): the
+	// panel shows the account as it now is, or the next update would read
+	// the old values back from it
+	const cdstring taken = account->TakeURLCredentials(false);
+	if (!taken.empty())
+	{
+		if (account->GetServerType() != CINETAccount::eLocal)
+			mServerIP->SetText(account->GetServerIP());
+		static_cast<CPrefsAccountPanel*>(mPanels->GetCurrentCard())->SetData((void*) account);
+		CErrorHandler::PutNoteAlert(taken);
+	}
 		
 	// Now check similarity
 	bool same = false;

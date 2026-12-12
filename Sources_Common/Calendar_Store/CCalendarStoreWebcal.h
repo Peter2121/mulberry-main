@@ -65,10 +65,7 @@ public:
 	{
 		return mURL;
 	}
-	void SetURL(const cdstring& url)
-	{
-		mURL = url;
-	}
+	void SetURL(const cdstring& url);
 
 	bool GetPeriodicRefresh() const
 	{
@@ -115,11 +112,13 @@ protected:
 	uint32_t					mRefreshInterval;
 	bool						mAutoPublish;
 	bool						mReadOnly;
+	mutable cdstring			mKeyringKey;	// where the URL is kept (task 2.9e); empty: not yet
 
 private:
 	void	_copy_CCalendarStoreWebcal(const CCalendarStoreWebcal& copy)
 	{
 		mURL = copy.mURL; mPeriodicRefresh = copy.mPeriodicRefresh; mRefreshInterval = copy.mRefreshInterval; mAutoPublish = copy.mAutoPublish; mReadOnly = copy.mReadOnly;
+		mKeyringKey = copy.mKeyringKey;
 	}
 };
 

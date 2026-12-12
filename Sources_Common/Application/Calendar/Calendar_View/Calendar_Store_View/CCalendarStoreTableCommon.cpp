@@ -194,6 +194,18 @@ void CCalendarStoreTable::DoSingleClick(unsigned long row, const CKeyModifiers& 
 // Handle double click
 void CCalendarStoreTable::DoDoubleClick(unsigned long row, const CKeyModifiers& mods)
 {
+	// An account not logged on: double-click logs it on, as its Login
+	// button does (the same in the mail, calendar and contacts lists; an
+	// account not logged on has no twister to expand)
+	{
+		calstore::CCalendarStoreNode* node = GetCellNode(row);
+		if ((node != NULL) && node->IsProtocol() && !node->GetProtocol()->IsLoggedOn())
+		{
+			OnLogin();
+			return;
+		}
+	}
+
 	// Determine whether preview is triggered
 	const CUserAction& preview = mTableView->GetPreviewAction();
 	if (preview.GetDoubleClick() &&
