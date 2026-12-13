@@ -341,8 +341,12 @@ void CMailboxTable::DrawRow(JPainter* pDC, TableIndexT row, TableIndexT start_co
 		}
 		else
 		{
-			// Force refresh of cell for when protocol is unblocked
-			RefreshRow(row);
+			// Force refresh of cell for when protocol is unblocked: only the
+			// row is redrawn.  The mailbox list's own RefreshRow also updates
+			// the toolbar, whose checks (Expunge: any deleted message) scan
+			// every message: once per row still to fetch, at every redraw,
+			// for as long as another thread used the connection
+			CTable::RefreshRow(row);
 
 			return;
 		}

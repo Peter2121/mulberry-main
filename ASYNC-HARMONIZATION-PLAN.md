@@ -19,7 +19,7 @@ accounts, was added on 2026-12-10.*
    switch to the standard library is a change of namespace, not a rewrite.
 3. **All existing asynchronous code is reviewed and refactored the same way.**
    This is a separate project, done before the GUI toolkit migration (section 8).
-4. **Async++ is not used**, in favour of C++26 facilities (section 11).
+4. **Async++ is not used**, in favour of C++26 facilities (section 12).
 
 ## 2. Rules for asynchronous code
 
@@ -729,7 +729,160 @@ By hand, with the B0 timings before and after:
 - **Size:** B3 changes list loading in three protocols; it is done and checked
   one protocol at a time, IMAP first.
 
-## 10. Risks and open points
+## 10. Message lists loaded in the background
+
+*Added 2026-12-13, on branch `async-harmonization`. Not started.*
+
+### 10.1 Problem (measured)
+
+The main window froze with large IMAP mailboxes (developer's test,
+2026-12-13). Its main thread was sampled during the freezes with
+`tmp/freeze-sample.sh` (gdb, a stack every half second). Three causes:
+
+1. **Fixed (CPU, not network):** switching a 3-pane tab to a mailbox whose
+   column layout differs removed columns one by one, and the table's selection
+   map (`LTableMultiSelector`, one bit per cell) was shifted once per row for
+   each column: quadratic, 10 s and more for 8,000 messages. Rebuilt in one
+   pass; the row numbering of `RemoveCols` and the end of the selection in
+   `RemoveCols` and `RemoveRows` corrected too.
+2. **Fixed (CPU):** while another thread used the connection, each visible row
+   not yet fetched asked to be redrawn through the mailbox list's
+   `RefreshRow`, which also updated the toolbar, whose Expunge check scans
+   every message: rows × messages at every redraw. Only the row is redrawn now.
+3. **This section (network on the main thread):** `CMailboxTable::DrawRow`
+   fetches the envelopes of a row not yet fetched from the drawing code:
+   `CMbox::GetCacheMessage` → `CMbox::CacheMessage` → `FetchItems(...,
+   eSummary)`, an IMAP `FETCH` of a batch (the "cache increment", 20 by
+   default for remote mailboxes) on the main thread. Each batch is a network
+   round trip during a redraw; scrolling a large mailbox stalls once per batch,
+   longer on a slow server or when Gmail throttles.
+
+Related main-thread waits of the same kind, not in this section's first
+tasks but measured by C0: the mailbox's opening (`SELECT`, `LoadMessages`),
+sorting by a field the server does not sort (`CMbox::CacheAllMessages`: every
+envelope, with the "Sort Warning" question), flag changes and expunge.
+
+### 10.2 Goal and scope
+
+- The list never waits for the network while drawing: a row not yet fetched
+  is drawn as a placeholder, its envelopes are fetched in the background, and
+  the rows are redrawn when they arrive.
+- Scrolling, selecting and the other windows stay responsive during a fetch.
+- **Toolkit-independent:** the fetching, its queue and its results are in
+  `Sources_Common`; the GUI layer only draws placeholders, asks for a range and
+  redraws rows when told (decision 1, rule R6). No change in JX.
+- **In scope:** the envelope fetch of the list (`eSummary`), first for IMAP.
+- **Later, same mechanism** (task C6): the fetch of every envelope for a local
+  sort, then the mailbox's opening.
+- **Out of scope:** message bodies (the preview already waits in its own
+  path), local and POP mailboxes (no network), search.
+
+### 10.3 Design
+
+**Why the fetch cannot simply move to a thread.** The IMAP client writes what
+it parses straight into the selected mailbox: `IMAPParseFetch` sets each
+message's envelope, flags, UID and size; `EXISTS`, `EXPUNGE` and `VANISHED`
+responses that arrive with the fetch change the mailbox's counts and message
+list. Run on an I/O thread, it would change `CMbox` while the main thread
+draws and sorts it. So the fetch is split, as section 9 splits an account's
+start:
+
+| Phase | Thread | Content |
+|---|---|---|
+| 1. Request | main | the table asks for a range of sorted rows; the loader turns it into UIDs (not sequence numbers: an expunge may come before the fetch) and queues it; rows already requested are not asked again |
+| 2. Fetch | I/O | `UID FETCH` of a batch into a **detached result**: per UID the envelope, flags, size, body structure; untagged `EXISTS`/`EXPUNGE`/`VANISHED` kept in the result, not applied |
+| 3. Install | main | the result applied to the mailbox (messages still there, found by UID), the expunges and new counts applied as today's `CMailControl` updates do, the high-tide uncaching of `CacheMessage` done here, the list re-sorted if sorting needs it; one broadcast for the rows changed |
+
+**The loader.** A new class `CMboxEnvelopeLoader`
+(`Sources_Common/Mail/Mailbox/`), one per open mailbox, owned by its open
+information (`CMbox::mOpenInfo`):
+- a queue of UID batches, newest request first (the rows on screen now matter
+  more than those scrolled past), coalesced, at most one fetch running;
+- the fetch runs on the protocol's I/O context (pattern 6.3:
+  `starts_on(io)`, `Blocking`, `continues_on(Main())`, `then(install)`),
+  holding the protocol's lock as any command does;
+- its stop source: closing the mailbox, or the protocol logging off, stops the
+  queue; the batch in progress ends (it is short) and its result is dropped
+  if the mailbox is gone (a weak reference, as `mSelf` in the sign-in dialog);
+- its interface: `Request(first_row, last_row)`, `IsPending(row)`,
+  `Cancel()`; it broadcasts `eBroadcast_MessagesCached` with the rows installed.
+
+**The client side** (`CIMAPClient`): a "detached fetch" mode, set for the
+duration of a loader's command, in which `IMAPParseFetch` and the untagged
+mailbox responses write into the loader's result object instead of
+`GetCurrentMbox()`. The parsing code is shared; only the target changes (an
+interface `IFetchSink` with two implementations: the mailbox, as today, and
+the detached result). Other protocols keep the synchronous path until they
+need it.
+
+**The table (GUI layer, thin):** `CMailboxTable::DrawRow` no longer calls
+`GetCacheMessage`. A message without envelope is drawn as a placeholder
+(greyed "Loading…" in the subject column, the number and flags if known), and
+the visible range is requested from the loader once per redraw (not per row).
+On `eBroadcast_MessagesCached` the rows in view are redrawn. The busy-connection
+branch fixed in 10.1 disappears: a fetch waits in the loader's queue instead.
+
+**Main-thread callers of the connection.** While the loader's fetch holds
+the protocol's lock, a main-thread command on the same connection (opening a
+message, a flag change) waits on the lock in `cdmutex::yield`, which pumps
+without input: the freeze would move there. Two rules:
+- batches stay short (the cache increment), so such a wait is one round trip
+  at most;
+- commands that need a fresh envelope (opening a message not yet fetched) ask
+  the loader for that UID first and continue when it is installed (C5).
+
+**Shared state** (audited in C1, with B1's list for section 9): the
+mailbox's message list and sorted list, its counts and flags, the high and low
+tides of the cache, `CMailControl`'s update broadcasts, the mail-check thread
+(it uses the same connection between commands; the loader and the check take
+the protocol's lock, the check skips a mailbox whose loader is running).
+
+### 10.4 Tasks
+
+| Task | Content | Done when |
+|---|---|---|
+| **C0** | Measure: a log line per envelope fetch (batch size, duration, thread, caller), per sort that fetches everything, per mailbox opening | a log of scrolling and switching mailboxes shows where the time goes; kept to compare after C4 |
+| **C1** | Audit of the state a fetch changes (10.3), with section 9's B1 | every item fixed or shown safe |
+| **C2** | `IFetchSink` in `CIMAPClient`: the mailbox sink (today's behaviour, unchanged) and a detached result; `UID FETCH` by UID; untagged responses kept in the result | the IMAP tests and a fetch into a detached result from a recorded session give the same messages |
+| **C3** | `CMboxEnvelopeLoader`: queue, coalescing, I/O context, scope and stop, install on the main thread, broadcast | tests without network (a fake client): order, coalescing, a mailbox closed during a fetch, an expunge arriving with a fetch |
+| **C4** | `CMailboxTable::DrawRow`: placeholders, one request per redraw, redraw on the broadcast; the synchronous `GetCacheMessage` gone from drawing | the checks of 10.5 |
+| **C5** | Main-thread users of a message not yet fetched (open, reply, flag) go through the loader | no envelope fetch left on the main thread (C0's log) |
+| **C6** | The same mechanism for `CacheAllMessages` (local sort of a large mailbox: in the background, with progress and Stop, the list sorted when done), then for the opening | sorting an 8,000-message Gmail INBOX by date leaves the window usable |
+| **C7** | Tests (R8); CODING-NOTES.md | `gmake check` passes |
+
+Order: C0 first (it may show other waits worth doing before), then C1–C3,
+then C4 and C5 together, then C6. C2 and section 9's B3 change the same
+client in the same way (results kept apart, installed on the main thread):
+whichever comes first sets the pattern for the other.
+
+### 10.5 Checks
+
+By hand, with C0's timings before and after, on a large IMAP mailbox (the
+8,008-message Gmail INBOX) and a slow server:
+- scrolling fast through the list: no stall; placeholders, then the rows fill
+  in;
+- switching mailboxes during a fetch; closing the mailbox during a fetch;
+  logging off during a fetch;
+- another client expunging messages during a fetch: the right messages shown,
+  none mixed up (the risk of sequence numbers, hence UIDs);
+- a mail check running during scrolling;
+- opening, replying to, flagging a message whose row is still a placeholder;
+- sorting by date, subject, from (C6), with Stop.
+
+### 10.6 Risks
+
+- **Changing `CIMAPClient`'s parsing target** touches the most used code of
+  the protocol: the mailbox sink must stay byte for byte today's behaviour;
+  C2 compares both on recorded sessions.
+- **A main-thread command waiting on the loader's lock** brings a short wait
+  back (10.3); batches stay small, and C0's log shows any long one.
+- **Sorting and the placeholders:** with a local sort, rows not yet fetched
+  have no sort key; until C6 they stay at the place today's code gives them
+  (the server's order), as now.
+- **Effort:** C2 and C3 are the bulk (about 2–3 weeks together), C4–C5 about
+  a week, C6 one to two weeks.
+
+## 11. Risks and open points
 
 - **C++20 switch (H0):** JX 2.5 and ACE are 2005-era code; C++20 changes
   (comparison operators, `char8_t`, removed volatile uses) may need fixes in
@@ -750,7 +903,7 @@ By hand, with the B0 timings before and after:
 - **Lifetime:** lambdas capturing raw pointers to windows (`CMailboxView*`) stay
   valid only with the existence checks until views own scopes (6.1).
 
-## 11. Why not Async++ or toolkit facilities
+## 12. Why not Async++ or toolkit facilities
 
 - **Async++** (Amanieu/asyncplusplus, `libasync++`, MIT): tasks with `then`
   continuations, `when_all`/`when_any`, `shared_task`, custom schedulers,
@@ -765,7 +918,7 @@ By hand, with the B0 timings before and after:
   they would tie core code to the toolkit (decision 1) and be replaced at each
   toolkit change. Only the adapter of 4.1 uses them.
 
-## 12. Sources
+## 13. Sources
 
 - C++26 execution library: https://en.cppreference.com/w/cpp/execution.html
 - P2300 `std::execution`: https://wg21.link/P2300

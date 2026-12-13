@@ -636,13 +636,26 @@ LTableMultiSelector::InsertCols(
 	}
 	else
 	{
-		// Create new selection array with inserted column
-		TableIndexT col_offset = inAfterCol;
-		mSelection.reserve(new_size);
-		for(TableIndexT row = 0; row < rows; row++, col_offset += cols)
+		// The selection array rebuilt with the inserted columns, in one pass
+		// (inserting row by row shifted the whole array for every row:
+		// quadratic, seconds for a mailbox of thousands of messages)
+		const TableIndexT old_cols = cols - inHowMany;
+		const std::vector<bool>::size_type old_size = mSelection.size();
+		std::vector<bool> rebuilt;
+		rebuilt.reserve(new_size);
+		for(TableIndexT row = 0; row < rows; row++)
 		{
-			mSelection.insert(mSelection.begin() + col_offset, inHowMany, false);
+			if (inAfterCol == 0)
+				rebuilt.insert(rebuilt.end(), inHowMany, false);
+			for(TableIndexT col = 1; col <= old_cols; col++)
+			{
+				const std::vector<bool>::size_type index = (std::vector<bool>::size_type) row * old_cols + col - 1;
+				rebuilt.push_back((index < old_size) && mSelection[index]);
+				if (col == inAfterCol)
+					rebuilt.insert(rebuilt.end(), inHowMany, false);
+			}
 		}
+		mSelection.swap(rebuilt);
 
 		if (mFirstSelection.col > inAfterCol)
 			mFirstSelection.col += inHowMany;
@@ -703,13 +716,14 @@ LTableMultiSelector::RemoveRows(
 			}
 			if (mLastSelection.row >= inFromRow + inHowMany)
 				mLastSelection.row -= inHowMany;
-			else if (mLastSelection >= inFromRow)
+			else if (mLastSelection.row >= inFromRow)
 			{
-				// Find next true item
+				// Find previous true item (base() is one past it; the cell,
+				// not its row, was compared, and the cell found was the next)
 				std::vector<bool>::reverse_iterator found = std::find(mSelection.rbegin(), mSelection.rend(), true);
 				if (found != mSelection.rend())
 				{
-					std::vector<bool>::size_type index = found.base() - mSelection.begin();
+					std::vector<bool>::size_type index = found.base() - mSelection.begin() - 1;
 					mLastSelection = STableCell(index/cols + 1, (index % cols) + 1);
 				}
 			}
@@ -773,17 +787,29 @@ LTableMultiSelector::RemoveCols(
 	TableIndexT rows, cols;					// Get dimensions of Table (these are the dimensions AFTER it has been resized)
 	mTableView->GetTableSize(rows, cols);
 
-	bool sel_changed = false;
+	// The selection array rebuilt without the removed columns, in one pass.
+	// Erasing row by row shifted the whole array for every row (quadratic:
+	// seconds when a mailbox of thousands of messages changes its columns),
+	// and the rows were taken from 0 instead of 1 (the first pass removed the
+	// array's last bit, the last row was never done)
+	bool sel_changed = false;				// Added by CD - must alert table if removed row was selected
+	const TableIndexT old_cols = cols + inHowMany;
+	const std::vector<bool>::size_type old_size = mSelection.size();
+	std::vector<bool> rebuilt;
+	rebuilt.reserve((std::vector<bool>::size_type) rows * cols);
 	for(TableIndexT row = 0; row < rows; row++)
 	{
-		// Added by CD - must alert table if removed row was selected
-		STableCell start(row, inFromCol);
-		STableCell stop(row, inFromCol + inHowMany - 1);
-		size_t sel_count = std::count(mSelection.begin() + GetSelectionIndex(start), mSelection.begin() + GetSelectionIndex(stop) + 1, true);
-		sel_changed = sel_changed || (sel_count > 0);
-
-		mSelection.erase(mSelection.begin() + GetSelectionIndex(start), mSelection.begin() + GetSelectionIndex(stop) + 1);
+		for(TableIndexT col = 1; col <= old_cols; col++)
+		{
+			const std::vector<bool>::size_type index = (std::vector<bool>::size_type) row * old_cols + col - 1;
+			const bool selected = (index < old_size) && mSelection[index];
+			if ((col >= inFromCol) && (col < inFromCol + inHowMany))
+				sel_changed = sel_changed || selected;
+			else
+				rebuilt.push_back(selected);
+		}
 	}
+	mSelection.swap(rebuilt);
 
 	if (!mFirstSelection.IsNullCell())
 	{
@@ -809,12 +835,12 @@ LTableMultiSelector::RemoveCols(
 				mLastSelection.col -= inHowMany;
 			else if (mLastSelection.col >= inFromCol)
 			{
-				// Find next true item
+				// Find previous true item (base() is one past it)
 				std::vector<bool>::reverse_iterator found = std::find(mSelection.rbegin(), mSelection.rend(), true);
 				if (found != mSelection.rend())
 				{
-					std::vector<bool>::size_type index = found.base() - mSelection.begin();
-					mLastSelection = STableCell(index/cols, (index % cols) + 1);
+					std::vector<bool>::size_type index = found.base() - mSelection.begin() - 1;
+					mLastSelection = STableCell(index/cols + 1, (index % cols) + 1);
 				}
 			}
 		}
