@@ -329,6 +329,16 @@ commits that conflict with our patches).
 
 After stage 6: task 2.9, the audit test (moved here on 2026-12-04), to be discussed again in its full or light form (its row in stage 2).
 
+**Postponed (decided 2026-12-13):** stages 7, 8 and 9 wait until the
+rebranding (the fork's own name) and the replacement of the GUI toolkit
+are done. The providers (Yahoo, like Google and Microsoft before it) are
+asked for approval under the new name, after a security audit of the
+application; stage 9's documentation needs screenshots of the new user
+interface. The work of stages 0–6 and task 2.9 is merged into `master` in
+its current state (Sign Out and Revoke and the sign-in on another device
+still to be tried live, the latter refused by Microsoft's consent page for
+now).
+
 ### Stage 7: Yahoo (depends on Yahoo's answer)
 
 | # | Task | Check | Size |
