@@ -1,7 +1,7 @@
 # Mulberry GUI toolkit: analysis and options
 
 *Written 2026-11-19, based on the `freebsd-build` branch of the Mulberry repository.
-Section 11 (build system) added 2026-11-27.*
+Section 11 (build system) added 2026-11-27. FOX Toolkit examined 2026-12-13 (section 8).*
 
 ## 1. Summary
 
@@ -10,7 +10,7 @@ directly with Xlib. Besides looking dated (Motif-style bevels), it has functiona
 limits: no text outside Latin-1, no HiDPI scaling, X11 only.
 
 Options examined: **JX 4.2** (current upstream), **EFL**, **FLTK 1.4**,
-**Qt 6**, plus wxWidgets, GTK4 and web-based UIs.
+**Qt 6**, plus wxWidgets, GTK4, web-based UIs and, later, the FOX Toolkit.
 
 - **Recommended: Qt 6 (Qt Widgets)**, ported incrementally as a new UI layer next
   to the existing one. It is the only option that solves the look, Unicode,
@@ -20,8 +20,9 @@ Options examined: **JX 4.2** (current upstream), **EFL**, **FLTK 1.4**,
   mechanical port matter more than a native look. It is the closest to the
   current code (JX's layout files are XForms files, and FLTK grew out of
   XForms), but rich text with inline images must be built on top (section 7).
-- **Not recommended:** JX 4.2 (big port, still looks old) and EFL (C API,
-  unstable C++ API, weak rich text).
+- **Not recommended:** JX 4.2 (big port, still looks old), EFL (C API,
+  unstable C++ API, weak rich text) and FOX 1.7 (X11 and Windows only, no
+  HiDPI or accessibility, plain-text editor only, one maintainer; section 8).
 - **HTML mail display:** litehtml rather than Qt WebEngine, with either
   toolkit. Measured: 25–47 MB versus 225–243 MB for the same mails, and 1.3 MB
   of code versus a 209 MB library (section 9).
@@ -524,25 +525,25 @@ close to Qt's.
 
 ## 8. Overall comparison
 
-| | JX 4.2 | EFL 1.29 | FLTK 1.4 | **Qt 6** |
-|---|---|---|---|---|
-| Modern look | ✗ Motif bevels | ~ Enlightenment look | ~ own plain styles, not native | ✓ native or Fusion |
-| Follows desktop theme / dark mode | ✗ | ~ in Enlightenment only | ✗ manual colours | ✓ |
-| Unicode / emoji | ✓ | ✓ | ~ boxes on X11 without Pango | ✓ |
-| Right-to-left / complex scripts | ? | ✓ | ~ only with Pango | ✓ |
-| HiDPI | ✗ | ✓ | ✓ | ✓ |
-| Wayland | ✗ (XWayland only) | ✓ | ✓ | ✓ |
-| macOS / Windows from the same code | ~ / ✗ | weak | ✓ | ✓ |
-| Accessibility (screen readers) | ✗ | ~ | ✗ none | ✓ |
-| Rich-text view and editor, inline images | partial | weak | ✗ must be built (section 7) | ✓ |
-| Large-mailbox tables | ✓ | ✓ | ✓ `Fl_Table` | ✓ model/view |
-| Drag and drop, clipboard | ✓ | ✓ | ~ text and images only | ✓ any data type |
-| Closeness to today's JX code | same family, 122 breaking changes | ✗ C API | ✓ closest (XForms lineage) | medium |
-| C++ API | ✓ | C (C++ API is beta) | ✓ | ✓ |
-| Dependencies / footprint | ACE, Boost | large | minimal, static linking OK | large (moc, CMake) |
-| FreeBSD package | ✗ | ✓ | ✓ (own build with Pango advised) | ✓ |
-| Maintainers | ~1 person | small team | small, steady team | company + KDE |
-| Port effort (person-months) | ~3–6, little visible gain | very high | ~6–12 | ~8–15 |
+| | JX 4.2 | EFL 1.29 | FLTK 1.4 | **Qt 6** | FOX 1.7 |
+|---|---|---|---|---|---|
+| Modern look | ✗ Motif bevels | ~ Enlightenment look | ~ own plain styles, not native | ✓ native or Fusion | ✗ Windows-95 bevels, colours by hand |
+| Follows desktop theme / dark mode | ✗ | ~ in Enlightenment only | ✗ manual colours | ✓ | ✗ (a dark colour scheme by hand) |
+| Unicode / emoji | ✓ | ✓ | ~ boxes on X11 without Pango | ✓ | ~ UTF-8, but one Xft font per string: boxes |
+| Right-to-left / complex scripts | ? | ✓ | ~ only with Pango | ✓ | ✗ no shaping |
+| HiDPI | ✗ | ✓ | ✓ | ✓ | ✗ fonts only (one "screenres" setting) |
+| Wayland | ✗ (XWayland only) | ✓ | ✓ | ✓ | ✗ X11 only |
+| macOS / Windows from the same code | ~ / ✗ | weak | ✓ | ✓ | ~ macOS through XQuartz only / ✓ |
+| Accessibility (screen readers) | ✗ | ~ | ✗ none | ✓ | ✗ none |
+| Rich-text view and editor, inline images | partial | weak | ✗ must be built (section 7) | ✓ | ✗ `FXText`: colours and flags, one font, no images |
+| Large-mailbox tables | ✓ | ✓ | ✓ `Fl_Table` | ✓ model/view | ~ `FXTable` holds an item per cell |
+| Drag and drop, clipboard | ✓ | ✓ | ~ text and images only | ✓ any data type | ✓ any registered type |
+| Closeness to today's JX code | same family, 122 breaking changes | ✗ C API | ✓ closest (XForms lineage) | medium | ~ self-drawn like JX; MFC-like message maps |
+| C++ API | ✓ | C (C++ API is beta) | ✓ | ✓ | ✓ |
+| Dependencies / footprint | ACE, Boost | large | minimal, static linking OK | large (moc, CMake) | small, static linking OK |
+| FreeBSD package | ✗ | ✓ | ✓ (own build with Pango advised) | ✓ | ✓ `fox16`, `fox17` |
+| Maintainers | ~1 person | small team | small, steady team | company + KDE | 1 person |
+| Port effort (person-months) | ~3–6, little visible gain | very high | ~6–12 | ~8–15 | ~7–13, rich text and tables to build |
 
 ### Other toolkits considered and rejected
 
@@ -551,6 +552,86 @@ close to Qt's.
 | wxWidgets 3.2/3.3 | MFC-like API with MFC porting guides, but that means starting from the untested Windows layer and losing the Linux fixes; weaker rich text; uses GTK3 on Unix. |
 | GTK4/gtkmm | GNOME-centric, weak on Windows/macOS, frequent API churn. |
 | Electron/Tauri (web-based UI) | Not appropriate for this codebase. |
+
+### FOX Toolkit 1.7 (examined 2026-12-13)
+
+**Facts** (checked in the 1.7.91 sources and the FreeBSD package list):
+
+- **Releases:** 1.6.59 is the stable branch (November 2024, maintenance only);
+  1.7 is the "development" branch, 1.7.91 released on 16 July 2026. 1.7 has
+  been the development branch for many years, and its ABI changes with every
+  release (FreshPorts: a rebuild is needed even for patch releases).
+- **Licence:** LGPLv3 or later, with an addendum allowing static linking of an
+  unmodified FOX.
+- **FreeBSD:** packages `fox16-1.6.59` and `fox17-1.7.91`.
+- **Platforms:** X11 and Windows. macOS only through XQuartz (X11). No Wayland
+  back end at all (not even mentioned in the sources).
+- **Size:** about 220,000 lines (388 source files), one developer (Jeroen van
+  der Zijp).
+
+**Positive points for Mulberry:**
+
+1. **Same family as JX:** a C++ class library, self-drawn widgets, one event
+   loop, Xlib underneath. Like FLTK, much of today's code maps one to one.
+2. **Fixed positions are possible** (`LAYOUT_FIX_X`, `LAYOUT_FIX_Y` in its
+   layout managers), so the 458 layouts generated from the `.fd` files could
+   be converted mechanically, then moved to the layout managers (`FXPacker`,
+   `FXMatrix`, `FXSpring`, frames) one dialog at a time.
+3. **Message maps like MFC** (`FXDECLARE`, `FXMAPFUNC`, a target and a
+   selector per message): close to Mulberry's Windows layer and its
+   `CCommander` routing, closer than FLTK's callbacks.
+4. **A rich widget set for a desktop client:** tables (`FXTable`), trees and
+   folding lists, icon lists, tab books, splitters, dock bars and floating
+   toolbars, a calendar widget (`FXCalendar`), spinners, an undo list,
+   print dialog.
+5. **Drag and drop and clipboard with any registered type**
+   (`registerDragType`), as Mulberry needs for messages, addresses and
+   attachments (FLTK: text and images only).
+6. **Non-GUI facilities** that could replace ACE: threads, mutexes, conditions,
+   semaphores, a thread pool and workers, an event dispatcher; also JSON and
+   XML readers, PNG, JPEG, GIF and WebP images.
+7. **Small footprint, no code generator,** static linking allowed, packaged
+   for FreeBSD.
+
+**Negative points:**
+
+1. **No Wayland, and macOS only through X11.** It would keep Mulberry on
+   XWayland, as JX does, and would not give the macOS port that Qt or FLTK
+   give.
+2. **No HiDPI.** Only font sizes follow a resolution setting (the registry
+   entry `screenres`, default 100); widgets, borders and icons are in pixels,
+   with no scale factor per screen.
+3. **Text: the same gap as FLTK without Pango.** Strings are UTF-8, but each
+   string is drawn with **one** Xft font (`XftDrawStringUtf8`), with no
+   per-character fallback: emoji and scripts the font lacks appear as boxes.
+   No bidirectional layout or shaping (there is a bidi property table, but no
+   layout using it), no HarfBuzz or Pango.
+4. **Rich text: weaker than FLTK.** `FXText` is a plain-text editor with a
+   highlight style table (`FXHiliteStyle`: colours and a few style flags); one
+   font for the whole text, no sizes, no inline images, no paragraph
+   formatting, no HTML widget. The message view and composer would have to be
+   written from scratch (section 7's options B or C, on top of FOX's drawing).
+5. **Tables hold an object per cell** (`FXTableItem`): an 8,000-message
+   mailbox means hundreds of thousands of objects, or a custom virtual table
+   widget (FLTK's `Fl_Table` and Qt's model/view draw only visible rows).
+6. **No accessibility** (no AT-SPI, no UI Automation).
+7. **Look:** Windows 95 bevels by default; colours can be changed by hand (a
+   dark scheme was added to its control panel in 1.7.91), no native or
+   desktop theme.
+8. **One maintainer and a perpetual development branch:** 1.6 receives only
+   fixes, 1.7 breaks its ABI with every release; small community,
+   documentation mostly from the reference pages and examples, no dialog
+   designer.
+
+**Effort:** about 7–13 person-months: dialogs, menus and lists cost about as
+much as with FLTK, but the virtual table, the message view and the composer
+must be built, and no HiDPI, Wayland or accessibility is gained for it.
+
+**Conclusion:** not recommended. FOX would be a cleaner JX (a richer widget
+set, threads, custom drag types, MFC-like message routing), but it misses
+what the migration is for: Wayland, HiDPI, full Unicode, accessibility, and
+rich text. FLTK 1.4 gets the first three for a similar effort, and Qt 6 all
+of them (section 6).
 
 ### Polishing JX 2.5 instead
 
@@ -759,6 +840,7 @@ good, which section 8 advises against.
 - [FLTK roadmap](https://www.fltk.org/roadmap.php), [FLTK 1.4.5 release announcement](https://groups.google.com/g/fltkcoredev/c/_oY4fKlTYxw), [RFC: FLTK 1.4 maintenance mode and 1.5 development](https://groups.google.com/g/fltkcoredev/c/7oADtBkmLGw), [FLTK 1.4 text editor documentation](https://www.fltk.org/doc-1.4/editor.html)
 - [FLTK 1.4 `Fl_Help_View` documentation](https://www.fltk.org/doc-1.4/classFl__Help__View.html), [FLTK 1.5 `Fl_Help_View` documentation](https://www.fltk.org/doc-1.5/classFl__Help__View.html)
 - [litehtml (GitHub)](https://github.com/litehtml), [litehtml attribution in Qt 6 docs](https://doc.qt.io/qt-6/qtassistant-attribution-litehtml.html)
+- [FOX Toolkit news](http://www.fox-toolkit.org/news.html), [Fox toolkit (Wikipedia)](https://en.wikipedia.org/wiki/Fox_toolkit), [FreshPorts x11-toolkits/fox17](https://www.freshports.org/x11-toolkits/fox17/), [FOX releases (freshcode.club)](https://freshcode.club/projects/fox-toolkit); verified locally: FOX 1.7.91 sources (`fox-1.7.91.tar.gz` from fox-toolkit.org) and the FreeBSD packages `fox16-1.6.59`, `fox17-1.7.91` (2026-12-13)
 - [wxWidgets 3.3.0 released](https://www.wxwidgets.org/news/2025/06/wxwidgets-3.3.0-released/), [wxWidgets MFC porting guide](https://www.wxwidgets.org/news/2023/10/mfc-porting-guide)
 - Verified locally: Mulberry sources, JX 4.2 upstream, FLTK 1.4.5 sources (tag
   `release-1.4.5`), litehtml upstream, installed EFL 1.29 and Pango headers,
