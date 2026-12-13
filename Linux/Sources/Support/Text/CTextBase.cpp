@@ -19,6 +19,8 @@
 
 #include "CTextBase.h"
 
+#include <X11/keysym.h>
+
 #include "CCommands.h"
 #include "CPreferences.h"
 #include "CWindowStatesFwd.h"
@@ -256,6 +258,29 @@ bool CTextBase::HandleChar(const int origKey, const JXKeyModifiers& origModifier
 
 	const Type type = GetType();
 
+	// Ctrl-Insert copies, Shift-Insert pastes and Shift-Delete cuts, as
+	// Ctrl-C, Ctrl-V and Ctrl-X do (the CLIPBOARD)
+	const bool deleteKey = (origKey == kJForwardDeleteKey) || (origKey == XK_Delete) || (origKey == XK_KP_Delete);
+	if (deleteKey && type == kFullEditor && shiftOn && !controlOn && !metaOn)
+	{
+		StValueChanger<bool> _change(mUseCommandClipboard, true);
+		Cut();
+		return true;
+	}
+	const bool insertKey = (origKey == XK_Insert) || (origKey == XK_KP_Insert);
+	if (insertKey && controlOn && !metaOn && !shiftOn)
+	{
+		StValueChanger<bool> _change(mUseCommandClipboard, true);
+		Copy();
+		return true;
+	}
+	if (insertKey && type == kFullEditor && shiftOn && !controlOn && !metaOn)
+	{
+		StValueChanger<bool> _change(mUseCommandClipboard, true);
+		Paste();
+		return true;
+	}
+
 	if (type == kFullEditor &&
 		 (((origKey == 'x' || origKey == 'X') && !controlOn &&  metaOn && !shiftOn) ||
 		  (origKey == JXCtrl('X')         &&  controlOn && !metaOn && !shiftOn)))
@@ -396,9 +421,13 @@ void CTextBase::HandleMouseDown(const JPoint& pt,
 	JXTEBase16::HandleMouseDown(pt, button, clickCount, buttonStates, modifiers);
 }
 
+// Copy and Cut (keys, menu): CLIPBOARD; a selection made: PRIMARY.  JX's
+// kJXClipboardName is PRIMARY, so both went to PRIMARY, and JX then took
+// CLIPBOARD too: every selection (a dialog's first field selected when it
+// opens) replaced what another application had copied
 Atom CTextBase::GetClipboardAtom() const
 {
-	return (mUseCommandClipboard ? kJXClipboardName : XA_PRIMARY);
+	return (mUseCommandClipboard ? GetSelectionManager()->GetGnomeClipboardName() : XA_PRIMARY);
 }
 
 // Exact copy of JXTEBase16 code except that it uses clipboard that this class determines
