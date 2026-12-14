@@ -24,6 +24,7 @@
 #include "CCalendarStoreManager.h"
 
 #include "CAdminLock.h"
+#include "CLogonRetry.h"
 #include "CCalendarCheckThread.h"
 #include "CCalendarStoreTable.h"
 #include "CCalendarStoreView.h"
@@ -323,11 +324,20 @@ void CCalendarStoreManager::SyncAccounts()
 	// Only start local protocols if allowed by admin
 	if (mLocalProto != NULL)
 		StartProtocol(mLocalProto);
-	if (mWebProto != NULL)
-		StartProtocol(mWebProto);
 
+	// One without network: tried again later
+	if (mWebProto != NULL)
+		started.insert(started.begin(), mWebProto);
 	for(CCalendarProtocolList::const_iterator iter = started.begin(); iter != started.end(); iter++)
+	{
+		CLogonRetry::StAttempt attempt;
 		StartProtocol(*iter);
+		if (!(*iter)->IsLoggedOn() && attempt.NetworkFailed())
+		{
+			CCalendarProtocol* proto = *iter;
+			CLogonRetry::Schedule(proto, proto->GetAccountName(), [this, proto]() { StartProtocol(proto); });
+		}
+	}
 
 	// Make sure 3-pane is told to re-instate previously open calendars
 	if (C3PaneWindow::s3PaneWindow)

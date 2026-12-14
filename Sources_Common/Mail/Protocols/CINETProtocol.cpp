@@ -18,6 +18,7 @@
 // Source for CINETProtocol class
 
 #include "CINETProtocol.h"
+#include "CLogonRetry.h"
 
 #include "CAdminLock.h"
 #include "CConnectionManager.h"
@@ -85,6 +86,7 @@ CINETProtocol::~CINETProtocol()
 	{
 		// Always remove this just in case!
 		CMailControl::RegisterPeriodic(this, false);
+		CLogonRetry::Cancel(this);
 		CMailControl::CancelForceoff(this);
 
 		mAccount = NULL;

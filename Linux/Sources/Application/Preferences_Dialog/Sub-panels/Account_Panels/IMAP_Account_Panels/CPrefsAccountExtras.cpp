@@ -189,8 +189,13 @@ bool CPrefsAccountExtras::UpdateData(void* data)
 		maccount->SetTieIdentity(mTieIdentity->IsChecked());
 		maccount->SetTiedIdentity(mIdentityPopup->GetIdentity(new_prefs).GetIdentity());
 
+		// Never asked here (the account's folders may not be read yet): a
+		// mailbox chosen, or None; otherwise ("Choose", or the saved one not
+		// found in the list) the saved one kept.  It is set from the server's
+		// \Drafts folder at logon when empty.
 		cdstring drafts;
-		mDraftsPopup->GetSelectedMboxName(drafts, true);
+		if (!mDraftsPopup->GetSelectedMboxName(drafts, false) || (drafts == "\1"))
+			drafts = maccount->GetDraftsMailbox();
 		maccount->SetDraftsMailbox(drafts);
 	}
 	else if (caccount != NULL)

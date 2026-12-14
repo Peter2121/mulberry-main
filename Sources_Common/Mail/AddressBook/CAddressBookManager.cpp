@@ -26,6 +26,7 @@
 #include "CAdbkManagerTable.h"
 #include "CAdbkManagerView.h"
 #include "CAdbkProtocol.h"
+#include "CLogonRetry.h"
 #include "CAddrLookupProtocol.h"
 #include "CAddressDisplay.h"
 #include "CAdminLock.h"
@@ -367,8 +368,17 @@ void CAddressBookManager::SyncProtos()
 	if (mLocalProto != NULL)
 		StartProtocol(mLocalProto);
 
+	// One without network: tried again later
 	for(CAdbkProtocolList::const_iterator iter = started.begin(); iter != started.end(); iter++)
+	{
+		CLogonRetry::StAttempt attempt;
 		StartProtocol(*iter);
+		if (!(*iter)->IsLoggedOn() && attempt.NetworkFailed())
+		{
+			CAdbkProtocol* proto = *iter;
+			CLogonRetry::Schedule(proto, proto->GetAccountName(), [this, proto]() { StartProtocol(proto); });
+		}
+	}
 }
 
 // Sync with changed accounts

@@ -1,0 +1,239 @@
+/*
+    Copyright (c) 2026 Mulberry contributors. All rights reserved.
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+*/
+
+#include "CLogonRetry.h"
+
+#include "CAppIdentity.h"
+#include "CINETProtocol.h"
+#include "CLog.h"
+#include "CStatusWindow.h"
+#include "CTCPException.h"
+#include "CTimingLog.h"
+
+#include <cerrno>
+#include <chrono>
+#include <cstdlib>
+#include <list>
+#include <string>
+
+namespace
+{
+
+typedef std::chrono::steady_clock Clock;
+
+struct SRetry
+{
+	CINETProtocol*			mProto;
+	cdstring				mName;
+	std::function<void()>	mStart;
+	unsigned long			mTries;			// tries made after the first start
+	Clock::time_point		mFirst;			// the first start's failure
+	Clock::time_point		mNext;
+};
+
+std::list<SRetry>		sRetries;
+CLogonRetry::StAttempt*	sAttempt = NULL;		// main thread only
+bool					sPolling = false;
+
+// MULBERRY_LOGON_RETRY_SCALE=n: every pause divided by n (tests)
+unsigned long Scale()
+{
+	static const unsigned long sScale = []()
+	{
+		const char* value = ::getenv(CAppIdentity::EnvironmentVariable("LOGON_RETRY_SCALE").c_str());
+		const long scale = (value != NULL) ? ::strtol(value, NULL, 10) : 1;
+		return (scale > 1) ? static_cast<unsigned long>(scale) : 1UL;
+	}();
+	return sScale;
+}
+
+// The pause before try n (0: the first after the start): 30 s, 1, 2, then 5 min
+std::chrono::milliseconds Pause(unsigned long tries)
+{
+	static const unsigned long cPauses[] = { 30, 60, 120, 300 };
+	const unsigned long seconds = cPauses[(tries < 3) ? tries : 3];
+	return std::chrono::milliseconds(seconds * 1000 / Scale());
+}
+
+void ShowRetry(const SRetry& retry, bool last)
+{
+	const long long seconds = std::chrono::duration_cast<std::chrono::seconds>(retry.mNext - Clock::now()).count();
+	cdstring text = retry.mName;
+	if (last)
+		text += ": no network, last try in ";
+	else
+		text += ": no network, next try in ";
+	text += cdstring(static_cast<unsigned long>((seconds > 0) ? seconds : 0));
+	text += " s";
+	CStatusWindow::SetIMAPStatusStr(text);
+	timinglog::Write("net", "logon retry", Clock::duration::zero(), std::string(text.c_str()));
+}
+
+} // namespace
+
+CLogonRetry::StAttempt::StAttempt()
+	: mPrevious(sAttempt), mNetworkFailed(false)
+{
+	sAttempt = this;
+}
+
+CLogonRetry::StAttempt::~StAttempt()
+{
+	sAttempt = mPrevious;
+}
+
+bool CLogonRetry::IsNetworkError(const std::exception& ex)
+{
+	// A timeout (the network half up: no answer)
+	if (dynamic_cast<const CTCPTimeoutException*>(&ex) != NULL)
+		return true;
+
+	const CTCPException* tex = dynamic_cast<const CTCPException*>(&ex);
+	if (tex == NULL)
+		return false;
+	switch (const_cast<CTCPException*>(tex)->error())
+	{
+	case CTCPException::err_TCPFailed:
+	case ENETDOWN:
+	case ENETUNREACH:
+	case EHOSTUNREACH:
+	case EHOSTDOWN:
+	case ETIMEDOUT:
+	case ECONNREFUSED:
+	case ECONNRESET:
+	case ECONNABORTED:
+	case EADDRNOTAVAIL:
+	case ENOTCONN:
+	case EPIPE:
+	case 11003:		// name lookup: no recovery (no server answered)
+	case 11004:		// name lookup: try again
+		return true;
+	default:
+		// The user's abort, a name not found, certificates, TLS: not a
+		// network failure to wait out
+		return false;
+	}
+}
+
+bool CLogonRetry::QuietNetworkError(const std::exception& ex)
+{
+	if ((sAttempt == NULL) || !IsNetworkError(ex))
+		return false;
+	sAttempt->mNetworkFailed = true;
+	return true;
+}
+
+bool CLogonRetry::QuietNetworkFailure()
+{
+	if (sAttempt == NULL)
+		return false;
+	sAttempt->mNetworkFailed = true;
+	return true;
+}
+
+void CLogonRetry::Schedule(CINETProtocol* proto, const cdstring& name, std::function<void()> start)
+{
+	Cancel(proto);
+	SRetry retry;
+	retry.mProto = proto;
+	retry.mName = name;
+	retry.mStart = std::move(start);
+	retry.mTries = 0;
+	retry.mFirst = Clock::now();
+	retry.mNext = retry.mFirst + Pause(0);
+	sRetries.push_back(retry);
+	ShowRetry(sRetries.back(), false);
+}
+
+void CLogonRetry::Cancel(CINETProtocol* proto)
+{
+	for (std::list<SRetry>::iterator it = sRetries.begin(); it != sRetries.end(); )
+	{
+		if (it->mProto == proto)
+			it = sRetries.erase(it);
+		else
+			++it;
+	}
+}
+
+void CLogonRetry::Poll()
+{
+	if (sRetries.empty() || sPolling || (sAttempt != NULL))
+		return;
+	sPolling = true;
+
+	const Clock::time_point now = Clock::now();
+	const std::chrono::milliseconds total(cTotalSeconds * 1000 / Scale());
+	for (std::list<SRetry>::iterator it = sRetries.begin(); it != sRetries.end(); )
+	{
+		// Logged on meanwhile (the user's Logon): done
+		if (it->mProto->IsLoggedOn())
+		{
+			it = sRetries.erase(it);
+			continue;
+		}
+		if (now < it->mNext)
+		{
+			++it;
+			continue;
+		}
+
+		// The last try: its failure is shown as usual
+		const bool last = (now - it->mFirst + Pause(it->mTries + 1) > total);
+		SRetry retry = *it;
+		it = sRetries.erase(it);
+		bool network_failed = false;
+		try
+		{
+			if (last)
+				retry.mStart();
+			else
+			{
+				StAttempt attempt;
+				retry.mStart();
+				network_failed = attempt.NetworkFailed();
+			}
+		}
+		catch (...)
+		{
+			CLOG_LOGCATCH(...);
+		}
+
+		// One start per call: what it posts to the main thread (a tab to add
+		// after a mailbox's background logon) is run before the next start
+		// Logged on, or failed otherwise (shown), or the last: done
+		if (retry.mProto->IsLoggedOn())
+		{
+			cdstring text = retry.mName;
+			text += ": logged on";
+			CStatusWindow::SetIMAPStatusStr(text);
+			timinglog::Write("net", "logon retry", Clock::duration::zero(), std::string(text.c_str()));
+			break;
+		}
+		if (last || !network_failed)
+			break;
+
+		// Again later (the list may have changed during the start)
+		retry.mTries++;
+		retry.mNext = Clock::now() + Pause(retry.mTries);
+		const bool next_last = (retry.mNext - retry.mFirst + Pause(retry.mTries + 1) > total);
+		ShowRetry(retry, next_last);
+		sRetries.push_back(retry);
+		break;
+	}
+
+	sPolling = false;
+}

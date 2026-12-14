@@ -27,7 +27,9 @@
 #include "CDisconnectDialog.h"
 #include "CFilterManager.h"
 #include "CINETCommon.h"
+#include "CLogonRetry.h"
 #include "CMailAccount.h"
+#include "CMailboxInfoView.h"
 #include "CMailboxWindow.h"
 #include "CMailCheckThread.h"
 #include "CMailControl.h"
@@ -41,6 +43,7 @@
 #endif
 #include "CPreferences.h"
 #include "CProgress.h"
+#include "CServerView.h"
 #include "CServerWindow.h"
 #include "CSMTPWindow.h"
 #include "CTaskQueue.h"
@@ -403,9 +406,26 @@ void CMailAccountManager::SyncAccounts(const CMailAccountList& accts)
 	// Inform listeners of end to global change to accounts
 	Broadcast_Message(eBroadcast_EndMailAccountChange, nil);
 
-	// Now try starting those proto that were opened
+	// Now try starting those proto that were opened (one without network:
+	// tried again later, with what follows a start)
 	for(CMboxProtocolList::const_iterator iter = started.begin(); iter != started.end(); iter++)
+	{
+		CLogonRetry::StAttempt attempt;
 		StartProtocol(*iter);
+		if (!(*iter)->IsLoggedOn() && attempt.NetworkFailed())
+		{
+			CMboxProtocol* proto = *iter;
+			CLogonRetry::Schedule(proto, proto->GetAccountName(), [this, proto]()
+			{
+				StartProtocol(proto);
+				if (proto->IsLoggedOn())
+				{
+					StartedProtocol(proto);
+					RestoreTabsOf(proto);
+				}
+			});
+		}
+	}
 
 	// Now try post-processing those proto that were opened
 	for(CMboxProtocolList::reverse_iterator riter = started.rbegin(); riter != started.rend(); riter++)
@@ -520,6 +540,34 @@ void CMailAccountManager::StartProtocol(CMboxProtocol* proto, bool silent)
 			throw;
 		}
 	}
+}
+
+// The 3-pane tabs of this account saved at the last quit, restored after a
+// start tried again (CLogonRetry): the others are open already, or being
+// restored (several accounts back together: their tabs all added)
+void CMailAccountManager::RestoreTabsOf(CMboxProtocol* proto)
+{
+	if ((C3PaneWindow::s3PaneWindow == NULL) || (C3PaneWindow::s3PaneWindow->GetServerView() == NULL))
+		return;
+	CMailboxInfoView* view = C3PaneWindow::s3PaneWindow->GetServerView()->GetPreview();
+	if ((view == NULL) || !view->GetUseSubstitute() ||
+		!CPreferences::sPrefs->m3PaneOptions.GetValue().GetMailViewOptions().GetRestoreTabs())
+		return;
+
+	// The use-dynamic flag, then name, locked, dynamic for each tab
+	const cdstrvect& items = CPreferences::sPrefs->m3PaneOpenMailboxes.GetValue();
+	if (items.empty() || ((items.size() - 1) % 3 != 0))
+		return;
+	cdstrvect mine;
+	mine.push_back(items.front());
+	for(cdstrvect::size_type i = 1; i + 2 < items.size(); i += 3)
+	{
+		CMbox* mbox = FindMboxAccount(items[i]);
+		if ((mbox != NULL) && (mbox->GetProtocol() == proto))
+			mine.insert(mine.end(), items.begin() + i, items.begin() + i + 3);
+	}
+	if (mine.size() > 1)
+		view->AddSubstituteItems(mine);
 }
 
 // Start remote protocol

@@ -41,6 +41,7 @@
 #include "CErrorHandler.h"
 #include "CFilterManager.h"
 #include "CLetterWindow.h"
+#include "CLogonRetry.h"
 #include "CMailAccountManager.h"
 #include "CMailboxInfoWindow.h"
 #include "CMbox.h"
@@ -872,6 +873,10 @@ void CMailControl::SpendTime(bool force_tickle, bool do_checks)
 				CancelForceoff(*iter);
 		}
 	}
+
+	// Accounts started without network, tried again
+	if (!force_tickle && do_checks)
+		CLogonRetry::Poll();
 
 	if (!force_tickle && do_checks && CMailAccountManager::sMailAccountManager)
     {

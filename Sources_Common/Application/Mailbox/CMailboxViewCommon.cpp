@@ -877,6 +877,56 @@ void AdvanceTabRestore(const std::shared_ptr<STabRestore>& restore)
 	}
 }
 
+// The saved tabs of items (after the use-dynamic flag) added to the restore,
+// those of accounts logged on and not in it already
+void AppendTabEntries(const std::shared_ptr<STabRestore>& restore, const cdstrvect& items)
+{
+	for(cdstrvect::const_iterator iter = items.begin() + 1; iter != items.end(); iter++)
+	{
+		STabRestore::SEntry entry;
+		entry.mAccountName = *iter++;
+
+		// Get lock state
+		entry.mLocked = !::strcmpnocase(*iter++, cValueBoolTrue);
+		entry.mDynamic = !::strcmpnocase(*iter, cValueBoolTrue);
+		entry.mState = STabRestore::eWaiting;
+
+		// Add as substitute if it exists (do not select it)
+		// Only do this if the protocol is already logged in (i.e. login at startup is on)
+		if (!FindTabMbox(entry))
+			continue;
+		bool duplicate = false;
+		for(size_t i = 0; !duplicate && (i < restore->mEntries.size()); i++)
+			duplicate = (restore->mEntries[i].mAccountName == entry.mAccountName);
+		if (!duplicate)
+			restore->mEntries.push_back(entry);
+	}
+}
+
+// Each tab's connection from first on logged on in the background, kept for
+// it until its turn; ready at once when none is needed
+void DeferTabEntries(const std::shared_ptr<STabRestore>& restore, size_t first)
+{
+	for(size_t i = first; i < restore->mEntries.size(); i++)
+	{
+		CMbox* mbox = FindTabMbox(restore->mEntries[i]);
+		const bool deferred = CMboxConnector::Defer(mbox, [restore, i](CMbox* found)
+		{
+			STabRestore::SEntry& entry = restore->mEntries[i];
+			if (entry.mState != STabRestore::eWaiting)
+				return;
+			entry.mState = found ? STabRestore::eReady : STabRestore::eSkipped;
+			if (found && !restore->mEnded)
+				CMboxConnector::Hold(found);
+			AdvanceTabRestore(restore);
+		}, true);
+		if (!deferred)
+			restore->mEntries[i].mState = STabRestore::eReady;
+	}
+
+	AdvanceTabRestore(restore);
+}
+
 } // namespace
 
 // Set list of items
@@ -901,44 +951,48 @@ void CMailboxView::SetSubstituteItems(const cdstrvect& items)
 		std::shared_ptr<STabRestore> restore(new STabRestore);
 		restore->mView = this;
 		restore->mUseDynamic = !::strcmpnocase(items.front(), cValueBoolTrue);
-
-		for(cdstrvect::const_iterator iter = items.begin() + 1; iter != items.end(); iter++)
-		{
-			STabRestore::SEntry entry;
-			entry.mAccountName = *iter++;
-
-			// Get lock state
-			entry.mLocked = !::strcmpnocase(*iter++, cValueBoolTrue);
-			entry.mDynamic = !::strcmpnocase(*iter, cValueBoolTrue);
-			entry.mState = STabRestore::eWaiting;
-
-			// Add as substitute if it exists (do not select it)
-			// Only do this if the protocol is already logged in (i.e. login at startup is on)
-			if (FindTabMbox(entry))
-				restore->mEntries.push_back(entry);
-		}
+		AppendTabEntries(restore, items);
 		sTabRestores[this] = restore;
 
-		// Each tab's connection logged on in the background, kept for it
-		// until its turn; ready at once when none is needed
-		for(size_t i = 0; i < restore->mEntries.size(); i++)
+		DeferTabEntries(restore, 0);
+	}
+	catch(...)
+	{
+		CLOG_LOGCATCH(...);
+		
+		// Catch all
+	}
+}
+
+// Add items to the current list (the tabs of an account logged on later: a
+// start tried again).  A restore still running in this view gets them after
+// its own, in their order; otherwise they are restored as SetSubstituteItems
+// does, the use-dynamic state kept as it is.
+void CMailboxView::AddSubstituteItems(const cdstrvect& items)
+{
+	// Check validity of input, non-zero and one plus multiple of three
+	if (!items.size() || ((items.size() - 1) % 3 != 0))
+		return;
+
+	try
+	{
+		std::shared_ptr<STabRestore> restore;
+		std::map<const CMailboxView*, std::shared_ptr<STabRestore> >::iterator running = sTabRestores.find(this);
+		if ((running != sTabRestores.end()) && !running->second->mEnded)
+			restore = running->second;
+		else
 		{
-			CMbox* mbox = FindTabMbox(restore->mEntries[i]);
-			const bool deferred = CMboxConnector::Defer(mbox, [restore, i](CMbox* found)
-			{
-				STabRestore::SEntry& entry = restore->mEntries[i];
-				if (entry.mState != STabRestore::eWaiting)
-					return;
-				entry.mState = found ? STabRestore::eReady : STabRestore::eSkipped;
-				if (found && !restore->mEnded)
-					CMboxConnector::Hold(found);
-				AdvanceTabRestore(restore);
-			}, true);
-			if (!deferred)
-				restore->mEntries[i].mState = STabRestore::eReady;
+			// Don't use dynamic until the tabs have been recovered
+			restore.reset(new STabRestore);
+			restore->mView = this;
+			restore->mUseDynamic = mUseDynamicTab;
+			mUseDynamicTab = false;
+			sTabRestores[this] = restore;
 		}
 
-		AdvanceTabRestore(restore);
+		const size_t first = restore->mEntries.size();
+		AppendTabEntries(restore, items);
+		DeferTabEntries(restore, first);
 	}
 	catch(...)
 	{

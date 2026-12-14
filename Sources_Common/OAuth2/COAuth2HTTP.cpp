@@ -21,6 +21,7 @@
 
 #include "CHTTPAuthorizationBearer.h"
 #include "CINETAccount.h"
+#include "CLogonRetry.h"
 #include "COAuth2Tokens.h"
 #include "CSecretStore.h"
 #include "CTaskClasses.h"
@@ -138,7 +139,10 @@ http::CHTTPAuthorization* COAuth2HTTPAuthorizer::Authorize(const CINETAccount* a
 		pause);
 	if (token.status != COAuth2Manager::eOK)
 	{
-		if (token.status != COAuth2Manager::eCancelled)
+		// Without network at an account's start: tried again later, not shown
+		const bool network = (token.error.kind == oauth2::TokenError::Kind::Network) ||
+								(token.error.kind == oauth2::TokenError::Kind::Timeout);
+		if ((token.status != COAuth2Manager::eCancelled) && !(network && CLogonRetry::QuietNetworkFailure()))
 			ShowFailure(token.message);
 		return (http::CHTTPAuthorization*) -1;
 	}

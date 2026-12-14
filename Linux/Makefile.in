@@ -576,6 +576,7 @@ OBJS = \
 	../Sources_Common/Mail/CLog$O \
 	../Sources_Common/Mail/Protocols/CRFC822$O \
 	../Sources_Common/Mail/Control/CMailControl$O \
+	../Sources_Common/Mail/Control/CLogonRetry$O \
 	../Sources_Common/Mail/Control/CConnectionManager$O \
 	../Sources_Common/Mail/Control/CMailAccountManager$O \
 	../Sources_Common/Mail/Control/CMailCheckThread$O \

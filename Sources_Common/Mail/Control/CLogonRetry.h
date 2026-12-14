@@ -1,0 +1,91 @@
+/*
+    Copyright (c) 2026 Mulberry contributors. All rights reserved.
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+*/
+
+// Accounts started without network, tried again (no GUI).
+//
+// An account set to log on at start (mail, calendar, contacts) whose start
+// fails for a network reason (the network not up yet after a boot or a
+// wake: no route, refused, timed out, name lookup to try again, OAuth2 token
+// request without network) is not shown an alert: the status line says it,
+// and the start is tried again after 30 s, 1, 2 then every 5 min, for 30 min
+// in all; the last try shows the usual alert.  Other failures (credentials,
+// certificates, a cancelled sign-in) are shown at once, as before.  The
+// start's logon runs on the main thread, as the first one did.
+//
+// The error display asks QuietNetworkError() (or QuietNetworkFailure() for
+// a failure classified by its caller): within a StAttempt, a network
+// failure is recorded there and not shown.
+
+#ifndef __CLOGONRETRY__MULBERRY__
+#define __CLOGONRETRY__MULBERRY__
+
+#include "cdstring.h"
+
+#include <exception>
+#include <functional>
+
+class CINETProtocol;
+
+class CLogonRetry
+{
+public:
+	// Around a start (main thread): network failures recorded, not shown
+	class StAttempt
+	{
+	public:
+		StAttempt();
+		~StAttempt();
+		StAttempt(const StAttempt&) = delete;
+		StAttempt& operator=(const StAttempt&) = delete;
+
+		bool NetworkFailed() const
+			{ return mNetworkFailed; }
+
+	private:
+		friend class CLogonRetry;
+		StAttempt*	mPrevious;
+		bool		mNetworkFailed;
+	};
+
+	// A network failure of this kind (TCP failure or timeout, no route,
+	// refused, reset, name lookup to try again)
+	static bool IsNetworkError(const std::exception& ex);
+
+	// From the error display: true when a StAttempt records this network
+	// error (not shown)
+	static bool QuietNetworkError(const std::exception& ex);
+
+	// The same for a failure its caller knows is a network one (an OAuth2
+	// token request without network)
+	static bool QuietNetworkFailure();
+
+	// After a start that failed for a network reason: start() is called
+	// again later, from Poll(), until proto is logged on (start() logs it
+	// on, and does what follows a logon at start).  name: for the status line.
+	static void Schedule(CINETProtocol* proto, const cdstring& name, std::function<void()> start);
+
+	// The protocol deleted: nothing more for it
+	static void Cancel(CINETProtocol* proto);
+
+	// Idle time, main thread (CMailControl::SpendTime)
+	static void Poll();
+
+	// The pauses before each try (seconds) and the time tried in all; the
+	// debug switch MULBERRY_LOGON_RETRY_SCALE divides them (tests)
+	static const unsigned long cTotalSeconds = 30 * 60;
+};
+
+#endif

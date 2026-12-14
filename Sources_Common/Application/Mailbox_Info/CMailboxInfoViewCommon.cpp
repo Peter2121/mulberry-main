@@ -1126,9 +1126,14 @@ bool CMailboxInfoView::Substitute(CMbox* anMbox, bool select, bool is_search)
 	if (!old_mbox)
 		select = true;
 
+	// A tab added for it here (removed again if the opening fails)
+	bool added_tab = false;
+
 	// Protect against failure that could leave this window in indeterminate state
 	try
 	{
+		const bool was_substitute = IsSubstitute(anMbox);
+
 		// Must open the new mailbox (NB May already have been opened by search engine)
 		// but not if its already a substitute mailbox as we already have it open
 		// 20-Feb-2000 CD: added check for open mailbox to prevent connection leak with searches
@@ -1137,7 +1142,7 @@ bool CMailboxInfoView::Substitute(CMbox* anMbox, bool select, bool is_search)
 		//				   already being viewed in 3-pane window. Also check whether it was open prior
 		//				   to opening it again so we can determine whether filter action is required
 		bool was_open = false;
-		if (!IsSubstitute(anMbox))
+		if (!was_substitute)
 		{
 			was_open = anMbox->OpenIfOpen();
 			if (!was_open)
@@ -1154,10 +1159,23 @@ bool CMailboxInfoView::Substitute(CMbox* anMbox, bool select, bool is_search)
 		// Must do this after opening mailbox so redisplay is blocked while messages are being recached
 		SetOpen();
 
+		// Its new tab added and selected before the first load of its list
+		// (a sort may fetch every envelope, seconds): the tab and the title
+		// above the list change together
+		if (select && !was_substitute)
+		{
+			OpenSubstitute(anMbox, false);
+			unsigned long index = GetSubstituteIndex(anMbox);
+			mSubsList.at(index).mLastAccess = mSubstituteAccess++;
+			Broadcast_Message(eBroadcast_SelectSubstitute, &index);
+			mSubstituteIndex = index;
+			added_tab = true;
+		}
+
 		// Init it if not already a substitute and being selected
 		if (select)
 		{
-			if (IsSubstitute(anMbox))
+			if (was_substitute)
 			{
 				// Reset to existing mbox
 				ResetMbox(anMbox);
@@ -1178,12 +1196,29 @@ bool CMailboxInfoView::Substitute(CMbox* anMbox, bool select, bool is_search)
 		if (!was_open)
 			CPreferences::sPrefs->GetFilterManager()->OpenMailbox(anMbox);
 		
-		// Now force display update from substitute info
-		OpenSubstitute(anMbox, select);
+		// Now force display update from substitute info (a tab added above
+		// is done)
+		if (!added_tab)
+			OpenSubstitute(anMbox, select);
 	}
 	catch (...)
 	{
 		CLOG_LOGCATCH(...);
+
+		// The tab added for it removed (not selected: the previous one is
+		// selected again below)
+		if (added_tab)
+		{
+			mSubstituteIndex = ULONG_MAX;
+			try
+			{
+				CloseSubstitute(anMbox);
+			}
+			catch (...)
+			{
+				CLOG_LOGCATCH(...);
+			}
+		}
 
 		// Got here because mbox failed to open
 		if (anMbox->IsOpen())

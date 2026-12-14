@@ -23,6 +23,7 @@
 
 #include "CTimingLog.h"
 #include "CINETCommon.h"
+#include "CLogonRetry.h"
 #include "CINETProtocol.h"
 
 #include "CAdbkProtocol.h"
@@ -758,7 +759,16 @@ void CINETClient::Logon()
 					 (token.source == COAuth2Manager::eRefreshed) ? "(refreshed)" :
 					 (token.source == COAuth2Manager::eSignedIn) ? "(new sign-in)" : "(from memory)"));
 			if (token.status != COAuth2Manager::eOK)
-				OAuth2LogonFailure(token.message.c_str(), token.status == COAuth2Manager::eCancelled);
+			{
+				// Cancelled by the user: not tried again (C1); without network
+				// at an account's start: tried again later, not shown
+				const bool cancelled = (token.status == COAuth2Manager::eCancelled);
+				if (cancelled)
+					mLogonCancelled = true;
+				const bool network = (token.error.kind == oauth2::TokenError::Kind::Network) ||
+										(token.error.kind == oauth2::TokenError::Kind::Timeout);
+				OAuth2LogonFailure(token.message.c_str(), cancelled || (network && CLogonRetry::QuietNetworkFailure()));
+			}
 			mOAuth2Token = token.access_token;
 
 			// For the log: where the token came from, and a fingerprint (not
@@ -854,8 +864,6 @@ void CINETClient::ForgetOAuth2Token()
 // authentication failure is (not when silent: a sign-in the user cancelled)
 void CINETClient::OAuth2LogonFailure(const cdstring& message, bool silent)
 {
-	if (silent)
-		mLogonCancelled = true;
 	ForgetOAuth2Token();
 	mLastResponse.code = cTagNO;
 	mLastResponse.tag_msg = message;
@@ -2852,6 +2860,11 @@ void CINETClient::INETDisplayError(CINETException& ex, const char* err_id, const
 // Handle an error condition
 void CINETClient::INETDisplayError(CTCPException& ex, const char* err_id, const char* nobad_id)
 {
+	// An account's start without network: tried again later, not shown
+	// (CLogonRetry)
+	if (CLogonRetry::QuietNetworkError(ex))
+		return;
+
 	// Get Error context
 	cdstring err_context;
 	INETGetErrorContext(err_context);

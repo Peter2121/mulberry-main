@@ -145,6 +145,7 @@ public:
 	void OpenProtocol(CMboxProtocol* proto);			// Open protocol
 	void StartProtocol(CMboxProtocol* proto, bool silent = true);			// Start protocol
 	void StartedProtocol(CMboxProtocol* proto);			// Started protocol
+	void RestoreTabsOf(CMboxProtocol* proto);			// Its 3-pane tabs, after a start tried again
 	void StopProtocol(CMboxProtocol* proto);			// Stop protocol
 
 	void MoveProtocol(long old_index, long new_index);	// Move protocol
