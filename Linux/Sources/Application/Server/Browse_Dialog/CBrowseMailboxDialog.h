@@ -25,6 +25,8 @@
 // Type
 class CMbox;
 class CMboxList;
+class CMboxProtocol;
+class cdstring;
 class CServerBrowseTable;
 class JXTextButton;
 class JXTextCheckbox;
@@ -37,6 +39,9 @@ public:
 
 	static bool	PoseDialog(bool open_mode, bool sending, CMbox*& mbox, bool& set_as_default);
 	static bool	PoseDialog(CMboxList& mbox_list);
+
+	// A mailbox of one account (all when proto is NULL), with this title
+	static bool	PoseDialog(const cdstring& title, CMboxProtocol* proto, CMbox*& mbox);
 
 protected:
 	bool					mSending;

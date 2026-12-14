@@ -320,10 +320,15 @@ bool CAuthPlugin::DoAuthentication(const CAuthenticator* acct_auth,
 			done = true;
 			break;
 		case CAuthPlugin::eAuthSendDataToServer:
-			// Send to server
+			// Send to server; logged: its length only (made from the password)
 			stream << buffer << net_endl << std::flush;
 			if (CLog::AllowAuthenticationLog())
-				log.LogEntry(buffer);
+			{
+				cdstring entry = "<redacted ";
+				entry += cdstring(static_cast<unsigned long>(::strlen(buffer)));
+				entry += " bytes>";
+				log.LogEntry(entry);
+			}
 			
 			// Get another line
 			read_more = true;

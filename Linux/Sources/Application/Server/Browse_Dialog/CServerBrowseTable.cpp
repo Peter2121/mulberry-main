@@ -163,7 +163,8 @@ void CServerBrowseTable::ResetTable()
 	// Resolve mailbox
 	CMbox* select = GetLastBrowsed().ResolveMbox();
 
-	if (!select)
+	// Only one of the account shown (a single account)
+	if (!select || (mSingle && (select->GetProtocol() != GetSingleServer())))
 		return;
 
 	unsigned long woRow = (!mSingle ?

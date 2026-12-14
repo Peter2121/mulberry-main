@@ -69,7 +69,8 @@ public:
 	static bool NewDraft(const CMboxProtocol* acct);
 	static bool NewDraft(CAddressList* to = NULL, CAddressList* cc = NULL, CAddressList* bcc = NULL);
 	static bool NewDraft(CAddressList* to, CAddressList* cc, CAddressList* bcc,
-							const cdstring& subject, const cdstring& body, const cdstrvect& files, const CIdentity* id = NULL);
+							const cdstring& subject, const cdstring& body, const cdstrvect& files, const CIdentity* id = NULL,
+							const CMboxProtocol* acct = NULL);
 
 	static bool CopyMessage(CMbox* from, CMbox* to, ulvector* nums, bool delete_after);
 	static void ImportICSFile(const cdstring& path);

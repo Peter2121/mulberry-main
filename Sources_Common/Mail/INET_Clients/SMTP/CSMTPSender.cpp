@@ -2057,9 +2057,9 @@ void CSMTPSender::SMTPAuthenticate()
 				// Use host machines canonical name/ip name for domain
 				mStream << AUTHPLAIN << b64 << CRLF << std::flush;
 
-				// Write to log file
+				// Write to log file: the credentials never
 				if (mAllowLog && mLog.DoLog())
-					*mLog.GetLog() << AUTHPLAIN << b64 << os_endl << std::flush;
+					*mLog.GetLog() << AUTHPLAIN << "<redacted " << (unsigned long) b64.length() << " bytes>" << os_endl << std::flush;
 
 				// Get response
 				mMailState = cSMTPWaitingAuthResponse;
@@ -2097,9 +2097,9 @@ void CSMTPSender::SMTPAuthenticate()
 				b64.steal(::base64_encode(reinterpret_cast<const unsigned char*>(buffer.c_str()), buffer.length()));
 				mStream << b64 << CRLF << std::flush;
 
-				// Write to log file
+				// Write to log file: the password never
 				if (mAllowLog && mLog.DoLog())
-					*mLog.GetLog() << b64 << os_endl << std::flush;
+					*mLog.GetLog() << "<redacted " << (unsigned long) b64.length() << " bytes>" << os_endl << std::flush;
 				
 				// Wait for success response
 				SMTPReceiveData();

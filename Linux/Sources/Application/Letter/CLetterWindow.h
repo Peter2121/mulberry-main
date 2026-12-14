@@ -93,14 +93,13 @@ public:
 	static bool OpenDraft(const char* fpath);
 	static bool	WindowExists(const CLetterWindow* wnd);	// Check for window
 
-	virtual void			SaveTemporary();
+	virtual void			SaveTemporary(bool to_server = true);	// false: only the recovery copy
 	static  unsigned long	SaveAllTemporary();
 	virtual void			DeleteTemporary();
 	static	void			ReadTemporary();
 	static	void			MakeTemporary(const cdstring& path, unsigned long ctr);
 	virtual	void			Perform(const Time delta, Time* maxSleepTime);
 	void			ResetAutoSaveTimer();
-	void			PauseAutoSaveTimer(bool pause);
 
 
 	CLetterDoc* GetDocument()
@@ -186,6 +185,8 @@ public:
 	void 	SetSubject(const cdstring& text);					// Set Subject
 	void 	GetSubject(cdstring& text) const;					// Get Subject
 	void 	SetFiles(const cdstrvect& files);					// Set files
+	void	SetDraftAccount(const cdstring& acct)				// The account it was created from (its Drafts folder)
+		{ mDraftAccount = acct; }
 	void 	SetiTIP(const cdstring& subject,
 					const cdstring& description,
 					CDataAttachment* attach,
@@ -265,6 +266,7 @@ public:
 	void	OnFileSaveAs();
 	bool	DoFileSave();
 	void	DoMailboxSave();
+	CMbox*	GetDraftsFolder();							// The Drafts folder to save to, asked when not known
 	void	OnFileImport();
 
 	void	OnEditUndo();
@@ -398,7 +400,12 @@ private:
 	bool					mMarkSaved;							// Has been saved at least once
 	unsigned long			mLastDraftUID;						// UID of last saved server draft
 	cdstring				mLastDraftMbox;						// Mailbox of last saved server draft
+	cdstring				mDraftAccount;						// Account it was created from
+	cdstring				mDraftsChosen;						// Drafts folder chosen for it (no account found)
 	time_t					mLastServerSaveTime;				// Time of last server draft save
+	cdstring				mBaselineText;						// The letter as set up (AutoSaveText)
+	cdstring				mServerSavedText;					// Its copy on the server (AutoSaveText)
+	cdstring				mTemporaryText;						// Its recovery copy (AutoSaveText)
 	bool					mExternalEdit;						// In external edit mode
 	char*					mBounceHeader;						// Bouncing message's header
 	static cdstring			sLastAppendTo;						// Cache last selected append to
@@ -421,7 +428,8 @@ private:
 	void	CopyNow(CMbox* mbox, bool option_key);		// Copy it to mailbox now
 	
 	void	DraftSaved();								// Draft was saved in some fashion
-	void	AutoSaveToServer();							// Auto-save draft to server (RFC 8508)
+	cdstring	AutoSaveText() const;					// The letter as auto-save compares it
+	void	AutoSaveToServer(const cdstring& text);		// Auto-save draft to server (RFC 8508)
 			
 	bool	MissingAttachments();						// Check for missing attachments
 	bool	UnencryptedSend();							// Check for unencrypted send of originally encrypted content

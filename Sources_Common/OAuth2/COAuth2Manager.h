@@ -89,8 +89,8 @@ public:
 		std::vector<std::string>	required_scopes;
 		// The service, for messages: "mail", "calendar", "contacts"
 		std::string					service;
-		// Why a sign-in is asked (shown before it, with Sign In and Cancel);
-		// empty: none, the sign-in starts at once
+		// Why a sign-in is asked: the question shown before it, with Sign In
+		// and Cancel; empty: none, the sign-in starts at once
 		std::string					sign_in_reason;
 	};
 

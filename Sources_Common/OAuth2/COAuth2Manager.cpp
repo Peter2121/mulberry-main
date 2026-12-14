@@ -370,7 +370,8 @@ COAuth2Manager::Result COAuth2Manager::Obtain(Entry& entry, const Request& reque
 		if (interactive)
 		{
 			Request asked = request;
-			asked.sign_in_reason = text;
+			asked.sign_in_reason = text + "\n\nSign in again, and allow every access on " +
+				ProviderName(request.provider) + "'s page?";
 			return SignIn(entry, asked, scopes_key, stop);
 		}
 		return Failure(eScopeNotGranted, text);

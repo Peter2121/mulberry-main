@@ -19,6 +19,9 @@
 
 #include "CLetterWindow.h"
 
+#include "CDraftsFolder.h"
+#include "CBrowseMailboxDialog.h"
+
 #include "CAddressList.h"
 #include "CAddressBookManager.h"
 #include "CAdminLock.h"
@@ -101,6 +104,8 @@
 #include <JSimpleProcess.h>
 
 #include <algorithm>
+#include <sstream>
+#include <string>
 
 //const int cWindowWidth = 575;
 const int cWindowWidth = 875;
@@ -478,15 +483,10 @@ void CLetterWindow::Activate()
 
 void CLetterWindow::WindowFocussed(JBoolean focussed)
 {
-	if (focussed)
-	{
-		PauseAutoSaveTimer(false);
-	}
-	else
-	{
+	// Left: saved now; the timer keeps running (a server save held back by
+	// its 5 min minimum goes out when they are up)
+	if (!focussed)
 		SaveTemporary();
-		PauseAutoSaveTimer(true);
-	}
 }
 
 // O T H E R  M E T H O D S ____________________________________________________________________________
@@ -498,7 +498,7 @@ const char* cTemporaryDraftName = "MulberryDraft";
 const char* cTemporaryDraftExtension = ".mbd";
 const char* cRecoveredDraftName = "Recovered Draft ";
 
-void CLetterWindow::SaveTemporary()
+void CLetterWindow::SaveTemporary(bool to_server)
 {
 	// Only if allowed by preferences and admin
 	if (CAdminLock::sAdminLock.mNoLocalDrafts || ((CPreferences::sPrefs != NULL) && !CPreferences::sPrefs->mAutoSaveDrafts.GetValue()))
@@ -508,6 +508,22 @@ void CLetterWindow::SaveTemporary()
 
 	try
 	{
+		const cdstring text = AutoSaveText();
+
+		// To the server first, so that the recovery copy has its UID
+		const unsigned long old_uid = mLastDraftUID;
+		const cdstring old_mbox = mLastDraftMbox;
+		if (to_server)
+			AutoSaveToServer(text);
+
+		// The recovery copy: only when the letter or its server copy changed
+		if (!mTemporary.empty() && (text == mTemporaryText) &&
+			(old_uid == mLastDraftUID) && (old_mbox == mLastDraftMbox))
+		{
+			ResetAutoSaveTimer();
+			return;
+		}
+
 		// Find temporary folder
 		cdstring dir = CConnectionManager::sConnectionManager.GetSafetySaveDraftDirectory();
 
@@ -524,10 +540,6 @@ void CLetterWindow::SaveTemporary()
 				break;
 		}
 
-		// Auto-save to server first so mLastDraftUID is set
-		// before the local file captures it
-		AutoSaveToServer();
-
 		// Create new file (includes draft UID for crash recovery)
 		WriteFile(newTemporary, kTrue);
 
@@ -536,6 +548,7 @@ void CLetterWindow::SaveTemporary()
 
 		// Assign temporary file
 		mTemporary = newTemporary;
+		mTemporaryText = text;
 
 		// Reset timer
 		ResetAutoSaveTimer();
@@ -656,14 +669,30 @@ void CLetterWindow::ResetAutoSaveTimer()
 	mAutoSaveTime = ::time(NULL);
 }
 
-void CLetterWindow::PauseAutoSaveTimer(bool pause)
+// The letter as auto-save compares it: the recovery text without the server
+// copy's UID (it changes with each server save), and its parts' count (the
+// attachments are not in the text)
+cdstring CLetterWindow::AutoSaveText() const
 {
-	if (pause)
+	std::ostringstream output;
+	WriteTextFile(output, kTrue);
+	std::string text = output.str();
+
+	const char* uid_headers[] = { cHDR_XMULBERRY_DRAFTUID, cHDR_XMULBERRY_DRAFTMBOX };
+	for(const char* header : uid_headers)
 	{
-		CMulberryApp::sApp->RemoveIdleTask(this);
+		const std::string::size_type pos = text.find(std::string(os_endl) + header);
+		if (pos != std::string::npos)
+		{
+			const std::string::size_type end = text.find(os_endl, pos + 1);
+			text.erase(pos, (end != std::string::npos) ? end - pos : std::string::npos);
+		}
 	}
-	else
-		CMulberryApp::sApp->InstallIdleTask(this);
+
+	text += os_endl;
+	text += "Parts: ";
+	text += std::to_string(mBody ? mBody->CountParts() : 0UL);
+	return cdstring(text);
 }
 
 // Called during idle
@@ -844,7 +873,18 @@ void CLetterWindow::PostSetMessage(const CIdentity* id)
 
 	// Make sure window items are not dirty
 	SetDirty(false);
-	
+
+	// The letter as set up (empty, signature, quote): not a draft for the
+	// server until changed
+	try
+	{
+		mBaselineText = AutoSaveText();
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+	}
+
 	// Force main toolbar to update
 	mView->RefreshToolbar();
 	
@@ -2593,7 +2633,6 @@ void CLetterWindow::OnFileSave()
 			if (CSaveDraftDialog::PoseDialog(details, !CAdminLock::sAdminLock.mNoLocalDrafts))
 			{
 				mSaveToMailbox = !details.mFile;
-				mMailboxSave = details.mMailboxName;
 				if (mSaveToMailbox)
 					DoMailboxSave();
 				else
@@ -2614,7 +2653,6 @@ void CLetterWindow::OnFileSaveAs()
 		break;
 
 	case eSaveDraftToMailbox:
-		mMailboxSave = CPreferences::sPrefs->mSaveMailbox.GetValue();
 		DoMailboxSave();
 		break;
 
@@ -2624,7 +2662,6 @@ void CLetterWindow::OnFileSaveAs()
 			if (CSaveDraftDialog::PoseDialog(details, !CAdminLock::sAdminLock.mNoLocalDrafts))
 			{
 				mSaveToMailbox = !details.mFile;
-				mMailboxSave = details.mMailboxName;
 				if (mSaveToMailbox)
 					DoMailboxSave();
 				else
@@ -2645,7 +2682,6 @@ bool CLetterWindow::DoFileSave()
 		return true;
 
 	case eSaveDraftToMailbox:
-		mMailboxSave = CPreferences::sPrefs->mSaveMailbox.GetValue();
 		DoMailboxSave();
 		return true;
 
@@ -2663,40 +2699,68 @@ bool CLetterWindow::DoFileSave()
 	}
 }
 
-// Save to a mailbox
+// Save to the account's Drafts folder
 void CLetterWindow::DoMailboxSave()
 {
-	CMbox* mbox = NULL;
-
-	// Must have a mailbox name
-	if (mMailboxSave.empty())
-	{
-	}	
-	// Resolve mailbox name
-	else if (mMailboxSave == "\1")
-	{
-		// Fake mailbox popup choice to do browse dialog - always return if cancelled
-		const int cPopupChoose = 1;
-		if (!CCopyToMenu::GetPopupMbox(mHeader->mCopyTo, false, cPopupChoose, mbox, true))
-			return;
-	}
-	else
-	{
-		// Resolve mailbox name
-		mbox = CMailAccountManager::sMailAccountManager->FindMboxAccount(mMailboxSave);		
-	}
-
-	// Force mailbox choice if mailbox is missing
+	CMbox* mbox = GetDraftsFolder();
 	if (!mbox)
-	{
-		// Fake mailbox popup choice to do browse dialog - return if cancelled
-		const int cPopupChoose = 1;
-		if (!CCopyToMenu::GetPopupMbox(mHeader->mCopyTo, false, cPopupChoose, mbox, true))
-			return;
-	}
+		return;
 
 	// Do copy, always as draft
 	CopyNow(mbox, !CPreferences::sPrefs->mAppendDraft.GetValue());
+}
+
+// The Drafts folder of the draft's account (CDraftsFolder): the account
+// logged on when it is not; asked only when it has none (stored in the
+// account), or when no account is found (kept for this draft)
+CMbox* CLetterWindow::GetDraftsFolder()
+{
+	// Chosen for this draft before
+	if (!mDraftsChosen.empty())
+	{
+		CMbox* chosen = CMailAccountManager::sMailAccountManager->FindMboxAccount(mDraftsChosen);
+		if (chosen)
+			return chosen;
+	}
+
+	CMboxProtocol* proto = CDraftsFolder::FindAccount(mLastDraftMbox, mMsgs, mDraftAccount, GetIdentity());
+	if (proto)
+	{
+		// Logged on as opening one of its mailboxes would (a failure is shown)
+		if (!proto->IsLoggedOn())
+		{
+			try
+			{
+				CMailAccountManager::sMailAccountManager->StartProtocol(proto);
+			}
+			catch (...)
+			{
+				CLOG_LOGCATCH(...);
+			}
+			if (!proto->IsLoggedOn())
+				return NULL;
+		}
+
+		CMbox* drafts = CDraftsFolder::FindFolder(proto);
+		if (drafts)
+			return drafts;
+
+		// None configured, none on the server: asked once
+		cdstring title("Drafts Folder for ");
+		title += proto->GetAccountName();
+		if (!CBrowseMailboxDialog::PoseDialog(title, proto, drafts))
+			return NULL;
+		if (drafts->GetProtocol() == proto)
+			CDraftsFolder::Store(drafts);
+		return drafts;
+	}
+
+	// No account for this draft: asked, for this draft only
+	CMbox* drafts = NULL;
+	if (!CBrowseMailboxDialog::PoseDialog(cdstring("Drafts Folder"), NULL, drafts))
+		return NULL;
+	mDraftsChosen = drafts->GetAccountName();
+	return drafts;
 }
 
 // Command handlers

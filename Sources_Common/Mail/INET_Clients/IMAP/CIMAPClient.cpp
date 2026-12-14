@@ -3663,10 +3663,17 @@ bool CIMAPClient::HandleTryCreate(CMbox* mbox_to)
 
 // Handle SELECT NO by offering to create the mailbox.
 // Covers the case where another client deleted a mailbox while
-// Mulberry still has it in the hierarchy list.
+// Mulberry still has it in the hierarchy list.  Only when the server says
+// the mailbox does not exist ([NONEXISTENT], RFC 5530, or [TRYCREATE]):
+// any other refusal (Microsoft's "Server Unavailable. 15", rights, an
+// overloaded server) is shown as it is.  Never INBOX: it always exists.
 bool CIMAPClient::HandleSelectCreate(CMbox* mbox)
 {
 	if (mLastResponse.code != cTagNO)
+		return false;
+	if (!mLastResponse.FindTagged(cNONEXISTENT) && !mLastResponse.FindTagged(cTRYCREATE))
+		return false;
+	if (!::strcmpnocase(mbox->GetName(), cINBOX))
 		return false;
 
 	cdstring mbox_name = mbox->GetName();

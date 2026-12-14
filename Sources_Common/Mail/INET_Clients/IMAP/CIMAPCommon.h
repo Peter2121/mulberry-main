@@ -28,6 +28,7 @@ extern const tcp_port cIMAPServerPort_SSL;
 // Response Messages
 extern const char* cPERMANENTFLAGS;
 extern const char* cTRYCREATE;
+extern const char* cNONEXISTENT;					// RFC 5530
 extern const char* cTOOBIG;
 extern const char* cUIDVALIDITY;
 extern const char* cUIDNEXT;

@@ -19,7 +19,6 @@
 
 #include "CSaveDraftDialog.h"
 
-#include "CMailboxPopup.h"
 #include "CMulberryApp.h"
 #include "CMulberryCommon.h"
 
@@ -44,7 +43,6 @@ CSaveDraftDialog::CSaveDraftDialog(JXDirector* supervisor)
 	mGroup = NULL;
 	mFile = NULL;
 	mMailbox = NULL;
-	mMailboxPopup = NULL;
 	mOKBtn = NULL;
 	mCancelBtn = NULL;
 }
@@ -76,14 +74,9 @@ void CSaveDraftDialog::OnCreate()
     assert( mFile != NULL );
 
     mMailbox =
-        new JXTextRadioButton(eMailboxRadio, "Save to Mailbox:", mGroup,
-                    JXWidget::kHElastic, JXWidget::kVElastic, 5,30, 120,20);
+        new JXTextRadioButton(eMailboxRadio, "Save to the Account's Drafts Folder", mGroup,
+                    JXWidget::kHElastic, JXWidget::kVElastic, 5,30, 260,20);
     assert( mMailbox != NULL );
-
-    mMailboxPopup =
-        new CMailboxPopup( false, mGroup,
-                    JXWidget::kHElastic, JXWidget::kVElastic, 125,25, 250,25);
-    assert( mMailboxPopup != NULL );
 
     mOKBtn =
         new JXTextButton("Save", obj1,
@@ -101,31 +94,6 @@ void CSaveDraftDialog::OnCreate()
 
 	window->SetTitle("Save Draft");
 	SetButtons(mOKBtn, mCancelBtn);
-
-	ListenTo(mGroup);
-}
-
-// Respond to clicks in the icon buttons
-void CSaveDraftDialog::Receive(JBroadcaster* sender, const Message& message)
-{
-	if (sender == mGroup && message.Is(JXRadioGroup::kSelectionChanged))
-	{
-		const JXRadioGroup::SelectionChanged* info =
-			dynamic_cast<const JXRadioGroup::SelectionChanged*>(&message);
-		assert(info != NULL);
-		switch (info->GetID())
-		{
-		case eFileRadio:
-			mMailboxPopup->Deactivate();
-			return;
-		case eMailboxRadio:
-			mMailboxPopup->Activate();
-			return;
-		}				
-	}
-		
-	CDialogDirector::Receive(sender, message);
-	return;
 }
 
 // Set the dialogs info
@@ -134,10 +102,6 @@ void CSaveDraftDialog::SetDetails(bool allow_file)
 	mGroup->SelectItem((allow_file && sDetails.mFile) ? eFileRadio : eMailboxRadio);
 	if (!allow_file)
 		mFile->Deactivate();
-
-	if (sDetails.mFile)
-		mMailboxPopup->Deactivate();
-	mMailboxPopup->SetSelectedMbox(sDetails.mMailboxName, sDetails.mMailboxName.empty(), sDetails.mMailboxName == "\1");
 }
 
 // Set the dialogs info
@@ -147,10 +111,6 @@ bool CSaveDraftDialog::GetDetails()
 
 	sDetails.mFile = (mGroup->GetSelectedItem() == eFileRadio);
 
-	// Only resolve mailbox name if saving to a mailbox
-	if (!sDetails.mFile)
-		mMailboxPopup->GetSelectedMboxName(sDetails.mMailboxName, true);
-	
 	return result;
 }
 
@@ -165,7 +125,6 @@ bool CSaveDraftDialog::PoseDialog(SSaveDraft& details, bool allow_file)
 	{
 		bool result = dlog->GetDetails();
 		details.mFile = sDetails.mFile;
-		details.mMailboxName = sDetails.mMailboxName;
 		dlog->Close();
 		return result;
 	}

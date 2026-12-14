@@ -1163,7 +1163,7 @@ void CPOP3Client::DoPASS(const cdstring& pass)
 	INETStartSend(NULL, NULL, NULL);
 	INETSendString(cPASS);
 	INETSendString(cSpace);
-	INETSendString(pass);
+	INETSendSecret(pass);		// Never logged
 	INETFinishSend();
 }
 
@@ -1188,7 +1188,7 @@ void CPOP3Client::DoAPOP(const cdstring& user, const cdstring& pass)
 	INETSendString(cSpace);
 	INETSendString(user);
 	INETSendString(cSpace);
-	INETSendString(digest);
+	INETSendSecret(digest);		// Made from the password: never logged
 	INETFinishSend();
 }
 

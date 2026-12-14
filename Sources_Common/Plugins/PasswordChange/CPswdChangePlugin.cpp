@@ -200,6 +200,26 @@ bool CPswdChangePlugin::DoPswdChange(const CINETAccount* acct)
 		return (DoIt() != ePswdChangeError);
 }
 
+namespace
+{
+
+// A line sent to a password change server, for the log: its first word (the
+// command: "user", "pass", "newpass") and the length of the rest, which may
+// be a password
+cdstring RedactedLine(const char* line)
+{
+	const char* space = ::strchr(line, ' ');
+	if (space == NULL)
+		return cdstring(line);
+	cdstring entry(line, space - line);
+	entry += " <redacted ";
+	entry += cdstring(static_cast<unsigned long>(::strlen(space + 1)));
+	entry += " bytes>";
+	return entry;
+}
+
+} // namespace
+
 void CPswdChangePlugin::ProcessPswdChange(CTCPStream& stream, CLog& log, char* buffer, size_t buflen)
 {
 	bool result = true;
@@ -231,7 +251,7 @@ void CPswdChangePlugin::ProcessPswdChange(CTCPStream& stream, CLog& log, char* b
 		case CPswdChangePlugin::ePswdChangeSendData:		// Send to server
 			stream << buffer << net_endl << std::flush;
 			if (CLog::AllowAuthenticationLog())
-				log.LogEntry(buffer);
+				log.LogEntry(RedactedLine(buffer));
 			break;
 		case CPswdChangePlugin::ePswdChangeGetData:			// Get from server
 			stream.qgetline(buffer, buflen);
@@ -241,7 +261,7 @@ void CPswdChangePlugin::ProcessPswdChange(CTCPStream& stream, CLog& log, char* b
 		case CPswdChangePlugin::ePswdChangeSendGetData:		// Send to server, then get from server
 			stream << buffer << net_endl << std::flush;
 			if (CLog::AllowAuthenticationLog())
-				log.LogEntry(buffer);
+				log.LogEntry(RedactedLine(buffer));
 			stream.qgetline(buffer, buflen);
 			if (CLog::AllowAuthenticationLog())
 				log.LogEntry(buffer);

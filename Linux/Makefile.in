@@ -426,6 +426,7 @@ OBJS = \
 	Sources/Application/Message/CMDNPromptDialog$O \
 	Sources/Application/Letter/CLetterWindow$O \
 	../Sources_Common/Application/Letter/CLetterWindowCommon$O \
+	../Sources_Common/Application/Letter/CDraftsFolder$O \
 	Sources/Application/Letter/CLetterHeaderView$O \
 	Sources/Application/Letter/CLetterView$O \
 	Sources/Application/Letter/CLetterToolbar$O \

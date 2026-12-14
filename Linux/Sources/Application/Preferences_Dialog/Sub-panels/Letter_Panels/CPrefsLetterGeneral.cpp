@@ -163,8 +163,8 @@ void CPrefsLetterGeneral::OnCreate()
     assert( mSaveToFile != NULL );
 
     mSaveToMailbox =
-        new JXTextRadioButton(1, "Always Save to Mailbox", mSaveGroup,
-                    JXWidget::kHElastic, JXWidget::kVElastic, 5,27, 170,20);
+        new JXTextRadioButton(1, "Always Save to the Account's Drafts Folder", mSaveGroup,
+                    JXWidget::kHElastic, JXWidget::kVElastic, 5,27, 290,20);
     assert( mSaveToMailbox != NULL );
 
     mSaveToMailboxName =
@@ -203,6 +203,10 @@ void CPrefsLetterGeneral::OnCreate()
     assert( obj11 != NULL );
 
 // end JXLayout1
+
+	// The global save mailbox is no longer used (each account's Drafts folder)
+	mSaveToMailboxName->Hide();
+	mSaveToMailboxPopup->Hide();
 
 	if (!CMulberryApp::sApp->LoadedPrefs())
 		mSaveToMailboxPopup->Deactivate();

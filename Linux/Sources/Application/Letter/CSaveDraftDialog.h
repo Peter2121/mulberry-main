@@ -25,7 +25,6 @@
 #include "cdstring.h"
 
 // Classes
-class CMailboxPopup;
 class JXRadioGroup;
 class JXTextButton;
 class JXTextRadioButton;
@@ -35,10 +34,9 @@ class CSaveDraftDialog : public CDialogDirector
 public:
 	struct SSaveDraft
 	{
-		bool		mFile;
-		cdstring	mMailboxName;
-		
-		SSaveDraft() { mFile = true; mMailboxName = "\1"; }
+		bool		mFile;				// else: the account's Drafts folder
+
+		SSaveDraft() { mFile = true; }
 	};
 
 	enum
@@ -60,7 +58,6 @@ protected:
     JXRadioGroup*      mGroup;
     JXTextRadioButton* mFile;
     JXTextRadioButton* mMailbox;
-    CMailboxPopup*     mMailboxPopup;
     JXTextButton*      mOKBtn;
     JXTextButton*      mCancelBtn;
 
@@ -69,7 +66,6 @@ protected:
 	static SSaveDraft sDetails;
 
 	virtual void OnCreate();
-	virtual void Receive(JBroadcaster* sender, const Message& message);
 };
 
 #endif

@@ -25,6 +25,7 @@ const tcp_port cIMAPServerPort_SSL =	993;
 // Response Messages
 const char* cPERMANENTFLAGS =			"[PERMANENTFLAGS ";
 const char* cTRYCREATE =				"[TRYCREATE]";
+const char* cNONEXISTENT =				"[NONEXISTENT]";
 const char* cTOOBIG =					"[TOOBIG]";
 const char* cUIDVALIDITY =				"[UIDVALIDITY ";
 const char* cUIDNEXT =					"[UIDNEXT ";

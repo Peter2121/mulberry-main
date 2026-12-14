@@ -723,10 +723,14 @@ const unsigned long cNotConnectedLongPause = 30;
 //   sign-in (Microsoft does not attach the mailbox after a second
 //   AUTHENTICATE on the same connection);
 // - Microsoft's "User is authenticated but not connected.": with another
-//   address of the server and a new token (refreshed, never a sign-in), up
-//   to 10 connections.  The failure stays with the group of machines behind
-//   one address for a while, whatever the token (seen 2026-12-04: 10 fresh
+//   address of the server and a new token (refreshed), up to 10
+//   connections.  The failure stays with the group of machines behind one
+//   address for a while, whatever the token (seen 2026-12-04: 10 fresh
 //   tokens failed on one address, a restart on another address worked).
+//   After the 10th, a new sign-in is offered (Sign In, Cancel), then one
+//   more connection: the refreshed tokens continue one sign-in, which may
+//   be what fails (seen 2026-12-14: 10 refreshed tokens failed on 9
+//   addresses, a new sign-in worked at once).  Cancelled: nothing more shown.
 // Only the last failure is shown.
 void CINETClient::Logon()
 {
@@ -745,6 +749,7 @@ void CINETClient::Logon()
 
 	unsigned long attempt = 0;			// 0: the token in memory or refreshed, 1: refreshed, 2: signed in
 	unsigned long not_connected = 0;	// connections answered "not connected"
+	bool not_connected_sign_in = false;	// the try after every "not connected": with a new sign-in
 	while (true)
 	{
 		// The token, before connecting
@@ -787,7 +792,7 @@ void CINETClient::Logon()
 		mOAuth2Attempt = attempt;
 		mOAuth2Outcome = eOAuth2None;
 		mOAuth2RefusalFinal = true;
-		mOAuth2LastTry = (not_connected + 1 >= cNotConnectedTries);
+		mOAuth2LastTry = not_connected_sign_in;
 		try
 		{
 			LogonOnce();
@@ -830,6 +835,26 @@ void CINETClient::Logon()
 		mStream->SetDescriptor(cdstring::null_str);		// Looked up again
 		ForgetOAuth2Token();
 		++not_connected;
+		if (not_connected >= cNotConnectedTries)
+		{
+			// Every try "not connected": a new sign-in, asked first (its
+			// reason is the question), one more connection
+			attempt = 2;
+			not_connected_sign_in = true;
+			std::string question = "The server accepted the sign-in but could not open the mailbox, ";
+			question += std::to_string(cNotConnectedTries);
+			question += " times (\"";
+			question += mOAuth2NotConnectedText.c_str();
+			question += "\").\n\nSign in again in the browser now?";
+			request.sign_in_reason = question;
+			cdstring entry = "OAuth2: the server at ";
+			entry += address;
+			entry += " accepted the sign-in but could not open the mailbox; a new sign-in offered (try ";
+			entry += cdstring(not_connected + 1);
+			entry += ")";
+			mLog.LogEntry(entry);
+			continue;
+		}
 		const unsigned long seconds = (not_connected == 5) ? cNotConnectedLongPause : cNotConnectedPause;
 		cdstring entry = "OAuth2: the server at ";
 		entry += address;
@@ -1353,7 +1378,8 @@ void CINETClient::DoAnonymousAuthentication()
 // Do authentication to server directly
 void CINETClient::DoPlainAuthentication()
 {
-	// Do not allow logging password
+	// The exchange logged with Show Authentication Details only; the
+	// password never (INETSendSecret)
 	StValueChanger<bool> value(mAllowLog, CLog::AllowAuthenticationLog());
 
 	// Prevent changing status which is already set
@@ -1407,7 +1433,7 @@ void CINETClient::DoPlainAuthentication()
 		// LOGIN uid pswd
 		INETSendString(precis_uid, eQueueProcess, false);
 		INETSendString(cSpace, eQueueNoFlags, false);
-		INETSendString(precis_pwd, eQueueProcess, false);
+		INETSendSecret(precis_pwd, eQueueProcess, false);
 	}
 
 	// Use AUTH=PLAIN ahead of AUTH=LOGIN
@@ -1446,7 +1472,7 @@ void CINETClient::DoPlainAuthentication()
 			*reinterpret_cast<uint32_t*>(temp.c_str_mod()) = buflen;
 
 			// Add as buffer
-			INETSendString(temp, eQueueBuffer, false);
+			INETSendSecret(temp, eQueueBuffer, false);
 		}
 		else
 		{
@@ -1454,7 +1480,7 @@ void CINETClient::DoPlainAuthentication()
 			temp.steal(buffer.str());
 			cdstring b64;
 			b64.steal(::base64_encode(reinterpret_cast<const unsigned char*>(temp.c_str() + sizeof(uint32_t)), buflen));
-			INETSendString(b64, eQueueProcess, false);
+			INETSendSecret(b64, eQueueProcess, false);
 		}
 	}
 	
@@ -1481,7 +1507,7 @@ void CINETClient::DoPlainAuthentication()
 		// Send base64 encoded password
 		buffer = precis_pwd;
 		b64.steal(::base64_encode(reinterpret_cast<const unsigned char*>(buffer.c_str()), buffer.length()));
-		INETSendString(b64, eQueueProcess, false);
+		INETSendSecret(b64, eQueueProcess, false);
 		
 		// Fall through to finish processing in normal fashion
 	}
@@ -1684,9 +1710,16 @@ void CINETClient::DoOAuth2Authentication()
 		if (COAuth2Tokens::Manager() != NULL)
 			COAuth2Tokens::Manager()->InvalidateAccessToken(mOAuth2Provider, mOAuth2User, mOAuth2Token);
 		mOAuth2Outcome = eOAuth2NotConnected;
+		mOAuth2NotConnectedText = refusal;
 		cdstring message = "The server accepted the sign-in but could not open the mailbox, ";
-		message += cdstring(cNotConnectedTries);
-		message += " times (\"";
+		if (mOAuth2Attempt == 2)
+			message += "also after a new sign-in";
+		else
+		{
+			message += cdstring(cNotConnectedTries);
+			message += " times";
+		}
+		message += " (\"";
 		message += refusal;
 		message += "\"). Try again later.";
 		OAuth2Failure(message, !mOAuth2LastTry);
@@ -1794,6 +1827,23 @@ void CINETClient::SendSecret(const std::string& secret)
 	}
 	if (mAllowLog)
 		mLog.LogPartialEntry(("<redacted " + std::to_string(secret.size()) + " bytes>").c_str());
+}
+
+// A password, or data made from it, on the wire: the log gets its length
+// only, whatever the authentication log setting
+void CINETClient::INETSendSecret(const char* secret, int flags, bool handle_throw)
+{
+	const bool log = mAllowLog;
+	{
+		StValueChanger<bool> quiet(mAllowLog, false);
+		INETSendString(secret, flags, handle_throw);
+	}
+	if (log && (secret != NULL))
+	{
+		// A buffer: its length first (eQueueBuffer)
+		const size_t length = (flags & eQueueBuffer) ? *reinterpret_cast<const uint32_t*>(secret) : ::strlen(secret);
+		mLog.LogPartialEntry(("<redacted " + std::to_string(length) + " bytes>").c_str());
+	}
 }
 
 // Ends the OAuth2 logon: the message shown by DoAuthentication (not when

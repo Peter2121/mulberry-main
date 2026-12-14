@@ -294,6 +294,27 @@ bool CBrowseMailboxDialog::PoseDialog(bool open_mode, bool sending, CMbox*& mbox
 	return result;
 }
 
+bool CBrowseMailboxDialog::PoseDialog(const cdstring& title, CMboxProtocol* proto, CMbox*& mbox)
+{
+	mbox = NULL;
+
+	CBrowseMailboxDialog* dlog = new CBrowseMailboxDialog(JXGetApplication());
+	dlog->SetSending(false);
+	dlog->OnCreate();
+	dlog->GetWindow()->SetTitle(title.c_str());
+	dlog->SetOpenMode(false);
+	if (proto != NULL)
+		dlog->mTable->SetServer(proto);
+
+	if (dlog->DoModal(false) == kDialogClosed_OK)
+	{
+		mbox = dlog->GetSelectedMbox();
+		dlog->Close();
+	}
+
+	return (mbox != NULL) && (mbox != (CMbox*) -1L);
+}
+
 bool CBrowseMailboxDialog::PoseDialog(CMboxList& mboxes)
 {
 	bool result = false;

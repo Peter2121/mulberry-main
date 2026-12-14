@@ -19,6 +19,8 @@
 
 #include "CLetterWindow.h"
 
+#include "CDraftsFolder.h"
+
 #include "CAddress.h"
 #include "CAddressDisplay.h"
 #include "CAddressList.h"
@@ -879,7 +881,9 @@ void CLetterWindow::OnDraftSendMail()
 		// Save temporary file while maintaining dirty state
 		{
 			bool dirty = mDirty;
-			static_cast<CLetterDoc*>(GetDocument())->SaveTemporary();
+			// Not to the server's Drafts: the sent message goes to Sent, and
+			// the server draft is removed after sending
+			static_cast<CLetterDoc*>(GetDocument())->SaveTemporary(false);
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 			SetDirty(dirty);
 #elif __dest_os == __win32_os
@@ -1539,6 +1543,16 @@ void CLetterWindow::CopyNow(CMbox* mbox, bool option_key)
 			{
 				mLastDraftUID = new_uid;
 				mLastDraftMbox = mbox->GetAccountName();
+
+				// The server copy is this one now: auto-save only after a change
+				try
+				{
+					mServerSavedText = AutoSaveText();
+				}
+				catch (...)
+				{
+					CLOG_LOGCATCH(...);
+				}
 			}
 
 			// Update corresponding window if it exists
@@ -1593,62 +1607,38 @@ void CLetterWindow::DraftSaved()
 }
 
 // Auto-save draft to server via REPLACE or APPEND+delete
-void CLetterWindow::AutoSaveToServer()
+void CLetterWindow::AutoSaveToServer(const cdstring& text)
 {
 	if (!CPreferences::sPrefs->mAutoSaveDrafts.GetValue())
 		return;
 
+	// Nothing new for the server: the letter as set up (nothing written in
+	// it yet), or the copy already there
+	if ((text == mBaselineText) || (text == mServerSavedText))
+		return;
+
 	// Throttle server saves — minimum 5 minutes between saves
 	// Local disk saves are frequent (crash protection), but
-	// server saves are expensive (network round-trip, blocks UI)
+	// server saves are expensive (network round-trip, blocks UI).
+	// Held back: the auto-save timer comes back (the text still differs)
 	time_t now = ::time(NULL);
 	if (mLastServerSaveTime != 0 &&
 		::difftime(now, mLastServerSaveTime) < 300)
 		return;
 
-	// Find drafts mailbox for the compose identity's account
+	// The draft's account and its Drafts folder (CDraftsFolder): never asked,
+	// nor logged on; none: only the local save for recovery
+	if (!CMailAccountManager::sMailAccountManager)
+		return;
+	CMbox* drafts_mbox = NULL;
+	if (!mDraftsChosen.empty())
+		drafts_mbox = CMailAccountManager::sMailAccountManager->FindMboxAccount(mDraftsChosen);
+	if (!drafts_mbox)
+		drafts_mbox = CDraftsFolder::FindFolder(CDraftsFolder::FindAccount(mLastDraftMbox, mMsgs, mDraftAccount, GetIdentity()));
+	if (!drafts_mbox || !drafts_mbox->GetProtocol()->IsLoggedOn())
+		return;
 	const CIdentity* id = GetIdentity();
 	if (!id)
-		return;
-
-	// Find the mail account tied to this identity
-	CMailAccountManager* mgr = CMailAccountManager::sMailAccountManager;
-	if (!mgr)
-		return;
-
-	// Look through mail accounts for one tied to this identity
-	cdstring drafts_name;
-	for(CMailAccountList::const_iterator iter = CPreferences::sPrefs->mMailAccounts.GetValue().begin();
-		iter != CPreferences::sPrefs->mMailAccounts.GetValue().end(); iter++)
-	{
-		if ((*iter)->GetTieIdentity() &&
-			(*iter)->GetTiedIdentity() == id->GetIdentity() &&
-			!(*iter)->GetDraftsMailbox().empty())
-		{
-			drafts_name = (*iter)->GetDraftsMailbox();
-			break;
-		}
-	}
-
-	// If no tied account with drafts, try the first account with a drafts mailbox
-	if (drafts_name.empty())
-	{
-		for(CMailAccountList::const_iterator iter = CPreferences::sPrefs->mMailAccounts.GetValue().begin();
-			iter != CPreferences::sPrefs->mMailAccounts.GetValue().end(); iter++)
-		{
-			if (!(*iter)->GetDraftsMailbox().empty())
-			{
-				drafts_name = (*iter)->GetDraftsMailbox();
-				break;
-			}
-		}
-	}
-
-	if (drafts_name.empty())
-		return;
-
-	CMbox* drafts_mbox = mgr->FindMboxAccount(drafts_name);
-	if (!drafts_mbox)
 		return;
 
 	try
@@ -1704,6 +1694,7 @@ void CLetterWindow::AutoSaveToServer()
 			mLastDraftUID = new_uid;
 			mLastDraftMbox = drafts_mbox->GetAccountName();
 			mLastServerSaveTime = ::time(NULL);
+			mServerSavedText = text;
 		}
 
 		delete mail_msg;

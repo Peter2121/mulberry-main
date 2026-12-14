@@ -195,6 +195,7 @@ protected:
 	EOAuth2Outcome		mOAuth2Outcome;
 	bool				mOAuth2RefusalFinal;			// A refusal ends the logon: it is shown
 	bool				mOAuth2LastTry;					// A "not connected" ends the logon: it is shown
+	cdstring			mOAuth2NotConnectedText;		// The server's words for "not connected"
 	bool				mAuthInitialClientData;			// Allows initial client data with AUTH
 	bool				mLogonCancelled = false;		// The last logon ended by the user
 	bool				mAuthBase64;					// Do Base64 encoding of AUTH data
@@ -321,6 +322,10 @@ protected:
 							bool& token_refused);
 			void	SendSecret(const std::string& secret);
 			void	OAuth2Failure(const cdstring& message, bool silent = false);
+
+	// A password, or data made from it, sent as INETSendString() does: the
+	// log gets its length only, whatever the authentication log setting
+			void	INETSendSecret(const char* secret, int flags = eQueueNoFlags, bool handle_throw = true);
 
 public:
 	virtual void	Logoff();									// Logoff from server

@@ -434,7 +434,8 @@ bool CActionManager::NewDraft(const CMbox* mbox)
 			id = &mbox->GetProtocol()->GetMailAccount()->GetAccountIdentity();
 	}
 
-	return NewDraft(NULL, NULL, NULL, subject, body, files, id);
+	// The draft belongs to the mailbox's account
+	return NewDraft(NULL, NULL, NULL, subject, body, files, id, mbox ? mbox->GetProtocol() : NULL);
 }
 
 bool CActionManager::NewDraft(const CMboxProtocol* acct)
@@ -448,7 +449,8 @@ bool CActionManager::NewDraft(const CMboxProtocol* acct)
 		// Get account specific id
 		id = &acct->GetMailAccount()->GetAccountIdentity();
 
-	return NewDraft(NULL, NULL, NULL, subject, body, files, id);
+	// The draft belongs to this account
+	return NewDraft(NULL, NULL, NULL, subject, body, files, id, acct);
 }
 
 bool CActionManager::NewDraft(CAddressList* to, CAddressList* cc, CAddressList* bcc)
@@ -460,7 +462,8 @@ bool CActionManager::NewDraft(CAddressList* to, CAddressList* cc, CAddressList* 
 }
 
 bool CActionManager::NewDraft(CAddressList* to, CAddressList* cc, CAddressList* bcc,
-								const cdstring& subject, const cdstring& body, const cdstrvect& files, const CIdentity* id)
+								const cdstring& subject, const cdstring& body, const cdstrvect& files, const CIdentity* id,
+								const CMboxProtocol* acct)
 {
 	CLetterWindow* newWindow = NULL;
 	try
@@ -477,6 +480,8 @@ bool CActionManager::NewDraft(CAddressList* to, CAddressList* cc, CAddressList* 
 				newWindow->SetText(body.c_str(), true);
 			if (files.size())
 				newWindow->SetFiles(files);
+			if (acct)
+				newWindow->SetDraftAccount(acct->GetAccountName());
 
 			newWindow->PostSetMessage(id);
 		}
