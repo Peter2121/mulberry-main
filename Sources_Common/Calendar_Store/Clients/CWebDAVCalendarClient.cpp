@@ -217,7 +217,14 @@ void CWebDAVCalendarClient::Logon()
 
 void CWebDAVCalendarClient::Logoff()
 {
-	// Nothing to do for local
+	// The connection kept open for the next request
+	CloseConnection();
+}
+
+// The account, in the timing log
+cdstring CWebDAVCalendarClient::GetTimingLabel() const
+{
+	return (GetAccount() != NULL) ? cdstring("account \"") + GetAccount()->GetName() + "\"" : http::CHTTPSession::GetTimingLabel();
 }
 
 #pragma mark ____________________________Handle Errors
@@ -1907,10 +1914,8 @@ void CWebDAVCalendarClient::DoSession(CHTTPRequestResponse* request)
 		}
 	}
 
-	// Now close it - eventually we will do keep-alive support
-
-	// Break connection with server
-	CloseConnection();
+	// The connection is kept open for the next request (HTTP/1.1 keep-alive,
+	// CHTTPSession::SendRequest): closed when idle too long, or at logoff
 }
 
 static const char* cType_HTTP = "HTTP";

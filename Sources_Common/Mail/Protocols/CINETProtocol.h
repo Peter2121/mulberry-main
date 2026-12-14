@@ -176,6 +176,7 @@ public:
 		{ sUserPswdCache.clear(); }
 	virtual void	Abort(bool silent = true,			// Porgram initiated abort
 							bool recover = false);
+			bool	LogonWasCancelled() const;			// The last logon ended by the user
 
 	virtual	void	SpendTime(bool force_tickle);		// Called during idle
 
@@ -209,6 +210,8 @@ public:
 	void			ConnectionIdle();						// Idle time processing
 	void			CloseConnection(CINETProtocol* proto);	// Close out a connection
 	void			CleanConnections();						// Remove all free connections
+	bool			HasFreeConnection();					// A free connection logged on (NewConnection takes it)
+	void			ReleaseConnection(CINETProtocol* proto);	// Out of the cache, not closed: the caller owns it
 	virtual CINETProtocol*	CloneConnection();				// Create duplicate, empty connection
 
 protected:

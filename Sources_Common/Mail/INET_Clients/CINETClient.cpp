@@ -20,6 +20,8 @@
 // This is an abstract base class that can be used with IMAP, IMSP & ACAP protocols
 
 #include "CINETClient.h"
+
+#include "CTimingLog.h"
 #include "CINETCommon.h"
 #include "CINETProtocol.h"
 
@@ -525,7 +527,12 @@ void CINETClient::Open()
 		mStream->TCPOpen();
 
 		// Set server TCP info if not already
-		LookupServer();
+		{
+			timinglog::Scope timing("net", "DNS lookup");
+			if (timinglog::Enabled() && (GetAccount() != NULL))
+				timing.SetDetails(std::string("account \"") + GetAccount()->GetName().c_str() + "\"");
+			LookupServer();
+		}
 
 		// Create buffers
 		mLineData = new char[cINETBufferLen];
@@ -722,6 +729,7 @@ const unsigned long cNotConnectedLongPause = 30;
 // Only the last failure is shown.
 void CINETClient::Logon()
 {
+	mLogonCancelled = false;
 	const bool oauth2 = OAuth2Supported() && (GetAccount()->GetAuthenticatorType() == CAuthenticator::eOAuth2);
 	COAuth2Manager::Request request;
 	if (oauth2)
@@ -741,8 +749,14 @@ void CINETClient::Logon()
 		// The token, before connecting
 		if (oauth2 && mOAuth2Token.empty())
 		{
+			timinglog::Scope token_timing("oauth2", "token");
 			const COAuth2Manager::Result token = COAuth2Tokens::TokenForLogon(request, attempt == 2,
 				[this](bool pause) { INETPauseAction(pause); });
+			if (timinglog::Enabled())
+				token_timing.SetDetails(std::string("account \"") + GetAccount()->GetName().c_str() + "\" " +
+					((token.status != COAuth2Manager::eOK) ? "(failed)" :
+					 (token.source == COAuth2Manager::eRefreshed) ? "(refreshed)" :
+					 (token.source == COAuth2Manager::eSignedIn) ? "(new sign-in)" : "(from memory)"));
 			if (token.status != COAuth2Manager::eOK)
 				OAuth2LogonFailure(token.message.c_str(), token.status == COAuth2Manager::eCancelled);
 			mOAuth2Token = token.access_token;
@@ -840,6 +854,8 @@ void CINETClient::ForgetOAuth2Token()
 // authentication failure is (not when silent: a sign-in the user cancelled)
 void CINETClient::OAuth2LogonFailure(const cdstring& message, bool silent)
 {
+	if (silent)
+		mLogonCancelled = true;
 	ForgetOAuth2Token();
 	mLastResponse.code = cTagNO;
 	mLastResponse.tag_msg = message;
@@ -899,7 +915,12 @@ void CINETClient::LogonOnce()
 		mStream->TCPOpen();
 
 		// Set server TCP info if not already
-		LookupServer();
+		{
+			timinglog::Scope timing("net", "DNS lookup");
+			if (timinglog::Enabled())
+				timing.SetDetails(std::string("account \"") + GetAccount()->GetName().c_str() + "\"");
+			LookupServer();
+		}
 
 		// Look for SSL and turn on here
 		if (mOwner && ((GetAccount()->GetTLSType() == CINETAccount::eSSL) ||
@@ -922,12 +943,24 @@ void CINETClient::LogonOnce()
 			mStream->TLSSetTLSOn(false);
 
 		// Make connection with server
-		mStream->TCPStartConnection();
+		{
+			timinglog::Scope timing("net", "connect (TCP, and TLS from the start)");
+			if (timinglog::Enabled())
+				timing.SetDetails(std::string("account \"") + GetAccount()->GetName().c_str() + "\"");
+			mStream->TCPStartConnection();
+		}
 
 		// Flag connection
 		connection_up = true;
 
-		if (!_ProcessGreeting())
+		bool greeted = false;
+		{
+			timinglog::Scope timing("net", "greeting");
+			if (timinglog::Enabled())
+				timing.SetDetails(std::string("account \"") + GetAccount()->GetName().c_str() + "\"");
+			greeted = _ProcessGreeting();
+		}
+		if (!greeted)
 		{
 			CLOG_LOGTHROW(CINETException, CINETException::err_BadResponse);
 			throw CINETException(CINETException::err_BadResponse);
@@ -1247,6 +1280,10 @@ bool CINETClient::DoAuthentication()
 	// Restart busy cursor when login completes
 	if (paused)
 		paused = INETPauseAction(false);
+
+	// The prompt cancelled
+	if (!done)
+		mLogonCancelled = true;
 	
 	return done;
 }
@@ -2270,6 +2307,9 @@ void CINETClient::INETStartSend(const char* status_id, const char* err_id, const
 	// Exit IDLE before sending any command (RFC 2177)
 	ExitIdleIfActive();
 
+	// Timed until its answer is processed (task C0)
+	TimingStart(status_id);
+
 	// Does action status
 	INETStartAction(status_id, err_id, nobad_id, err_context);
 
@@ -2284,6 +2324,9 @@ void CINETClient::INETStartSend(const char* status_id, const char* err_id, const
 		INETSendString(mTag, eQueueNoFlags, handle_throw);
 		INETSendString(cSpace, eQueueNoFlags, handle_throw);
 	}
+
+	// A command without status label: named by its first word (task C0)
+	mTimingWantVerb = !mTimingWhat.empty() && (status_id == NULL);
 }
 
 // Send a string
@@ -2292,6 +2335,18 @@ void CINETClient::INETSendString(const char* str, int flags, bool handle_throw)
 	// Only if we have a stream
 	if (!mStream)
 		return;
+
+	// The first word of a command without status label (task C0): letters
+	// only, never what follows (a password, a token)
+	if (mTimingWantVerb && (str != NULL) && *str)
+	{
+		mTimingWantVerb = false;
+		std::string verb;
+		for (const char* p = str; *p && (verb.size() < 20) && (((*p >= 'A') && (*p <= 'Z')) || ((*p >= 'a') && (*p <= 'z'))); p++)
+			verb += *p;
+		if (!verb.empty())
+			mTimingWhat = verb;
+	}
 
 	try
 	{
@@ -2353,8 +2408,41 @@ void CINETClient::INETFinishSend(bool handle_throw)
 	INETSendString(cCRLF, eQueueNoFlags, handle_throw);
 	INETSendString(NULL, eQueueNoFlags, handle_throw);
 
+	TimingStop(NULL);
+
 	// Stop UI action on success
 	INETStopAction();
+}
+
+// Task C0 (MULBERRY_TIMING_LOG): a command's time from its sending to its
+// answer processed; one that ended without reaching INETFinishSend (an
+// error) is written when the next one starts
+void CINETClient::TimingStart(const char* status_id)
+{
+	if (!timinglog::Enabled())
+		return;
+	if (!mTimingWhat.empty())
+		TimingStop("(ended by an error)");
+	mTimingWhat = (status_id != NULL) ? status_id : "command";
+	mTimingWantVerb = false;
+	mTimingStart = std::chrono::steady_clock::now();
+}
+
+void CINETClient::TimingStop(const char* outcome)
+{
+	if (mTimingWhat.empty())
+		return;
+	std::string what = mTimingWhat;
+	if (what.compare(0, 8, "Status::") == 0)
+		what.erase(0, 8);
+	std::string details;
+	if (GetAccount() != NULL)
+		details = std::string("account \"") + GetAccount()->GetName().c_str() + "\"";
+	if (outcome != NULL)
+		details += std::string(" ") + outcome;
+	timinglog::Write("net", what, std::chrono::steady_clock::now() - mTimingStart, details);
+	mTimingWhat.clear();
+	mTimingWantVerb = false;
 }
 
 #pragma mark ____________________________Handle Response

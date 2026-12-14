@@ -757,13 +757,52 @@ The main window froze with large IMAP mailboxes (developer's test,
    round trip during a redraw; scrolling a large mailbox stalls once per batch,
    longer on a slow server or when Gmail throttles.
 
-Related main-thread waits of the same kind, not in this section's first
-tasks but measured by C0: the mailbox's opening (`SELECT`, `LoadMessages`),
-sorting by a field the server does not sort (`CMbox::CacheAllMessages`: every
-envelope, with the "Sort Warning" question), flag changes and expunge.
+Related main-thread waits of the same kind, measured by C0 below: the
+mailbox's opening (its connection's logon, `SELECT`, `LoadMessages`), sorting
+by a field the server does not sort (`CMbox::CacheAllMessages`: every
+envelope, with the "Sort Warning" question), threading, flag changes and
+expunge.
+
+**Measured with C0** (`MULBERRY_TIMING_LOG`, developer's session of
+2026-12-14: start, the 8,066-message GMail INBOX, scrolling, sorts, mail
+checks, quit). 161 of 165 timed items ran on the main thread. The longest:
+
+| # | What | Main thread | Detail |
+|---|---|---|---|
+| 1 | Opening the GMail INBOX at start | 10.4 s | about 9 s logging on the mailbox's **own new connection** (two commands then unnamed, 4.9 s and 3.0 s; compression 1.0 s), then `SELECT` 0.3 s and searches 0.4 s; the Microsoft INBOX 1.7 s, the Flytrace one 0.7 s, the same way |
+| 2 | Sort by date | 8.0 s | every envelope fetched at once: 7,807 (context "cache all") |
+| 3 | Sort by thread | 7.0 s | one `FETCH` of 7 s (probably the References headers local threading needs) |
+| 4 | Scrolling | 1.6 s in all | 25 fetches from drawing, 53 to 221 ms each: a stutter, not a freeze |
+| 5 | The rest | under 0.4 s each | selecting, searching, mail checks, logging out |
+
+**Second log, with C0b** (2026-12-14, same actions; 240 of 244 items on the
+main thread):
+- the GMail logon was fast this time: `AUTHENTICATE` 171 and 187 ms; the
+  first log's 4.9 s and 3.0 s were the server's slow answers to
+  `AUTHENTICATE` and `CAPABILITY` (the order of the commands matches). The
+  openings took 0.7, 1.0 and 1.8 s (Microsoft: `AUTHENTICATE` 0.85–0.9 s, a
+  token refresh 0.5 s). A mailbox's logon therefore waits from under a second
+  to ten seconds, as the server answers;
+- the sorts were again the longest: every envelope in one `FETCH`, 7.75 s,
+  and threading's `FETCH`, 7.0 s;
+- scrolling: 26 fetches from drawing, 31 to 108 ms;
+- CalDAV and CardDAV: each request made its own TLS connection (42
+  handshakes of about 50 ms at start, 2 s in all, on the main thread); the
+  HTTP requests themselves are not timed yet.
+
+So drawing (cause 3 above) is the smallest; the longest is the logon of the
+connection a mailbox opens, and then the sorts that need every envelope or
+header. C0b names the commands left unnamed and times the connection itself
+(DNS, TCP, TLS, greeting) and the wait for an OAuth2 token, to see what the
+4.9 s are.
 
 ### 10.2 Goal and scope
 
+- A mailbox opens without waiting for its connection's logon: the list shows
+  at once, marked as opening.
+- Sorting or threading a large mailbox does not freeze the window: the
+  envelopes or headers it needs are fetched in the background, with progress
+  and Stop.
 - The list never waits for the network while drawing: a row not yet fetched
   is drawn as a placeholder, its envelopes are fetched in the background, and
   the rows are redrawn when they arrive.
@@ -771,9 +810,9 @@ envelope, with the "Sort Warning" question), flag changes and expunge.
 - **Toolkit-independent:** the fetching, its queue and its results are in
   `Sources_Common`; the GUI layer only draws placeholders, asks for a range and
   redraws rows when told (decision 1, rule R6). No change in JX.
-- **In scope:** the envelope fetch of the list (`eSummary`), first for IMAP.
-- **Later, same mechanism** (task C6): the fetch of every envelope for a local
-  sort, then the mailbox's opening.
+- **In scope, in this order** (by C0's measurement): the opening's logon, the
+  fetches of sorting and threading, the envelope fetch of the list
+  (`eSummary`); IMAP first.
 - **Out of scope:** message bodies (the preview already waits in its own
   path), local and POP mailboxes (no network), search.
 
@@ -792,6 +831,22 @@ start:
 | 1. Request | main | the table asks for a range of sorted rows; the loader turns it into UIDs (not sequence numbers: an expunge may come before the fetch) and queues it; rows already requested are not asked again |
 | 2. Fetch | I/O | `UID FETCH` of a batch into a **detached result**: per UID the envelope, flags, size, body structure; untagged `EXISTS`/`EXPUNGE`/`VANISHED` kept in the result, not applied |
 | 3. Install | main | the result applied to the mailbox (messages still there, found by UID), the expunges and new counts applied as today's `CMailControl` updates do, the high-tide uncaching of `CacheMessage` done here, the list re-sorted if sorting needs it; one broadcast for the rows changed |
+
+**Opening without waiting for the logon.** `CMbox::Open` (called from the
+main thread: a window opened, the 3-pane, the "open at login" mailboxes)
+connects and logs on the connection the mailbox will use, then `SELECT`s and
+loads it. Until `SELECT` nothing of the mailbox changes: the connection's
+DNS lookup, TCP and TLS, greeting, capabilities, OAuth2 token or password,
+`AUTHENTICATE`/`LOGIN`, `COMPRESS`, `ID` and `ENABLE` only concern the new
+client. So the opening is split:
+- phase 1 on an I/O thread: the connection and its logon (pattern 6.3; the
+  password dialog and the OAuth2 sign-in go through the main thread as
+  section 9's B2 provides, until then the existing `CTaskSync` path);
+- phase 2 on the main thread: `SELECT` and the first load, as today (0.3 to
+  0.7 s measured; moved later, with the loader);
+- meanwhile the mailbox is "opening": its window or 3-pane tab exists,
+  shows "Opening…" and can be closed, which stops phase 1 (the connection is
+  closed); commands on it are disabled, as section 9's starting accounts.
 
 **The loader.** A new class `CMboxEnvelopeLoader`
 (`Sources_Common/Mail/Mailbox/`), one per open mailbox, owned by its open
@@ -829,9 +884,9 @@ without input: the freeze would move there. Two rules:
 - batches stay short (the cache increment), so such a wait is one round trip
   at most;
 - commands that need a fresh envelope (opening a message not yet fetched) ask
-  the loader for that UID first and continue when it is installed (C5).
+  the loader for that UID first and continue when it is installed (C7).
 
-**Shared state** (audited in C1, with B1's list for section 9): the
+**Shared state** (audited in C2, with B1's list for section 9): the
 mailbox's message list and sorted list, its counts and flags, the high and low
 tides of the cache, `CMailControl`'s update broadcasts, the mail-check thread
 (it uses the same connection between commands; the loader and the check take
@@ -839,26 +894,36 @@ the protocol's lock, the check skips a mailbox whose loader is running).
 
 ### 10.4 Tasks
 
+Re-ordered on 2026-12-14 after C0's measurement (10.1); the earlier C1–C7
+are C3–C9 below, in the new order.
+
 | Task | Content | Done when |
 |---|---|---|
-| **C0** | Measure: a log line per envelope fetch (batch size, duration, thread, caller), per sort that fetches everything, per mailbox opening | a log of scrolling and switching mailboxes shows where the time goes; kept to compare after C4 |
-| **C1** | Audit of the state a fetch changes (10.3), with section 9's B1 | every item fixed or shown safe |
-| **C2** | `IFetchSink` in `CIMAPClient`: the mailbox sink (today's behaviour, unchanged) and a detached result; `UID FETCH` by UID; untagged responses kept in the result | the IMAP tests and a fetch into a detached result from a recorded session give the same messages |
-| **C3** | `CMboxEnvelopeLoader`: queue, coalescing, I/O context, scope and stop, install on the main thread, broadcast | tests without network (a fake client): order, coalescing, a mailbox closed during a fetch, an expunge arriving with a fetch |
-| **C4** | `CMailboxTable::DrawRow`: placeholders, one request per redraw, redraw on the broadcast; the synchronous `GetCacheMessage` gone from drawing | the checks of 10.5 |
-| **C5** | Main-thread users of a message not yet fetched (open, reply, flag) go through the loader | no envelope fetch left on the main thread (C0's log) |
-| **C6** | The same mechanism for `CacheAllMessages` (local sort of a large mailbox: in the background, with progress and Stop, the list sorted when done), then for the opening | sorting an 8,000-message Gmail INBOX by date leaves the window usable |
-| **C7** | Tests (R8); CODING-NOTES.md | `gmake check` passes |
+| **C0** | Measure: a log line per envelope fetch (batch size, duration, thread, caller), per sort that fetches everything, per mailbox opening. **Done 2026-12-13, log taken 2026-12-14 (10.1):** the debug switch `MULBERRY_TIMING_LOG` ("1" or "stderr", or a file appended to) and `Sources_Common/Utilities/CTimingLog` (no GUI): a line per item with the time, the thread (main or other), the duration, the kind, what, details and the main thread's context. Timed: every server command (`CINETClient`, from `INETStartSend` to its answer processed in `INETFinishSend`; its status label and account, never its arguments; one ended by an error is written when the next starts), envelope fetches (`CMbox::CacheMessage`: mailbox, number fetched, number cached), sorts (`CMbox::ReSort`), mailbox openings (`CMbox::Open`); contexts "draw" (`CMailboxTable::DrawRow`) and "cache all" (`CMbox::CacheAllMessages`). Nothing is computed for the log when the switch is off | a log of scrolling and switching mailboxes shows where the time goes; kept to compare after C1, C5 and C6 |
+| **C0b** | Complete the measurement: a command without status label named by its first word (`AUTHENTICATE`, `CAPABILITY`, `LOGIN`…; letters only, never what follows); the connection's steps timed (DNS lookup, connect with TLS from the start, greeting, a STARTTLS handshake); the wait for an OAuth2 token (with where it came from). **Done 2026-12-14, log taken the same day** (10.1: the server's slow `AUTHENTICATE` and `CAPABILITY`) | a log shows what the 9 s of the GMail opening are |
+| **C0c** | HTTP timing and connection reuse for CalDAV, CardDAV and web calendars (added 2026-12-14: after C1, the startup log showed the calendar and contacts start holding the main thread about 7 s, 39 TLS handshakes: a connection per request). **Done 2026-12-14:** `CHTTPSession::SendRequest` times each request ("HTTP PROPFIND", account, status, new or reused connection) and each connection ("HTTP connect"); the connection stays open for the next request (HTTP/1.1 keep-alive) instead of being closed after each session (`CWebDAVCalendarClient`, `CWebDAVVCardClient`; closed at logoff). Not reused after `cKeepAliveIdle` (4 s) idle, nor after "Connection: close" or a response ending with the connection; a reused connection the server had closed is opened again and the request sent once more (GET, HEAD, OPTIONS, PROPFIND, REPORT, PUT, DELETE; nothing of the response read; not after the user's abort). The remote preferences client still closes after each session | the startup log shows "reused connection" for most DAV requests and far fewer TLS handshakes; calendars and contacts load as before |
+| **C1** | Opening without waiting for the logon (10.3): phase 1 on an I/O thread, the mailbox "opening" (window or tab shown, commands disabled, Close stops it), phase 2 on the main thread. **Done 2026-12-14, simplified (agreed):** `Sources_Common/Mail/Mailbox/CMboxConnector` (no GUI). A new connection is logged on on a thread of its own, then put back in the account's cache, free and logged on; the usual opening then runs on the main thread and takes it at once. No "opening" state: the window or 3-pane tab appears when the connection is ready, the status line shows the logon meanwhile, a second request for the same mailbox replaces the first. Only when the account's own connection is logged on and has no free connection. Logons to one server (the Server field's host, without case) go `CMboxConnector::cMaxLogonsPerServer` at a time, now 1: no burst of AUTHENTICATEs; **to become a preference in the new GUI toolkit's preferences dialog**. Errors are not shown from the thread: a failed logon is followed by the usual opening, which tries again and shows the error (not when the user cancelled a sign-in, `CINETClient::LogonWasCancelled`). The account logging off stops its logons; its deletion joins their threads. Hooked into `CMailboxInfoWindow::OpenWindow` and `CServerTable::DoPreview` (shared code); a 3-pane preview not using tabs is not shown if another mailbox was previewed meanwhile. **Completed the same day for the 3-pane tabs restored at startup** (`CMailboxView::SetSubstituteItems`, missed at first; the log at startup showed no change): their logons run together, each connection is kept for its own mailbox (`CMboxConnector::Hold`, taken by `CMbox::Open` through `TakePrepared`) and the tabs are added in their saved order. The gain at startup is small (about 1.7 s in that log): most of the startup's main-thread time is the accounts' own logons (Gmail's AUTHENTICATE 6.9 s; section 9) and the date sort fetching every envelope (5.6 s; C5). Search, synchronisation and the SMTP queue open as before | opening the GMail INBOX leaves the window usable at once; C0's log shows the logon on another thread ("mailbox logon (background)", thread "other") |
+| **C2** | Audit of the state a fetch changes (10.3), with section 9's B1 (was C1) | every item fixed or shown safe |
+| **C3** | `IFetchSink` in `CIMAPClient` (was C2): the mailbox sink (today's behaviour, unchanged) and a detached result; `UID FETCH` by UID; untagged responses kept in the result | the IMAP tests and a fetch into a detached result from a recorded session give the same messages |
+| **C4** | `CMboxEnvelopeLoader` (was C3): queue, coalescing, I/O context, scope and stop, install on the main thread, broadcast | tests without network (a fake client): order, coalescing, a mailbox closed during a fetch, an expunge arriving with a fetch |
+| **C5** | Sorting and threading in the background (was C6, first part): the fetches of `CacheAllMessages` and of local threading through the loader, with progress and Stop; the list sorted when they end | sorting or threading the 8,066-message INBOX leaves the window usable |
+| **C6** | `CMailboxTable::DrawRow` (was C4): placeholders, one request per redraw, redraw on the broadcast; the synchronous `GetCacheMessage` gone from drawing | the checks of 10.5 |
+| **C7** | Main-thread users of a message not yet fetched (open, reply, flag) go through the loader (was C5) | no envelope fetch left on the main thread (C0's log) |
+| **C8** | The mailbox's `SELECT` and first load through the loader too (was C6, second part) | no fetch of the opening on the main thread |
+| **C9** | Tests (R8); CODING-NOTES.md (was C7) | `gmake check` passes |
 
-Order: C0 first (it may show other waits worth doing before), then C1–C3,
-then C4 and C5 together, then C6. C2 and section 9's B3 change the same
-client in the same way (results kept apart, installed on the main thread):
-whichever comes first sets the pattern for the other.
+Order: C0b, then C1 (it needs neither C3 nor C4, and removes the longest
+freeze), then C2–C4, C5, C6–C7, C8. C1's I/O thread and section 9's phase 1
+are the same work for an account's main connection and for a mailbox's: the
+first done sets the pattern for the other.
 
 ### 10.5 Checks
 
 By hand, with C0's timings before and after, on a large IMAP mailbox (the
 8,008-message Gmail INBOX) and a slow server:
+- opening the large INBOX (at start and later): the window answers at once;
+  closing it while it opens; a wrong password or an OAuth2 sign-in during the
+  opening;
 - scrolling fast through the list: no stall; placeholders, then the rows fill
   in;
 - switching mailboxes during a fetch; closing the mailbox during a fetch;
@@ -867,20 +932,21 @@ By hand, with C0's timings before and after, on a large IMAP mailbox (the
   none mixed up (the risk of sequence numbers, hence UIDs);
 - a mail check running during scrolling;
 - opening, replying to, flagging a message whose row is still a placeholder;
-- sorting by date, subject, from (C6), with Stop.
+- sorting by date, subject, from, and threading (C5), with Stop.
 
 ### 10.6 Risks
 
 - **Changing `CIMAPClient`'s parsing target** touches the most used code of
   the protocol: the mailbox sink must stay byte for byte today's behaviour;
-  C2 compares both on recorded sessions.
+  C3 compares both on recorded sessions.
 - **A main-thread command waiting on the loader's lock** brings a short wait
   back (10.3); batches stay small, and C0's log shows any long one.
 - **Sorting and the placeholders:** with a local sort, rows not yet fetched
-  have no sort key; until C6 they stay at the place today's code gives them
+  have no sort key; until C5 they stay at the place today's code gives them
   (the server's order), as now.
-- **Effort:** C2 and C3 are the bulk (about 2–3 weeks together), C4–C5 about
-  a week, C6 one to two weeks.
+- **Effort:** C1 about one to two weeks (with what section 9 needs anyway);
+  C3 and C4 the bulk (about 2–3 weeks together); C5 one to two weeks; C6–C7
+  about a week; C8 about a week.
 
 ## 11. Risks and open points
 

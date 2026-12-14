@@ -39,6 +39,7 @@
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 #include "CResources.h"
 #endif
+#include "CMboxConnector.h"
 #include "CSearchWindow.h"
 #include "CStringUtils.h"
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
@@ -85,6 +86,11 @@ CMailboxWindow* CMailboxInfoWindow::OpenWindow(CMbox* mbox, bool is_search)
 		{
 			// Select it if it exists
 			FRAMEWORK_WINDOW_TO_TOP(new_window)
+		}
+		// Its connection logged on in the background first (task C1): the
+		// window comes then
+		else if (CMboxConnector::Defer(mbox, [is_search](CMbox* found) { if (found) CMailboxInfoWindow::OpenWindow(found, is_search); }))
+		{
 		}
 		// Not found so create new mailbox window
 		else

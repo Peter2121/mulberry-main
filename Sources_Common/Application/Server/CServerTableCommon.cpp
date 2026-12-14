@@ -33,6 +33,7 @@
 #include "CMailboxView.h"
 #include "CMailControl.h"
 #include "CMbox.h"
+#include "CMboxConnector.h"
 #include "CMboxProtocol.h"
 #include "CMboxRef.h"
 #include "CMessageWindow.h"
@@ -265,6 +266,10 @@ void CServerTable::DoPreview(bool clear)
 		DoPreview((CMbox*) NULL);
 }
 
+// The previews asked: one deferred is not shown when another came after it
+// in its place
+static unsigned long sPreviewRequest = 0;
+
 void CServerTable::DoPreview(CMbox* mbox, bool use_dynamic, bool is_search)
 {
 	// Check whether 3-pane is available - if not ignore this
@@ -293,6 +298,26 @@ void CServerTable::DoPreview(CMbox* mbox, bool use_dynamic, bool is_search)
 					return;
 			}
 		}
+	}
+
+	const unsigned long request = ++sPreviewRequest;
+
+	// Its connection logged on in the background first (task C1): shown then,
+	// at once (the opening takes the connection just logged on)
+	if (mbox)
+	{
+		CMailboxInfoView* view = mTableView->GetPreview();
+		if (CMboxConnector::Defer(mbox, [view, request, use_dynamic, is_search](CMbox* found)
+			{
+				// Not opened, the view gone, or another mailbox previewed in its place
+				if (!found || !CMailboxView::ViewExists(view))
+					return;
+				if (!view->GetUseSubstitute() && (request != sPreviewRequest))
+					return;
+				view->ViewMbox(found, use_dynamic, is_search);
+				view->Focus();
+			}))
+			return;
 	}
 
 	// If null preview immediately other wise do as task

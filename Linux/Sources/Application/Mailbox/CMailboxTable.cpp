@@ -19,6 +19,8 @@
 
 #include "CMailboxTable.h"
 
+#include "CTimingLog.h"
+
 #include "CActionManager.h"
 #include "CAddress.h"
 #include "CAddressList.h"
@@ -294,6 +296,9 @@ void CMailboxTable::DrawRow(JPainter* pDC, TableIndexT row, TableIndexT start_co
 {
 	if (!GetMbox())
 		return;
+
+	// What the main thread is doing, for the timing log (task C0)
+	timinglog::Context timing_context("draw");
 
 	// Allow get message to fail during caching process
 	CMessage* theMsg = NULL;

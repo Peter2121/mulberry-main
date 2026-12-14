@@ -19,6 +19,8 @@
 
 #include "CTLSSocket.h"
 
+#include "CTimingLog.h"
+
 #include "CCertificate.h"
 #include "CCertificateManager.h"
 #include "CLog.h"
@@ -545,6 +547,9 @@ OSStatus trustCertificate(const SecCertificateRef certificate)
 // Initiate a connection with remote host
 void CTLSSocket::TLSStartConnection()
 {
+	// The handshake's time (task C0 of ASYNC-HARMONIZATION-PLAN.md)
+	timinglog::Scope timing("net", "TLS handshake");
+
 	// Begin a busy operation
 	StMailBusy busy_lock(&mBusy, &GetBusyDescriptor());
 

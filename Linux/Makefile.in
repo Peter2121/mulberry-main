@@ -54,6 +54,7 @@ OBJS = \
 	../Sources_Common/OAuth2/COAuth2ErrorAdvice$O \
 	../Sources_Common/Utilities/CSecretScan$O \
 	../Sources_Common/Utilities/CSecretForms$O \
+	../Sources_Common/Utilities/CTimingLog$O \
 	../Sources_Common/OAuth2/COAuth2SecretMove$O \
 	Sources/Application/Other_Dialogs/COAuth2SignInDialog$O \
 	../Sources_Common/OAuth2/COAuth2Tokens$O \
@@ -612,6 +613,7 @@ OBJS = \
 	../Sources_Common/Offline/Recording/CCalendarRecord$O \
 	../Sources_Common/Mail/Mailbox/CTreeNode$O \
 	../Sources_Common/Mail/Mailbox/CMbox$O \
+	../Sources_Common/Mail/Mailbox/CMboxConnector$O \
 	../Sources_Common/Mail/Mailbox/CMboxList$O \
 	../Sources_Common/Mail/Mailbox/CMboxRef$O \
 	../Sources_Common/Mail/Mailbox/CMboxRefList$O \

@@ -565,6 +565,11 @@ void CINETProtocol::Abort(bool silent, bool recover)
 	mClient->Abort();
 }
 
+bool CINETProtocol::LogonWasCancelled() const
+{
+	return (mClient != NULL) && mClient->LogonWasCancelled();
+}
+
 // Get cached password
 cdstring CINETProtocol::GetCachedPswd(const cdstring& uid)
 {
@@ -984,6 +989,32 @@ CINETProtocol* CINETProtocol::NewConnection()
 	
 	// Return it
 	return proto;
+}
+
+// A free connection logged on: NewConnection() takes it
+bool CINETProtocol::HasFreeConnection()
+{
+	cdmutex::lock_cdmutex _lock(_cache_mutex);
+	for(CConnections::const_iterator iter = mCachedConnections.begin(); iter != mCachedConnections.end(); iter++)
+	{
+		if (!(*iter).mInUse && (*iter).mConnection->IsLoggedOn())
+			return true;
+	}
+	return false;
+}
+
+// Out of the cache without being closed: the caller owns and deletes it
+void CINETProtocol::ReleaseConnection(CINETProtocol* proto)
+{
+	cdmutex::lock_cdmutex _lock(_cache_mutex);
+	for(CConnections::iterator iter = mCachedConnections.begin(); iter != mCachedConnections.end(); iter++)
+	{
+		if ((*iter).mConnection == proto)
+		{
+			mCachedConnections.erase(iter);
+			return;
+		}
+	}
 }
 
 // Connection is freed

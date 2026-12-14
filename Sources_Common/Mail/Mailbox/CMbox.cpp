@@ -18,6 +18,9 @@
 // Source for CMbox class
 
 #include "CMbox.h"
+#include "CMboxConnector.h"
+
+#include "CTimingLog.h"
 
 #include "CFilterManager.h"
 #include "CIMAPCommon.h"
@@ -741,6 +744,10 @@ void CMbox::Open(CMboxProtocol* proto, bool update, bool examine, bool full)
 {
 	mbox_lock _lock(CMboxOpen::_mutex, this);
 
+	// Task C0 (MULBERRY_TIMING_LOG)
+	timinglog::Scope timing("open", timinglog::Enabled() ? std::string("mailbox \"") + GetName().c_str() + "\"" : std::string());
+	timing.SetDetails(full ? "full" : "partial");
+
 	// Open it on server if not already opened
 	if (!IsOpen())
 	{
@@ -768,9 +775,13 @@ void CMbox::Open(CMboxProtocol* proto, bool update, bool examine, bool full)
 			if (proto)
 				mOpenInfo->mMsgMailer = proto;
 			else
-				// Create new server connection
-				//mOpenInfo->mMsgMailer = mMailer->CloneConnection();
-				mOpenInfo->mMsgMailer = static_cast<CMboxProtocol*>(mMailer->NewConnection());
+			{
+				// A connection logged on for it in the background (task C1),
+				// else a new server connection
+				mOpenInfo->mMsgMailer = CMboxConnector::TakePrepared(this);
+				if (!mOpenInfo->mMsgMailer)
+					mOpenInfo->mMsgMailer = static_cast<CMboxProtocol*>(mMailer->NewConnection());
+			}
 			if (!mOpenInfo->mMsgMailer)
 			{
 				CLOG_LOGTHROW(CGeneralException, -1);
@@ -2003,6 +2014,11 @@ bool CMbox::ReSort()
 	if (!OpenIfOpen())
 		return false;
 
+	// Task C0 (MULBERRY_TIMING_LOG)
+	timinglog::Scope timing("sort", timinglog::Enabled() ? std::string("mailbox \"") + GetName().c_str() + "\"" : std::string());
+	if (timinglog::Enabled())
+		timing.SetDetails(std::to_string(GetNumberFound()) + " messages, sort " + std::to_string((int) GetSortBy()));
+
 	try
 	{
 
@@ -2668,6 +2684,7 @@ void CMbox::CacheAllMessages()
 	try
 	{
 		// Now bring all into cache
+		timinglog::Context context("cache all");
 		CacheMessage(1);
 	}
 	catch (...)
@@ -2696,6 +2713,9 @@ void CMbox::CacheMessage(unsigned long msg_num,	unsigned long count)
 {
 	if (!IsFullOpen())
 		return;
+
+	// Task C0 (MULBERRY_TIMING_LOG): the envelopes fetched, and the time
+	timinglog::Scope timing("cache", "envelopes");
 
 	// Check whether it exists already
 	CMessage* aMsg = GetMessage(msg_num);
@@ -2840,6 +2860,9 @@ void CMbox::CacheMessage(unsigned long msg_num,	unsigned long count)
 	}
 
 	// Now reload
+	if (timinglog::Enabled())
+		timing.SetDetails(std::string("mailbox \"") + GetName().c_str() + "\": " + std::to_string(fetch_nums.size()) +
+			" fetched, " + std::to_string(GetNumberCached()) + " of " + std::to_string(GetNumberFound()) + " cached");
 	if (fetch_nums.size())
 	{
 		try

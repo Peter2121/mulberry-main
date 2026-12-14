@@ -214,6 +214,7 @@ public:
 			void	CycleSubstitute(bool forward);								// Cycle to next tab in the list
 			void	GetSubstituteItems(cdstrvect& items) const;					// Get list of current items
 			void	SetSubstituteItems(const cdstrvect& items);					// Set list of items
+			void	EndSubstituteItems(bool use_dynamic);						// SetSubstituteItems' tabs all added
 
 			void	GetStaticItems(cdstrvect& items) const;						// Get list of current (non-tab) items
 			void	SetStaticItems(const cdstrvect& items);						// Set list of (non-tab) items

@@ -129,6 +129,9 @@ protected:
 	// H A N D L E  E R R O R
 	virtual const char*	INETGetErrorDescriptor() const;			// Descriptor for object error context
 
+	// The account, in the timing log
+	virtual cdstring GetTimingLabel() const;
+
 	virtual void OpenSession();
 	virtual void CloseSession();
 	void RunSession(CHTTPRequestResponse* request);

@@ -1,0 +1,99 @@
+/*
+    Copyright (c) 2026 Mulberry contributors. All rights reserved.
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+*/
+
+// A mailbox opened without waiting for its connection's logon
+// (ASYNC-HARMONIZATION-PLAN.md, task C1).  No GUI.
+//
+// Opening a remote mailbox takes a connection of its account
+// (CINETProtocol::NewConnection: a free one logged on already, else a new
+// one) and logs it on, then SELECTs the mailbox: all on the main thread, from
+// under a second to ten seconds as the server answers.  Here the logon of a
+// new connection is done first, on a thread of its own; the connection is
+// then kept for that mailbox, and the usual opening runs on the main thread:
+// CMbox::Open takes it (TakePrepared) instead of a new one.  Not taken by the
+// openings (nor held), it goes back to the account's cache, free.
+//
+// - Only when the account's own connection is logged on (its credentials are
+//   known in this run: a dialog is unlikely; if one comes, it is shown on the
+//   main thread, as for any logon off it); otherwise, or when the account has
+//   a free connection logged on, the opening is done at once, as before.
+// - The opening must be synchronous: it takes the connection just freed
+//   before the next logon of the server can.
+// - Logons to one server go one at a time (cMaxLogonsPerServer: not a burst
+//   of AUTHENTICATEs; to become a preference with the new GUI toolkit).
+// - A logon that fails (alerts off) is followed by the usual opening, which
+//   tries again on the main thread and shows the error; not when the user
+//   cancelled a sign-in.
+// - The account logging off, or the application quitting, stops what waits
+//   or runs for it; the mailbox is then not opened.
+// - The mailbox is looked up again by name when its connection is ready (the
+//   account's list may have been reloaded meanwhile).
+
+#ifndef __CMBOXCONNECTOR__MULBERRY__
+#define __CMBOXCONNECTOR__MULBERRY__
+
+#include <functional>
+
+class CMbox;
+class CMboxProtocol;
+
+class CMboxConnector
+{
+public:
+	// The opening to run once the connection is ready, given the mailbox
+	// found again; nullptr: it will not be opened (stopped, cancelled, gone)
+	typedef std::function<void(CMbox* mbox)> OpenFunction;
+
+	// Main thread.  True: the opening was deferred, open() will be called on
+	// the main thread later; false: nothing deferred, the caller opens now as
+	// before.  reserve: a connection is kept for the mailbox even when a free
+	// one exists (an opening that must wait for its turn: Hold)
+	static bool Defer(CMbox* mbox, OpenFunction open, bool reserve = false);
+
+	// The connection kept for this mailbox, out of the keeping (CMbox::Open,
+	// main thread); nullptr when none
+	static CMboxProtocol* TakePrepared(CMbox* mbox);
+
+	// From an opening: the connection kept for this mailbox stays kept after
+	// it (it opens the mailbox later); Release() gives it back, free
+	static void Hold(CMbox* mbox);
+	static void Release(CMbox* mbox);
+
+	// The account (its own protocol) logs off, or is being deleted: what
+	// waits or runs for it is stopped (when deleted, its logons' threads are
+	// joined).  Main thread.
+	static void Stop(CMboxProtocol* proto, bool destroying = false);
+
+	// A mailbox being connected for (a second request's opening is run too,
+	// after the first's)
+	static bool IsPending(CMbox* mbox);
+
+	// The logons of one server at a time
+	static const unsigned int cMaxLogonsPerServer = 1;
+
+	// While it exists, nothing is deferred (the opening after a logon: a
+	// failed one is tried again on the main thread)
+	class StSynchronous
+	{
+	public:
+		explicit StSynchronous(bool on = true);
+		~StSynchronous();
+	private:
+		bool	mPrevious;
+	};
+};
+
+#endif

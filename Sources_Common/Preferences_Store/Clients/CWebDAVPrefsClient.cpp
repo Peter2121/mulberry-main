@@ -205,7 +205,8 @@ void CWebDAVPrefsClient::Logon()
 
 void CWebDAVPrefsClient::Logoff()
 {
-	// Nothing to do for local
+	// The connection kept open for the next request
+	CloseConnection();
 }
 
 #pragma mark ____________________________Handle Errors

@@ -26,6 +26,8 @@
 
 #include "cdstring.h"
 
+#include <chrono>
+
 namespace http {
 
 class CHTTPAuthorization;
@@ -56,7 +58,16 @@ public:
 		return mHost;
 	}
 
+	// Sends the request on the open connection when there is one (HTTP/1.1
+	// keep-alive, ASYNC-HARMONIZATION-PLAN.md section 10): opened when none,
+	// or when idle longer than cKeepAliveIdle; a reused connection the server
+	// had closed is opened again and the request sent once more (methods that
+	// can be repeated, nothing of the response read)
 	virtual void SendRequest(CHTTPRequestResponse* request);
+
+	// An idle connection is not reused after this (servers close theirs after
+	// 5 s or more: Apache's default)
+	static constexpr std::chrono::seconds cKeepAliveIdle{4};
 	virtual void HandleHTTPError(CHTTPRequestResponse* request) = 0;
 	virtual void DisplayHTTPError(CHTTPRequestResponse* request) = 0;
 
@@ -73,9 +84,17 @@ protected:
 	// Connection items
 	cdstring				mHost;
 
+	std::chrono::steady_clock::time_point	mLastUse;	// the open connection's last request
+
 	virtual bool IsConnectionOpen() const
 	{
 		return mConnectionState == eOpen;
+	}
+
+	// Who the requests are for, in the timing log (not secret: no URL)
+	virtual cdstring GetTimingLabel() const
+	{
+		return cdstring("host \"") + mHost + "\"";
 	}
 	virtual void NeedConnection();
 	virtual void OpenConnection();

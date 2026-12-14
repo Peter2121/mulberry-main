@@ -27,6 +27,7 @@
 #include "CIdentity.h"
 #include "CIMAPClient.h"
 #include "CMbox.h"
+#include "CMboxConnector.h"
 #include "CINETCommon.h"
 #include "CLocalClient.h"
 #include "CLocalCommon.h"
@@ -139,6 +140,11 @@ CMboxProtocol::CMboxProtocol(const CMboxProtocol& copy, bool force_local, bool f
 // Default destructor
 CMboxProtocol::~CMboxProtocol()
 {
+	// Mailbox logons in the background for this account: ended (their
+	// connections use it)
+	if (!IsCloned())
+		CMboxConnector::Stop(this, true);
+
 	// Delete lists
 	delete mINBOX;
 	mINBOX = NULL;
@@ -716,6 +722,10 @@ void CMboxProtocol::Logon()
 // Logoff server
 void CMboxProtocol::Logoff()
 {
+	// Mailbox logons in the background for this account: stopped
+	if (!IsCloned())
+		CMboxConnector::Stop(this);
+
 	// Waiting to reconnect after a lost connection - nothing to log off from so just force off
 	if (NeedsReconnect())
 	{

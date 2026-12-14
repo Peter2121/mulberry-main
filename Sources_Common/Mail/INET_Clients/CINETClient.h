@@ -22,6 +22,7 @@
 #ifndef __CINETCLIENT__MULBERRY__
 #define __CINETCLIENT__MULBERRY__
 
+#include <chrono>
 #include "CLog.h"
 #include "CNetworkException.h"
 #include "CTCPStream.h"
@@ -195,6 +196,7 @@ protected:
 	bool				mOAuth2RefusalFinal;			// A refusal ends the logon: it is shown
 	bool				mOAuth2LastTry;					// A "not connected" ends the logon: it is shown
 	bool				mAuthInitialClientData;			// Allows initial client data with AUTH
+	bool				mLogonCancelled = false;		// The last logon ended by the user
 	bool				mAuthBase64;					// Do Base64 encoding of AUTH data
 	bool				mSTARTTLSAllowed;				// Has STARTTLS capability
 	char*				mLineData;						// Receive line buffer
@@ -207,6 +209,13 @@ protected:
 	LStream*			mRcvStream;						// Stream to receive data
 	costream*			mRcvOStream;					// Stream to copy data
 	bool				mSilentCommand;					// Do not display status
+	// The command being timed (task C0 of ASYNC-HARMONIZATION-PLAN.md,
+	// MULBERRY_TIMING_LOG): its status label, never its arguments
+	std::string			mTimingWhat;					// empty: none timed
+	bool				mTimingWantVerb = false;		// no status label: the command's first word (never more)
+	std::chrono::steady_clock::time_point	mTimingStart;
+	void				TimingStart(const char* status_id);
+	void				TimingStop(const char* outcome);
 	bool				mSilentError;					// Do not explicitly handle error
 	bool				mAuthenticated;					// Session has been authenticated
 	bool				mAllowLog;						// Allow logging
@@ -269,6 +278,8 @@ public:
 	virtual void	Reset();								// Reset acount info
 	virtual void	Close();								// Release TCP
 	virtual void	Abort();								// Program initiated abort
+			bool	LogonWasCancelled() const				// The last logon ended by the user (a dialog cancelled)
+				{ return mLogonCancelled; }
 	virtual void	Forceoff();								// Forced close
 			void	GetServerAddress(cdstring& name, tcp_port& port);	// Server and port to connect to
 

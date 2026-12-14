@@ -28,6 +28,8 @@
 #include "CHTTPRequestResponse.h"
 #include "CLog.h"
 #include "CPreferences.h"
+#include "CTCPException.h"
+#include "CTimingLog.h"
 #include "os_dep.h"
 
 #include <sstream>
@@ -100,10 +102,41 @@ void CHTTPSession::OpenConnection()
 {
 	if (mConnectionState != eOpen)
 	{
+		timinglog::Scope timing("net", "HTTP connect");
+		if (timinglog::Enabled())
+			timing.SetDetails(GetTimingLabel().c_str());
 		OpenSession();
 		mConnectionState = eOpen;
 	}
 }
+
+namespace
+{
+
+// Methods that can be sent again when a reused connection turns out closed
+bool IsRepeatable(const char* method)
+{
+	static const char* const cRepeatable[] = { "GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT", "PUT", "DELETE" };
+	for (const char* known : cRepeatable)
+	{
+		if (::strcmp(method, known) == 0)
+			return true;
+	}
+	return false;
+}
+
+// A response whose end is the connection's end: neither a length nor
+// chunks, but a body
+bool EndsWithConnection(const CHTTPRequestResponse* request)
+{
+	const uint32_t status = request->GetStatusCode();
+	if ((status < 200) || (status == eStatus_NoContent) || (status == eStatus_NotModified) ||
+		(::strcmp(request->GetMethod(), "HEAD") == 0))
+		return false;
+	return !request->GetChunked() && request->GetResponseHeader(cHeaderContentLength).empty();
+}
+
+} // namespace
 
 void CHTTPSession::CloseConnection()
 {
@@ -116,24 +149,75 @@ void CHTTPSession::CloseConnection()
 
 void CHTTPSession::SendRequest(CHTTPRequestResponse* request)
 {
-	try
+	// Idle too long: the server may have closed it
+	if (IsConnectionOpen() && (std::chrono::steady_clock::now() - mLastUse > cKeepAliveIdle))
+		CloseConnection();
+
+	bool retried = false;
+	while(true)
 	{
-		// First need a connection
-		NeedConnection();
-		
-		// Now do the connection
-		DoRequest(request);
-		
-		// Check the final connection state and close if that's what the server wants
-		if (request->GetConnectionClose())
-			CloseConnection();
-	}
-	catch(...)
-	{
-		CLOG_LOGCATCH(...);
-		mConnectionState = eClosed;
-		
-		CLOG_LOGRETHROW;
-		throw;
+		const bool reused = IsConnectionOpen();
+		timinglog::Scope timing("net", std::string("HTTP ") + request->GetMethod());
+		try
+		{
+			// First need a connection
+			NeedConnection();
+
+			// Now do the connection
+			DoRequest(request);
+			mLastUse = std::chrono::steady_clock::now();
+
+			if (timinglog::Enabled())
+				timing.SetDetails(std::string(GetTimingLabel().c_str()) + "  status " +
+					std::to_string(request->GetStatusCode()) + (reused ? "  reused connection" : "  new connection") +
+					(retried ? " (again: the reused one was closed)" : ""));
+
+			// Check the final connection state and close if that's what the server wants
+			if (request->GetConnectionClose() || EndsWithConnection(request))
+				CloseConnection();
+			return;
+		}
+		catch(...)
+		{
+			CLOG_LOGCATCH(...);
+
+			// The socket closed too (an error leaves it unusable)
+			try
+			{
+				CloseSession();
+			}
+			catch(...)
+			{
+				CLOG_LOGCATCH(...);
+			}
+			mConnectionState = eClosed;
+
+			// A reused connection the server had closed (nothing of the
+			// response read): once more on a new one; not when the user stopped it
+			bool aborted = false;
+			try
+			{
+				throw;
+			}
+			catch(CTCPException& ex)
+			{
+				aborted = (ex.error() == CTCPException::err_TCPAbort);
+			}
+			catch(...)
+			{
+			}
+			if (reused && !retried && !aborted && (request->GetStatusCode() == eStatus_Unknown) &&
+				IsRepeatable(request->GetMethod()))
+			{
+				if (timinglog::Enabled())
+					timing.SetDetails(std::string(GetTimingLabel().c_str()) + "  reused connection closed by the server");
+				request->ClearResponse();
+				retried = true;
+				continue;
+			}
+
+			CLOG_LOGRETHROW;
+			throw;
+		}
 	}
 }
