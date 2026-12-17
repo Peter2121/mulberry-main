@@ -22,6 +22,8 @@
 
 #include "cdstring.h"
 
+#include <atomic>
+
 #include "CFutureItems.h"
 
 // Classes
@@ -136,7 +138,7 @@ public:
 	cdstring GetTimezonesDirectory() const;
 
 private:
-	bool mConnected;
+	std::atomic<bool> mConnected;		// read by logons on I/O threads
 	cdstring mApplicationCWD;
 	cdstring mUserCWD;
 	

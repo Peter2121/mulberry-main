@@ -1983,6 +1983,12 @@ bool CMulberryApp::DoPreferences()
 			if (!dlog->GetLoadedNewPrefs())
 				oauth2_before = OAuth2ClientKeysInUse(*CPreferences::sPrefs);
 
+			// The old preferences, and the accounts they own, are deleted by
+			// UpdatePrefs: until the accounts are synchronised below, nothing
+			// off the main thread uses them (mail and calendar checks paused
+			// and waited for, background mailbox logons suspended)
+			CMailAccountManager::StPauseAccountThreads pause_account_threads;
+
 			// Now force update of prefs
 			dlog->UpdatePrefs();
 

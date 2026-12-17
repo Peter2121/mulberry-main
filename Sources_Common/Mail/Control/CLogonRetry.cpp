@@ -22,6 +22,7 @@
 #include "CStatusWindow.h"
 #include "CTCPException.h"
 #include "CTimingLog.h"
+#include "MainThread.h"
 
 #include <cerrno>
 #include <chrono>
@@ -128,9 +129,11 @@ bool CLogonRetry::IsNetworkError(const std::exception& ex)
 	}
 }
 
+// Main thread only: an attempt is the main thread's (a logon on another
+// thread, C1's connector, is not inside it and shows nothing itself)
 bool CLogonRetry::QuietNetworkError(const std::exception& ex)
 {
-	if ((sAttempt == NULL) || !IsNetworkError(ex))
+	if (!mulberry::async::InMainThread() || (sAttempt == NULL) || !IsNetworkError(ex))
 		return false;
 	sAttempt->mNetworkFailed = true;
 	return true;
@@ -138,7 +141,7 @@ bool CLogonRetry::QuietNetworkError(const std::exception& ex)
 
 bool CLogonRetry::QuietNetworkFailure()
 {
-	if (sAttempt == NULL)
+	if (!mulberry::async::InMainThread() || (sAttempt == NULL))
 		return false;
 	sAttempt->mNetworkFailed = true;
 	return true;

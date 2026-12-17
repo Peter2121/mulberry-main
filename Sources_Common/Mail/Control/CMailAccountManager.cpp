@@ -31,8 +31,11 @@
 #include "CMailAccount.h"
 #include "CMailboxInfoView.h"
 #include "CMailboxWindow.h"
+#include "CCalendarCheckThread.h"
+#include "CCalendarStoreManager.h"
 #include "CMailCheckThread.h"
 #include "CMailControl.h"
+#include "CMboxConnector.h"
 #include "CMbox.h"
 #include "CMboxProtocol.h"
 #include "CMboxRef.h"
@@ -45,6 +48,7 @@
 #include "CProgress.h"
 #include "CServerView.h"
 #include "CServerWindow.h"
+#include "CSMTPAccountManager.h"
 #include "CSMTPWindow.h"
 #include "CTaskQueue.h"
 #include "CXStringResources.h"
@@ -255,6 +259,49 @@ CServerWindow* CMailAccountManager::GetProtocolWindow(const CMboxProtocol* proto
 	}
 
 	return NULL;
+}
+
+// The checks stopped soon (their halt flag), then waited for: their run
+// locks are held until the end (recursive: SyncAccounts takes them again on
+// this thread).  The waits pump events, as SyncAccounts' do.
+CMailAccountManager::StPauseAccountThreads::StPauseAccountThreads()
+{
+	mMailWasPaused = CMailCheckThread::Pause(true);
+	if (sMailAccountManager != NULL)
+		sMailAccountManager->HaltCheck();
+	CMailCheckThread::RunLock().acquire();
+
+	mCalendarWasPaused = CCalendarCheckThread::Pause(true);
+	if (calstore::CCalendarStoreManager::sCalendarStoreManager != NULL)
+		calstore::CCalendarStoreManager::sCalendarStoreManager->HaltCheck();
+	CCalendarCheckThread::RunLock().acquire();
+
+	mSuspend = std::make_unique<CMboxConnector::StSuspend>();
+
+	// A send in progress stops after its current message (the rest stays in
+	// the queue), waited for as SyncSMTPSenders does
+	mSMTPWasSending = false;
+	if (CSMTPAccountManager::sSMTPAccountManager != NULL)
+	{
+		mSMTPWasSending = CSMTPAccountManager::sSMTPAccountManager->AnySending();
+		CSMTPAccountManager::sSMTPAccountManager->SuspendAll(false);
+	}
+}
+
+CMailAccountManager::StPauseAccountThreads::~StPauseAccountThreads()
+{
+	// A send it interrupted goes on, with the new accounts (only when the
+	// queues are connected)
+	if (mSMTPWasSending && (CSMTPAccountManager::sSMTPAccountManager != NULL))
+		CSMTPAccountManager::sSMTPAccountManager->Resume();
+
+	mSuspend.reset();
+
+	CCalendarCheckThread::RunLock().release();
+	CCalendarCheckThread::Pause(mCalendarWasPaused);
+
+	CMailCheckThread::RunLock().release();
+	CMailCheckThread::Pause(mMailWasPaused);
 }
 
 // Sync with changed accounts

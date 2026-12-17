@@ -30,6 +30,10 @@
 #include "CMboxProtocol.h"
 #include "CMboxRefList.h"
 
+#include "CMboxConnector.h"
+
+#include <atomic>
+#include <memory>
 #include <vector>
 #include "templs.h"
 
@@ -136,6 +140,27 @@ public:
 
 	// Deal with accounts
 	void SyncAccounts(const CMailAccountList& accts);	// Sync with changed accounts
+	void HaltCheck()									// Stop the mail check in progress soon
+		{ mHaltCheck = true; }
+
+	// While it exists, nothing off the main thread uses the accounts: the
+	// mail and calendar checks paused and waited for, the mailbox logons of
+	// CMboxConnector suspended, the SMTP send threads suspended and waited
+	// for.  Around the preferences being replaced (the old ones own the
+	// accounts) until the accounts are synchronised.  Main thread.
+	class StPauseAccountThreads
+	{
+	public:
+		StPauseAccountThreads();
+		~StPauseAccountThreads();
+		StPauseAccountThreads(const StPauseAccountThreads&) = delete;
+		StPauseAccountThreads& operator=(const StPauseAccountThreads&) = delete;
+	private:
+		bool	mMailWasPaused;
+		bool	mCalendarWasPaused;
+		bool	mSMTPWasSending;
+		std::unique_ptr<CMboxConnector::StSuspend>	mSuspend;
+	};
 	void AddProtocol(CMboxProtocol* proto);				// Add a new mbox protocol
 	void ChangedProtocolWDs(CMboxProtocol* proto);		// Changed an mbox protocol's WDs
 	void RemoveProtocol(CMboxProtocol* proto, bool full = false);			// Remove an mbox protocol
@@ -253,7 +278,7 @@ private:
 	CMboxRefList				mMRUAppendTo;
 	CServerView*				mMainView;
 	bool						mCheckPaused;		// Paused state
-	bool						mHaltCheck;			// Forcibly stop current check
+	std::atomic<bool>			mHaltCheck;			// Forcibly stop current check (read by its thread)
 	CMboxProtocol*				mReusableProto;		// Proto to reuse during ops
 	bool						mReuseProto;		// Reuse proto during ops
 	cdstrvect					mSaveOpen3Pane;		// Save open 3-pane mailboxes

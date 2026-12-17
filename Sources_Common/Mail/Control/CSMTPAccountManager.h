@@ -57,6 +57,7 @@ public:
 		{ return mConnected; }
 	void SetConnected(bool connect, bool wait_disconnect = true);
 	void SuspendAll(bool allow_finish);
+	bool AnySending() const;									// A send thread sending now
 
 	// SMTP related
 	CSMTPSenderList& GetSMTPSenders()							// Get list of senders

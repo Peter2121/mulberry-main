@@ -20,6 +20,7 @@
 #ifndef __SBITFLAGS__MULBERRY__
 #define __SBITFLAGS__MULBERRY__
 
+#include <atomic>
 #include <cstdint>
 
 struct SBitFlags
@@ -49,6 +50,36 @@ struct SBitFlags
 
 private:
 	uint64_t mFlags;
+};
+
+// The same, changed and read from several threads (a protocol's state flags:
+// its logon on an I/O thread, Abort() from a stop callback, the main thread):
+// a flag set or cleared never loses another thread's change
+struct SAtomicBitFlags
+{
+	SAtomicBitFlags()
+		{ mFlags = 0; }
+	SAtomicBitFlags(const SAtomicBitFlags& copy)
+		{ mFlags = copy.mFlags.load(); }
+	~SAtomicBitFlags() {}
+
+	SAtomicBitFlags& operator=(const SAtomicBitFlags& copy)
+		{ if (this != &copy) mFlags = copy.mFlags.load(); return *this; }
+	SAtomicBitFlags& operator=(uint64_t flags)
+		{ mFlags = flags; return *this; }
+
+	bool IsSet(uint64_t flag) const
+		{ return (mFlags.load() & flag) == flag; }
+	bool IsUnset(uint64_t flag) const
+		{ return (mFlags.load() & flag) == 0; }
+	void Set(uint64_t flag, bool add = true)
+		{ if (add) mFlags.fetch_or(flag); else mFlags.fetch_and(~flag); }
+
+	uint64_t Get() const
+		{ return mFlags.load(); }
+
+private:
+	std::atomic<uint64_t> mFlags;
 };
 
 #endif

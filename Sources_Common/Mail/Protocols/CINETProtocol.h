@@ -28,6 +28,8 @@
 #include "cdstring.h"
 #include "SBitFlags.h"
 
+#include <atomic>
+#include <mutex>
 #include <time.h>
 
 // Types
@@ -172,8 +174,7 @@ public:
 	virtual void	Logoff();							// Logoff from protocol server
 	virtual void	Forceon();							// Forced reconnect
 	virtual void	Forceoff();							// Forced close
-	static  void	ClearUserPswdCache()				// Clear user/pswd cache
-		{ sUserPswdCache.clear(); }
+	static  void	ClearUserPswdCache();				// Clear user/pswd cache
 	virtual void	Abort(bool silent = true,			// Porgram initiated abort
 							bool recover = false);
 			bool	LogonWasCancelled() const;			// The last logon ended by the user
@@ -224,17 +225,18 @@ protected:
 	typedef std::vector<SConnectionCache> CConnections;
 
 	cdmutex				_mutex;							// Thread blocking
-	SBitFlags			mFlags;							// State flags
+	SAtomicBitFlags		mFlags;							// State flags (several threads)
 	CINETAccount*		mAccount;						// Account info
 	cdstring			mAccountName;					// Account name
 	CINETAccount::EINETServerType	mAccountType;		// Account type
 	cdstring			mAccountUniqueness;				// Account uniqueness
 	cdstring			mAuthenticatorUniqueness;		// Current authenticator uniqueness
-	EINETState			mMPState;						// Current state of protocol
+	std::atomic<EINETState>	mMPState;					// Current state of protocol (several threads)
 	cdstring			mDescriptor;					// Protocol description
 	cdstring			mType;							// Type of server as string
 	CINETClient*		mClient;						// The client
 	static cdstrmap		sUserPswdCache;					// Cache of user id & password
+	static std::mutex	sUserPswdCacheLock;				// Logons on I/O threads use it too
 
 	// Connection caching bits
 	cdmutex				_cache_mutex;					// Mutex for connection cache

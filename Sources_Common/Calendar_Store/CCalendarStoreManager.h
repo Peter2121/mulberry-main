@@ -26,6 +26,8 @@
 
 #include "CBroadcaster.h"
 
+#include <atomic>
+
 #include "CCalendarProtocol.h"
 
 #include "CICalendar.h"
@@ -78,6 +80,8 @@ public:
 
 	void UpdateWindows();
 	void SyncAccounts();	// Sync account changes
+	void HaltCheck()		// Stop the calendar check in progress soon
+		{ mHaltCheck = true; }
 
 	void AddProtocol(CCalendarProtocol* proto);				// Add a new calendar remote protocol
 	void RemoveProtocol(CCalendarProtocol* proto);			// Remove an calendar remote protocol
@@ -190,7 +194,7 @@ protected:
 	iCal::CICalendarList		mSubscribedCalendars;
 
     bool						mCheckPaused;		// Paused state
-	bool						mHaltCheck;			// Forcibly stop 
+	std::atomic<bool>			mHaltCheck;			// Forcibly stop (read by the check's thread) 
     time_t                      mLastCheck;
 
 	uint32_t GetColourFromIndex(uint32_t index) const;

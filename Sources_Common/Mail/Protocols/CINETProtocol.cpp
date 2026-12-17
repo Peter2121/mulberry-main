@@ -42,6 +42,7 @@
 // __________________________________________________________________________________________________
 
 cdstrmap CINETProtocol::sUserPswdCache;					// Cache of user id & password
+std::mutex CINETProtocol::sUserPswdCacheLock;
 
 // Default constructor
 CINETProtocol::CINETProtocol(CINETAccount* account)
@@ -576,6 +577,7 @@ bool CINETProtocol::LogonWasCancelled() const
 cdstring CINETProtocol::GetCachedPswd(const cdstring& uid)
 {
 	// Recache user id & password after successful logon
+	std::lock_guard<std::mutex> lock(sUserPswdCacheLock);
 	cdstrmap::iterator found = sUserPswdCache.find(uid);
 
 	if (found != sUserPswdCache.end())
@@ -587,11 +589,18 @@ cdstring CINETProtocol::GetCachedPswd(const cdstring& uid)
 
 void CINETProtocol::SetCachedPswd(const cdstring& uid, const cdstring& pswd)
 {
+	std::lock_guard<std::mutex> lock(sUserPswdCacheLock);
 	cdstrmap::iterator found = sUserPswdCache.find(uid);
 	if (found == sUserPswdCache.end())
 		sUserPswdCache.insert(cdstrmap::value_type(uid, pswd));
 	else if (pswd != (*found).second)
 		(*found).second = pswd;
+}
+
+void CINETProtocol::ClearUserPswdCache()
+{
+	std::lock_guard<std::mutex> lock(sUserPswdCacheLock);
+	sUserPswdCache.clear();
 }
 
 // Called during idle

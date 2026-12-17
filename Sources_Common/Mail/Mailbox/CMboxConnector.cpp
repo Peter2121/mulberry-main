@@ -61,6 +61,7 @@ struct Job
 std::list<std::shared_ptr<Job>>	sJobs;					// waiting or running, in request order
 std::map<std::string, unsigned int>	sRunning;				// logons running per server
 bool								sSynchronous = false;	// nothing deferred (StSynchronous)
+unsigned int						sSuspended = 0;			// no logon started (StSuspend)
 
 // A connection logged on for one mailbox, kept for it (in use in the
 // account's cache) until its opening takes it (CMbox::Open)
@@ -280,6 +281,8 @@ void Start(const std::shared_ptr<Job>& job)
 
 void StartNext()
 {
+	if (sSuspended > 0)
+		return;
 	for (const std::shared_ptr<Job>& job : std::list<std::shared_ptr<Job>>(sJobs))
 	{
 		if (job->running || job->stop.stop_requested())
@@ -430,6 +433,57 @@ bool CMboxConnector::IsPending(CMbox* mbox)
 			return true;
 	}
 	return false;
+}
+
+CMboxConnector::StSuspend::StSuspend()
+{
+	if (!async::InMainThread())
+		return;
+	sSuspended++;
+
+	// Each running logon: aborted (its stop callback), its thread joined, its
+	// connection closed; a new job in its place, not running, with the same
+	// openings (the old one's completion, still to come, does nothing)
+	for (std::list<std::shared_ptr<Job>>::iterator it = sJobs.begin(); it != sJobs.end(); ++it)
+	{
+		std::shared_ptr<Job> job = *it;
+		if (!job->running)
+			continue;
+
+		job->stop.request_stop();
+		job->detached = true;
+		job->io.reset();
+		job->running = false;
+		if (sRunning[job->server] > 0)
+			sRunning[job->server]--;
+		if (job->conn != nullptr)
+		{
+			job->proto->ReleaseConnection(job->conn);
+			job->proto->CloseConnection(job->conn);
+			job->conn = nullptr;
+		}
+
+		std::shared_ptr<Job> again = std::make_shared<Job>();
+		again->proto = job->proto;
+		again->name = job->name;
+		again->opens.swap(job->opens);
+		again->server = job->server;
+		*it = again;
+	}
+}
+
+CMboxConnector::StSuspend::~StSuspend()
+{
+	if (!async::InMainThread() || (sSuspended == 0))
+		return;
+	if (--sSuspended > 0)
+		return;
+
+	// The accounts may have changed (their server): the logons per server
+	// counted again
+	for (const std::shared_ptr<Job>& job : sJobs)
+		job->server = ServerKey(job->proto);
+	StartNext();
 }
 
 CMboxConnector::StSynchronous::StSynchronous(bool on)

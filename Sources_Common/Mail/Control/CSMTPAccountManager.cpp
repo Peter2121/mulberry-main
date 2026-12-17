@@ -240,6 +240,16 @@ void CSMTPAccountManager::SuspendAll(bool allow_finish)
 	}
 }
 
+bool CSMTPAccountManager::AnySending() const
+{
+	for(CSMTPThreads::const_iterator iter = mSMTPThreads.begin(); iter != mSMTPThreads.end(); iter++)
+	{
+		if (*iter && (*iter)->IsRunning())
+			return true;
+	}
+	return false;
+}
+
 // Find SMTP sender matching server ip - create if no exist
 CSMTPSender* CSMTPAccountManager::GetSMTPSender(const cdstring& acct_name)
 {

@@ -94,6 +94,19 @@ public:
 	private:
 		bool	mPrevious;
 	};
+
+	// While it exists, no logon runs: those running are aborted and their
+	// threads joined, and they start again, with their openings, when it
+	// ends.  For the preferences being replaced: the logons read the
+	// accounts the old preferences own.  Main thread.
+	class StSuspend
+	{
+	public:
+		StSuspend();
+		~StSuspend();
+		StSuspend(const StSuspend&) = delete;
+		StSuspend& operator=(const StSuspend&) = delete;
+	};
 };
 
 #endif
