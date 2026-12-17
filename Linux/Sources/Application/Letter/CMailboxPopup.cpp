@@ -22,6 +22,8 @@
 
 #include "CMbox.h"
 #include "CMailAccountManager.h"
+#include "CMboxProtocol.h"
+#include "CLog.h"
 
 #include <algorithm>
 
@@ -216,29 +218,70 @@ void CMailboxPopup::SetSelectedMbox(const cdstring& mbox_name, bool none, bool c
 	}
 
 	// Set menu to new value
-	if (set_item > 0)
-	{
-		SetValue(set_item);
-
-		mMissingMailbox = false;
-		mMissingName = cdstring::null_str;
-	}
-	else
-	{
+	bool missing = (set_item <= 0);
+	if (missing)
 		// Always set to Choose if previous is now missing
-		SetValue(mCopyTo ? CCopyToMenu::cPopupCopyChoose : CCopyToMenu::cPopupAppendChoose);
+		set_item = mCopyTo ? CCopyToMenu::cPopupCopyChoose : CCopyToMenu::cPopupAppendChoose;
+	SetValue(set_item);
 
-		mMissingMailbox = true;
-		mMissingName = mbox_name;
-	}
-
-	// Always broadcast this change
+	// Always broadcast this change; before the missing state is set, since
+	// Receive clears it on a selection
 	BroadcastSelection(mValue, kJFalse);
+
+	mMissingMailbox = missing;
+	mMissingName = missing ? mbox_name : cdstring::null_str;
+}
+
+// "Choose" shown only because the mailbox was not found when it was set:
+// typically its account was logged off, or its mailbox list not loaded yet
+bool CMailboxPopup::ShowsMissingMbox() const
+{
+	return mMissingMailbox && !mMissingName.empty() &&
+			(mValue == (mCopyTo ? CCopyToMenu::cPopupCopyChoose : CCopyToMenu::cPopupAppendChoose));
+}
+
+// Look the missing mailbox up by name, logging its account on as opening one
+// of its mailboxes would (a failure is shown). NULL if it still cannot be found.
+CMbox* CMailboxPopup::FindMissingMbox() const
+{
+	CMailAccountManager* mgr = CMailAccountManager::sMailAccountManager;
+	CMbox* mbox = mgr->FindMboxAccount(mMissingName);
+	if (mbox)
+		return mbox;
+
+	// Logged on: the mailbox really does not exist (any more)
+	CMboxProtocol* proto = mgr->GetProtocol(mMissingName);
+	if ((proto == NULL) || proto->IsLoggedOn())
+		return NULL;
+
+	try
+	{
+		mgr->StartProtocol(proto);
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+	}
+	if (!proto->IsLoggedOn())
+		return NULL;
+
+	return mgr->FindMboxAccount(mMissingName);
 }
 
 // Get name of selected mailbox
 bool CMailboxPopup::GetSelectedMbox(CMbox*& found, bool do_choice)
 {
+	// Only when a choice may be asked: the missing mailbox instead of asking
+	if (!mCachedMbox && do_choice && ShowsMissingMbox())
+	{
+		CMbox* mbox = FindMissingMbox();
+		if (mbox)
+		{
+			found = mbox;
+			return true;
+		}
+	}
+
 	if (!mCachedMbox)
 	{
 		if (!CCopyToMenu::GetPopupMbox(this, mCopyTo, GetValue(), found, do_choice))
@@ -254,6 +297,17 @@ bool CMailboxPopup::GetSelectedMbox(CMbox*& found, bool do_choice)
 // Get name of selected mailbox
 bool CMailboxPopup::GetSelectedMboxSend(CMbox*& found, bool& set_as_default)
 {
+	// The missing mailbox instead of asking; asked only if it is still not found
+	if (!mCachedMbox && ShowsMissingMbox())
+	{
+		CMbox* mbox = FindMissingMbox();
+		if (mbox)
+		{
+			found = mbox;
+			return true;
+		}
+	}
+
 	if (!mCachedMbox)
 	{
 		if (!CCopyToMenu::GetPopupMboxSend(this, mCopyTo, GetValue(), found, set_as_default))
@@ -281,6 +335,14 @@ void CMailboxPopup::Receive(JBroadcaster* sender, const Message& message)
 		CCopyToMenu::ResetMenuList(NULL, NULL);
 		SyncMenu();
 	    CheckItem(mValue);
+	}
+	else if (sender == (JBroadcaster*)(this) && message.Is(JXMenu::kItemSelected))
+	{
+		// Chosen by the user (SetSelectedMbox sets the missing state after its
+		// own broadcast): "Choose" picked now asks as usual
+		mMissingMailbox = false;
+		mMissingName = cdstring::null_str;
+		HPopupMenu::Receive(sender, message);
 	}
 	else
 		HPopupMenu::Receive(sender, message);

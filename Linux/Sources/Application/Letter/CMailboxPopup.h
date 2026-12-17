@@ -80,6 +80,8 @@ public:
 	bool			mNeedsSync;
 
 	void	SyncMenu(void);										// Sync control to menu
+	bool	ShowsMissingMbox() const;							// Choose shown only because the mailbox was not found
+	CMbox*	FindMissingMbox() const;							// Look it up by name, logging its account on
 	void	SetNeedsSync()
 		{ mNeedsSync = true; }
 	bool	NeedsSync() const

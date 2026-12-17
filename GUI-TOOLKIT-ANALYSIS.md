@@ -927,3 +927,32 @@ good, which section 8 advises against.
   Operations" keeps a copy for working offline only, not used as a cache
   while connected. Workarounds today: a higher "Sort Warning", or sorting by
   message number.
+- **Alerts and modal dialogs are not real dialogs for the window manager**
+  (noted 2026-12-17). Seen on 2026-12-15 under pekwm with picom, in a
+  session where mouse clicks were sometimes lost: Mulberry looked frozen at
+  startup, and a plain `kill` did not end it, only `kill -9`. It was waiting
+  in the "Protocol logging is turned on…" alert (`CMulberryApp.cpp`,
+  `Alerts::General::LoggingInsecure`). That alert comes before any main
+  window, and its button could not be clicked. What the inspection showed:
+  - **The X side:** the alert window ("Warning", class
+    `"Do_not_display_in_taskbar" "Miscellaneous"`) was mapped and accepted
+    input. It had no `WM_TRANSIENT_FOR`, `_NET_WM_WINDOW_TYPE_NORMAL`, and no
+    `_NET_WM_STATE_MODAL`. The window manager therefore treated it as an
+    ordinary window and left keyboard focus on another program, so Enter or
+    Esc could not answer it either.
+  - **Mulberry's side:** the modal loop (`CDialogDirector::DoModal` →
+    `JXApplication::HandleOneEventForWindow`) only takes events for the
+    dialog's own window. It kept polling X every 50 ms and nothing arrived.
+    No main window existed yet to fall back on.
+
+  In the new toolkit:
+  - every alert and modal dialog is transient for its parent window, and an
+    alert without a parent (at startup) gets the dialog window type;
+  - each is marked modal (`_NET_WM_WINDOW_TYPE_DIALOG`, `_NET_WM_STATE_MODAL`);
+  - each takes keyboard focus when shown, with a default button for Enter and
+    Cancel on Esc;
+  - a termination signal ends Mulberry cleanly, even while a modal loop runs.
+
+  Qt does the first three when a dialog has a parent. Startup alerts should
+  have none of these issues once the main window exists before them, or once
+  they move into a first-run or startup window.

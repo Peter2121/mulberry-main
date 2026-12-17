@@ -862,6 +862,34 @@ void CLetterWindow::OnDraftSendMail()
 					// Mark preference as dirty due to change
 					CPreferences::sPrefs->mIdentities.SetDirty();
 				}
+
+				// Its account logged off: logged on now, without asking, as
+				// opening one of its mailboxes would (a failure is shown).
+				// If that fails, the message is still sent and the question
+				// after sending offers to log on again.
+				CMboxProtocol* proto = append_mbox->GetProtocol();
+				if (proto && !proto->IsLoggedOn())
+				{
+					// The logon reloads the mailbox list: found again by name
+					cdstring append_name = append_mbox->GetAccountName();
+					try
+					{
+						CMailAccountManager::sMailAccountManager->StartProtocol(proto);
+					}
+					catch (...)
+					{
+						CLOG_LOGCATCH(...);
+					}
+					if (proto->IsLoggedOn())
+					{
+						append_mbox = CMailAccountManager::sMailAccountManager->FindMboxAccount(append_name);
+						if (!append_mbox)
+						{
+							CErrorHandler::PutStopAlertRsrc("Alerts::Letter::MissingAppendToSend");
+							return;
+						}
+					}
+				}
 			}
 
 			// Failed to find copy to - alert user
