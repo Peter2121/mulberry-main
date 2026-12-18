@@ -43,6 +43,8 @@
 #include "CTLSSocket.h"
 #include "CUtils.h"
 
+#include <mutex>
+
 CDLLLoader* sSSLLoader = NULL;
 
 extern "C" int RAND_load_rsrc();
@@ -86,6 +88,12 @@ bool CSSLPlugin::VerifyVersion() const
 
 void CSSLPlugin::InitSSL()
 {
+	// Two first TLS connections on different threads must not both
+	// initialise (async plan 10.7, R14).  Normally done once at start, on the
+	// main thread, when the plugin is loaded (CPluginManager)
+	// Never destroyed (a static mutex is gone during exit)
+	static std::mutex* sInitLock = new std::mutex;
+	std::lock_guard<std::mutex> lock(*sInitLock);
 	if (!mInit)
 	{
 		// Most load the plugin and keep it loaded

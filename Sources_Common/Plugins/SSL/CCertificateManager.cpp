@@ -119,6 +119,7 @@ bool CCertificateManager::HasCertificateManager()
 // Load user/personal certificates
 void CCertificateManager::LoadCertificates()
 {
+	std::lock_guard<std::recursive_mutex> lock(mLock);
 	if (!mLoadedCerts)
 	{
 		// Read in accept DB for servers
@@ -177,6 +178,7 @@ void CCertificateManager::LoadCertificates()
 // Load user/personal certificates
 void CCertificateManager::ReloadCertificates()
 {
+	std::lock_guard<std::recursive_mutex> lock(mLock);
 	if (!mLoadedCerts)
 		LoadCertificates();
 	else
@@ -191,6 +193,7 @@ void CCertificateManager::ReloadCertificates()
 // Load user/personal certificates
 void CCertificateManager::ReloadCertificates(ECertificateType type)
 {
+	std::lock_guard<std::recursive_mutex> lock(mLock);
 	// Generate a suitable name for the cert
 	const CCertificateStoreList* store = NULL;
 	switch(type)
@@ -802,32 +805,38 @@ bool CCertificateManager::ImportCertificateFile(CCertificateManager::ECertificat
 
 bool CCertificateManager::CheckServerCertificate(const cdstring& server, std::vector<int>& errors, X509* server_cert)
 {
-	// Make sure certs are loaded
-	LoadCertificates();
-
 	// Get the fingerprint of the cert
 	CCertificate cert(NULL, server_cert);
 	cdstring fingerprint = cert.GetFingerprint();
 
-	// Check whether cert is in accept-save cache
+	// The stores and the accept database under the lock; not the dialog
+	// (AcceptableServer)
 	bool in_cache = false;
-	if (mServerAccept.CertInCache(server_cert, false))
 	{
-		// Check its in the accept map
-		if (mServerAccept.CheckAcceptData(server, fingerprint, false))
-			return true;
-		else
-			in_cache = true;
-	}
+		std::lock_guard<std::recursive_mutex> lock(mLock);
 
-	// Check whether cert is in accept-once cache
-	else if (mServerAccept.CertInCache(server_cert, true))
-	{
-		// Check its in the accept map
-		if (mServerAccept.CheckAcceptData(server, fingerprint, true))
-			return true;
-		else
-			in_cache = true;
+		// Make sure certs are loaded
+		LoadCertificates();
+
+		// Check whether cert is in accept-save cache
+		if (mServerAccept.CertInCache(server_cert, false))
+		{
+			// Check its in the accept map
+			if (mServerAccept.CheckAcceptData(server, fingerprint, false))
+				return true;
+			else
+				in_cache = true;
+		}
+
+		// Check whether cert is in accept-once cache
+		else if (mServerAccept.CertInCache(server_cert, true))
+		{
+			// Check its in the accept map
+			if (mServerAccept.CheckAcceptData(server, fingerprint, true))
+				return true;
+			else
+				in_cache = true;
+		}
 	}
 	
 	// Check whether certificate has been accepted before
@@ -926,11 +935,13 @@ bool CCertificateManager::AcceptableServer(const cdstring& server, X509* server_
 	if (result == CAcceptCertDialog::eAcceptOnce)
 	{
 		// Add it to accept once map
+		std::lock_guard<std::recursive_mutex> lock(mLock);
 		mServerAccept.AddAcceptData(server_cert, server, fingerprint, true);
 	}
 	else if (result == CAcceptCertDialog::eAcceptSave)
 	{
 		// Add it to accept save map
+		std::lock_guard<std::recursive_mutex> lock(mLock);
 		mServerAccept.AddAcceptData(server_cert, server, fingerprint, false);
 	}
 	else

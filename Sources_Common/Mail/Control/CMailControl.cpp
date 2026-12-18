@@ -81,7 +81,9 @@
 #include "CMailCheckThread.h"
 
 #include <algorithm>
+#include <chrono>
 #include <stdio.h>
+#include <thread>
 
 #pragma mark Globals
 
@@ -915,6 +917,15 @@ void CMailControl::SpendTime(bool force_tickle, bool do_checks)
 // Show the resting status - idle unless connections are waiting to reconnect
 void CMailControl::ShowIdleStatus()
 {
+	// From a command ending on another thread (INETStopAction): done on the
+	// main thread, which owns the account names and the status window
+	// (async plan 10.7, R15)
+	if (!mulberry::async::InMainThread())
+	{
+		mulberry::async::PostToMain([]() { ShowIdleStatus(); });
+		return;
+	}
+
 	// Accounts with a connection waiting to reconnect
 	cdstrvect accounts;
 	{
@@ -2087,4 +2098,43 @@ bool CMailControl::ProcessBusy(const CBusyContext* busy, bool allow_cancel)
 	}
 
 	return cancel;
+}
+
+void CMailControl::WaitRunningTasks(const std::function<bool()>& done)
+{
+	if (done())
+		return;
+
+	// Off the main thread: nothing to keep alive
+	if (!CTaskQueue::sTaskQueue.InMainThread())
+	{
+		while (!done())
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		return;
+	}
+
+	// A busy operation as cdmutex's wait is: the busy dialog after a few
+	// seconds, its Cancel stopping the others (sCancelOthers)
+	CBusyContext busy;
+	busy.SetCancelOthers(true);
+	cdstring desc;
+	StMailBusy busy_lock(&busy, &desc);
+
+	while (!done())
+	{
+		try
+		{
+			// The tasks other threads wait for (CTaskSync dialogs), as at idle
+			while (CTaskQueue::sTaskQueue.DoNextWork()) {}
+			mulberry::async::PollMain();
+		}
+		catch (...)
+		{
+			CLOG_LOGCATCH(...);
+		}
+		ProcessBusy(&busy);
+		if (done())
+			break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	}
 }

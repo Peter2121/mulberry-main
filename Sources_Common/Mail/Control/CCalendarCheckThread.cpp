@@ -99,6 +99,12 @@ void* CCalendarCheckThread::CalendarCheckThread(void* param)
 				// Grab run lock
 				cdmutex::lock_cdmutex _run_lock(_can_run);
 
+				// Paused meanwhile (CMailAccountManager::StPauseAccountThreads
+				// waits for the run lock to be free, it does not hold it): the
+				// request is kept for later
+				if (sPause)
+					continue;
+
 				sDoCheck = false;
 				sRunning = true;
                 calstore::CCalendarStoreManager::sCalendarStoreManager->CheckAllSubscribedCalendars();

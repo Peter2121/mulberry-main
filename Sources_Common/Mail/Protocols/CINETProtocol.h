@@ -236,7 +236,7 @@ protected:
 	cdstring			mType;							// Type of server as string
 	CINETClient*		mClient;						// The client
 	static cdstrmap		sUserPswdCache;					// Cache of user id & password
-	static std::mutex	sUserPswdCacheLock;				// Logons on I/O threads use it too
+	static std::mutex&	UserPswdCacheLock();			// Logons on I/O threads use it too
 
 	// Connection caching bits
 	cdmutex				_cache_mutex;					// Mutex for connection cache

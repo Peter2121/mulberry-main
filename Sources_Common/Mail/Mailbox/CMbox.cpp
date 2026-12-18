@@ -58,6 +58,7 @@ CMbox::CMboxOpen::CMboxOpen()
 	mSortedMessages = NULL;
 	mNumberCached = 0;
 	mCacheIncrement = 0;
+	mCacheAll = false;
 	mCheckRecent = 0;
 	mMboxRecent = 0;
 	mViewMode = eViewMode_All;
@@ -2626,30 +2627,21 @@ void CMbox::ChangeLastSync(time_t sync)
 
 #pragma mark ____________________________Message Cache
 
+// While CacheAllMessages runs, this mailbox's tides are its whole size; the
+// preferences are never changed for it (other mailboxes, perhaps on another
+// thread, read them meanwhile)
 unsigned long CMbox::GetLOCache() const
 {
+	if (mOpenInfo && mOpenInfo->mCacheAll)
+		return GetNumberFound();
 	return IsLocalMbox() ? CPreferences::sPrefs->mLLoCache.GetValue() : CPreferences::sPrefs->mRLoCache.GetValue();
-}
-
-void CMbox::SetLOCache(unsigned long value) const
-{
-	if (IsLocalMbox())
-		CPreferences::sPrefs->mLLoCache.SetValue(value, false);
-	else
-		CPreferences::sPrefs->mRLoCache.SetValue(value, false);
 }
 
 unsigned long CMbox::GetHICache() const
 {
+	if (mOpenInfo && mOpenInfo->mCacheAll)
+		return GetNumberFound();
 	return IsLocalMbox() ? CPreferences::sPrefs->mLHiCache.GetValue() : CPreferences::sPrefs->mRHiCache.GetValue();
-}
-
-void CMbox::SetHICache(unsigned long value) const
-{
-	if (IsLocalMbox())
-		CPreferences::sPrefs->mLHiCache.SetValue(value, false);
-	else
-		CPreferences::sPrefs->mRHiCache.SetValue(value, false);
 }
 
 bool CMbox::GetUseHICache() const
@@ -2672,13 +2664,12 @@ void CMbox::CacheAllMessages()
 	// Do this by faking a cache load with parameters set to load the entire mailbox!
 
 	// Save copies of cache parameters
-	unsigned long lo_tide = GetLOCache();
-	unsigned long hi_tide = GetHICache();
 	unsigned long increment = GetCacheIncrement();
 
-	// Set cache parameters to do entire cache
-	SetLOCache(GetNumberFound());
-	SetHICache(GetNumberFound());
+	// Set cache parameters to do entire cache: this mailbox's tides
+	// (GetLOCache, GetHICache) and increment
+	if (mOpenInfo)
+		mOpenInfo->mCacheAll = true;
 	SetCacheIncrement(GetNumberFound());
 
 	try
@@ -2691,20 +2682,18 @@ void CMbox::CacheAllMessages()
 	{
 		CLOG_LOGCATCH(...);
 
-		// Reset cache parameters
-		SetLOCache(lo_tide);
-		SetHICache(hi_tide);
-		
-		// Only if still open
+		// Reset cache parameters (only if still open)
+		if (mOpenInfo)
+			mOpenInfo->mCacheAll = false;
 		SetCacheIncrement(increment);
-		
+
 		CLOG_LOGRETHROW;
 		throw;
 	}
 
-	// Reset cache parameters
-	SetLOCache(lo_tide);
-	SetHICache(hi_tide);
+	// Reset cache parameters (only if still open)
+	if (mOpenInfo)
+		mOpenInfo->mCacheAll = false;
 	SetCacheIncrement(increment);
 }
 

@@ -39,6 +39,7 @@
 #endif
 
 #include <algorithm>
+#include <mutex>
 
 #if defined(_bsdsock)
 #include <errno.h>
@@ -753,12 +754,14 @@ void CTLSSocket::TLSStartConnection()
 			throw CTCPException(CTCPException::err_TCPSSLError);
 		}
 
-		// Create data index if not already
-		if (sDataIndex == -1)
+		// Create data index if not already (once: connections on several
+		// threads, async plan 10.7, R14)
+		static std::once_flag sDataIndexOnce;
+		std::call_once(sDataIndexOnce, []()
 		{
 			cdstring index("CTLSSocket");
 			sDataIndex = ::SSL_get_ex_new_index(0, index.c_str_mod(), NULL, NULL, NULL);
-		}
+		});
 
 		// Add pointer to this as ex_data
 		::SSL_set_ex_data(m_tls, CTLSSocket::sDataIndex, (char *)this);

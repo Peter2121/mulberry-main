@@ -63,6 +63,12 @@ typedef hostent HOSTENT;
 #include <mutex>
 #include <vector>
 
+// Name lookup helpers (defined with the name lookup below)
+static cdstring IPv4Text(ip_addr ip);
+#ifndef ASYNC_DB
+static void LookupIPv4(const cdstring& name, std::vector<uint32_t>& found, cdstring& canonical);
+#endif
+
 #ifdef ASYNC_DB
 #ifdef _mac_winsock
 #define	WM_TCP_ASYNCDNR	(u_int) this
@@ -123,7 +129,7 @@ unsigned long CTCPSocket::sKeepaliveIdle = 60;
 unsigned long CTCPSocket::sKeepaliveInterval = 15;
 unsigned long CTCPSocket::sKeepaliveCount = 4;
 
-long CTCPSocket::sDrvrCtr = 0;
+std::atomic<long> CTCPSocket::sDrvrCtr(0);
 cdstring CTCPSocket::sLocalName;
 CTCPSocketList CTCPSocket::sSockets;
 cdmutex CTCPSocket::sLock;				// mutex for access to static members
@@ -295,8 +301,19 @@ bool CTCPSocket::HasModem()
 
 bool CTCPSocket::AutoDial()
 {
-	// Remove any local name as it may be reassigned on next dialup
-	sLocalName = cdstring::null_str;
+	// Remove any local name as it may be reassigned on next dialup.  Not
+	// waited for: a thread holding the lock is looking the name up again, and
+	// cdmutex's wait would throw after 30 s
+	try
+	{
+		cdmutex::try_cdmutex _lock(sLockLocalName);
+		if (_lock.GotLock())
+			sLocalName = cdstring::null_str;
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+	}
 
 #if defined(_mac_winsock)
 	 if (COpenTransport::HasOpenTransport())
@@ -564,26 +581,44 @@ void CTCPSocket::TCPClose()
 
 		if (mDrvrOpen)
 		{
-			cdmutex::lock_cdmutex _lock(sLock);
-			sDrvrCtr--;
-			if (!sDrvrCtr)
+			bool last = false;
 			{
+				cdmutex::lock_cdmutex _lock(sLock);
+				sDrvrCtr--;
+				if (!sDrvrCtr)
+				{
+					last = true;
 #ifdef _winsock
 #ifdef _mac_winsock
-				// Destroy async DB handler
-				if (sAsyncHandler)
-					::NMDestroyMessageHandler(sAsyncHandler, 0);
-				sAsyncHandler = 0;
+					// Destroy async DB handler
+					if (sAsyncHandler)
+						::NMDestroyMessageHandler(sAsyncHandler, 0);
+					sAsyncHandler = 0;
 #endif
-				// Remove any local name as it may be reassigned on next dialup
-				cdmutex::lock_cdmutex _lock(sLockLocalName);
-				sLocalName = cdstring::null_str;
+					// Cleanup sockets
+					::WSACleanup();
+#endif
+				}
+			}
 
-				// Cleanup sockets
-				::WSACleanup();
-#else
-				sLocalName = cdstring::null_str;
-#endif
+			// Remove any local name as it may be reassigned on next dialup.
+			// Not inside sLock: TCPGetLocalHostName holds sLockLocalName and
+			// then takes sLock (a socket opened), the other order would
+			// deadlock.  Not waited for either: a thread holding it is looking
+			// the name up again, and cdmutex's wait throws after 30 s (from
+			// ~CTCPSocket that would skip its removal from sSockets)
+			if (last)
+			{
+				try
+				{
+					cdmutex::try_cdmutex _lock(sLockLocalName);
+					if (_lock.GotLock())
+						sLocalName = cdstring::null_str;
+				}
+				catch (...)
+				{
+					CLOG_LOGCATCH(...);
+				}
 			}
 
 			mDrvrOpen = false;
@@ -745,13 +780,19 @@ void CTCPSocket::TCPGetLocalIPAddr()
 		// Check to see if name is fully qualified
 		if (*name && (::strchr(name, '.') == NULL))
 		{
-			HOSTENT* host_ent = ::gethostbyname(name);
-			if (host_ent)
+			std::vector<uint32_t> found;
+			cdstring canonical;
+			try
 			{
-				struct in_addr sin_addr;
-				sin_addr.s_addr = *(unsigned long*) host_ent->h_addr_list[0];
-				TCPIPToName(sin_addr.s_addr, sLocalName);
+				LookupIPv4(name, found, canonical);
 			}
+			catch (...)
+			{
+				CLOG_LOGCATCH(...);
+				found.clear();
+			}
+			if (!found.empty())
+				TCPIPToName(found.front(), sLocalName);
 			else
 				sLocalName = name;
 		}
@@ -814,16 +855,12 @@ void CTCPSocket::TCPGetLocalIPAddr()
 
 		// Just convert IP direct to name
 		if (ip)
-		{
-			struct in_addr addr;
-			addr.s_addr = ip;
-			sLocalName = ::inet_ntoa(addr);
-		}
+			sLocalName = IPv4Text(ip);
 	}
 }
 
 // Get the bets guess as to the local host name
-const cdstring& CTCPSocket::TCPGetLocalHostName()
+cdstring CTCPSocket::TCPGetLocalHostName()
 {
 	// Only do if local name is empty and stack is loaded
 	cdmutex::lock_cdmutex _lock(sLockLocalName);
@@ -840,7 +877,7 @@ const cdstring& CTCPSocket::TCPGetLocalHostName()
 }
 
 // Get the name of an open socket
-const cdstring& CTCPSocket::TCPGetSocketName()
+cdstring CTCPSocket::TCPGetSocketName()
 {
 	// See if already specified
 	if (!mLocalName.empty())
@@ -1329,6 +1366,84 @@ std::vector<uint32_t>& AvoidList()
 
 } // namespace
 
+// "192.0.2.1" (inet_ntoa returns a static buffer)
+static cdstring IPv4Text(ip_addr ip)
+{
+	struct in_addr addr;
+	addr.s_addr = ip;
+	char text[INET_ADDRSTRLEN];
+	if (::inet_ntop(AF_INET, &addr, text, sizeof(text)) == NULL)
+		return cdstring::null_str;
+	return cdstring(text);
+}
+
+#ifndef ASYNC_DB
+// The IPv4 addresses of a name, in the resolver's order, and its canonical
+// name, with getaddrinfo (thread-safe; gethostbyname's result is static on
+// some systems, async plan 10.7, R13).  A failure throws the codes
+// gethostbyname's h_errno gave (11001-11004: CLogonRetry treats 11003 and
+// 11004 as network failures).
+static void LookupIPv4(const cdstring& name, std::vector<uint32_t>& found, cdstring& canonical)
+{
+	found.clear();
+	canonical = cdstring::null_str;
+
+	struct addrinfo hints;
+	::memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_INET;
+	hints.ai_socktype = SOCK_STREAM;
+	hints.ai_flags = AI_CANONNAME;
+	struct addrinfo* result = NULL;
+	const int rc = ::getaddrinfo(name.c_str(), NULL, &hints, &result);
+	if (rc != 0)
+	{
+		int err = 11003;			// NO_RECOVERY
+		switch (rc)
+		{
+		case EAI_NONAME:
+			err = 11001;			// HOST_NOT_FOUND
+			break;
+		case EAI_AGAIN:
+			err = 11004;			// TRY_AGAIN
+			break;
+#if defined(EAI_NODATA) && (EAI_NODATA != EAI_NONAME)
+		case EAI_NODATA:
+			err = 11002;			// NO_DATA
+			break;
+#endif
+#ifdef EAI_ADDRFAMILY
+		case EAI_ADDRFAMILY:
+			err = 11002;			// NO_DATA
+			break;
+#endif
+		default:;
+		}
+		CLOG_LOGTHROW(CTCPException, err);
+		throw CTCPException(err);
+	}
+
+	for (const struct addrinfo* ai = result; ai != NULL; ai = ai->ai_next)
+	{
+		if (canonical.empty() && (ai->ai_canonname != NULL))
+			canonical = ai->ai_canonname;
+		if ((ai->ai_family != AF_INET) || (ai->ai_addr == NULL))
+			continue;
+		const uint32_t value = reinterpret_cast<const struct sockaddr_in*>(ai->ai_addr)->sin_addr.s_addr;
+		if (std::find(found.begin(), found.end(), value) == found.end())
+			found.push_back(value);
+	}
+	::freeaddrinfo(result);
+
+	if (found.empty())
+	{
+		CLOG_LOGTHROW(CTCPException, 11002);
+		throw CTCPException(11002);
+	}
+	if (canonical.empty())
+		canonical = name;
+}
+#endif
+
 cdstring CTCPSocket::TCPRemoteAddressText() const
 {
 	char text[INET_ADDRSTRLEN];
@@ -1411,61 +1526,64 @@ void CTCPSocket::TCPNameToIP(const cdstring& name, ip_addr* ip, const cdstring& 
 		}
 		else
 			host_ent = nil;
-#else
-		HOSTENT* host_ent = ::gethostbyname(const_cast<char*>(name.c_str()));
 #endif
 
+		// The addresses found, in order, and the canonical name
+		std::vector<uint32_t> found;
+		cdstring canonical;
+#ifdef ASYNC_DB
 		// Was it found
 		if (!host_ent)
 		{
-#ifdef ASYNC_DB
 			int err = mAsyncError;
-#else
-			int err = dns_errno;
-			if (err == HOST_NOT_FOUND)
-				err = 11001;
-			else if (err == NO_DATA)
-				err = 11002;
-			else if (err == NO_RECOVERY)
-				err = 11003;
-			else if (err == TRY_AGAIN)
-				err = 11004;
-#endif
 			CLOG_LOGTHROW(CTCPException, err);
 			throw CTCPException(err);
 		}
+		if (host_ent->h_length == 4)
+		{
+			for (char** address = host_ent->h_addr_list; *address != NULL; ++address)
+			{
+				uint32_t value = 0;
+				::memcpy(&value, *address, sizeof(value));
+				found.push_back(value);
+			}
+		}
+		canonical = host_ent->h_name;
+		if (found.empty())
+		{
+			CLOG_LOGTHROW(CTCPException, 11002);
+			throw CTCPException(11002);
+		}
+#else
+		// Throws when not found
+		LookupIPv4(name, found, canonical);
+#endif
 
 		// Get IP details: the first address not avoided (task 4.1b)
-		const char* chosen = host_ent->h_addr_list[0];
-		if (host_ent->h_length == 4)
+		uint32_t chosen = found.front();
 		{
 			std::lock_guard<std::mutex> guard(AvoidLock());
 			std::vector<uint32_t>& avoid = AvoidList();
 			if (!avoid.empty())
 			{
-				const char* usable = NULL;
-				for (char** address = host_ent->h_addr_list; *address != NULL; ++address)
+				bool usable = false;
+				for (std::vector<uint32_t>::const_iterator address = found.begin(); address != found.end(); ++address)
 				{
-					uint32_t value = 0;
-					::memcpy(&value, *address, sizeof(value));
-					if (std::find(avoid.begin(), avoid.end(), value) == avoid.end())
+					if (std::find(avoid.begin(), avoid.end(), *address) == avoid.end())
 					{
-						usable = *address;
+						chosen = *address;
+						usable = true;
 						break;
 					}
 				}
-				if (usable != NULL)
-					chosen = usable;
-				else
+				if (!usable)
 					avoid.clear();		// All avoided: start again
 			}
 		}
-		ip_addr value = 0;
-		::memcpy(&value, chosen, (host_ent->h_length < (int) sizeof(value)) ? host_ent->h_length : sizeof(value));
-		*ip = value;
+		*ip = chosen;
 
 		// Get cname details
-		const_cast<cdstring&>(cname) = host_ent->h_name;
+		const_cast<cdstring&>(cname) = canonical;
 	}
 	else
 		// Just convert string
@@ -1478,8 +1596,9 @@ void CTCPSocket::TCPNameToIP(const cdstring& name, ip_addr* ip, const cdstring& 
 void CTCPSocket::TCPIPToName(ip_addr ip, cdstring& name)
 {
 
-	HOSTENT* host_ent = NULL;
+	cdstring looked_up;
 #ifdef ASYNC_DB
+	HOSTENT* host_ent = NULL;
 	cdstring async_buffer;
 #endif
 	bool no_reverse_lookup = false;
@@ -1551,23 +1670,31 @@ void CTCPSocket::TCPIPToName(ip_addr ip, cdstring& name)
 		}
 		else
 			host_ent = NULL;
+		if (host_ent)
+			looked_up = host_ent->h_name;
 #else
-		host_ent = ::gethostbyaddr(reinterpret_cast<char*>(&ip), sizeof(ip_addr), PF_INET);
+		// getnameinfo: thread-safe (gethostbyaddr's result is static on some
+		// systems, async plan 10.7, R13)
+		struct sockaddr_in sin;
+		::memset(&sin, 0, sizeof(sin));
+		sin.sin_family = AF_INET;
+		sin.sin_addr.s_addr = ip;
+		char host[NI_MAXHOST];
+		if (::getnameinfo(reinterpret_cast<const struct sockaddr*>(&sin), sizeof(sin), host, sizeof(host), NULL, 0, NI_NAMEREQD) == 0)
+			looked_up = host;
 #endif
 	}
 
 	// Was it found
-	if (!host_ent)
+	if (looked_up.empty())
 	{
 		// Just convert IP direct to name
-		struct in_addr test;
-		test.s_addr = ip;
-		name = ::inet_ntoa(test);
+		name = IPv4Text(ip);
 	}
 	else
 	{
 		// Get looked up name
-		name = host_ent->h_name;
+		name = looked_up;
 
 		// Strip any trailing period
 		if (name.length() && (name[name.length() - 1] == '.'))

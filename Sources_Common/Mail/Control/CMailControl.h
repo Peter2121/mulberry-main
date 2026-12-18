@@ -28,6 +28,7 @@
 #include <time.h>
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <queue>
 #include <vector>
@@ -190,6 +191,15 @@ public:
 	static bool		BusyDialog()
 		{ return sBusyDialog; }
 	static bool		ProcessBusy(const CBusyContext* busy, bool allow_cancel = true);
+
+	// Main thread: waits until done() is true, with the task queue run
+	// meanwhile (a thread waiting for a dialog on the main thread through a
+	// CTaskSync gets it), work posted to the main thread run, windows
+	// redrawn, and after a few seconds the busy dialog, whose Cancel stops
+	// the other threads' network operations.  No time limit (cdmutex's wait
+	// runs no tasks and gives up after 30 s).  Off the main thread it only
+	// polls done().
+	static void		WaitRunningTasks(const std::function<bool()>& done);
 
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 	static void		PreventYield(bool yield)

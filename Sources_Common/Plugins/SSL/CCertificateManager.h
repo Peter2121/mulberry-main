@@ -36,6 +36,8 @@
 
 #include "ptrvector.h"
 
+#include <mutex>
+
 #ifdef _OS_X_SECURITY
 #include <Security/Security.h>
 #endif
@@ -153,6 +155,10 @@ private:
 	CCertificateStoreList	mPersonalStore;
 
 	bool		mLoadedCerts;			// Certificates loaded
+
+	// TLS connections on several threads load the stores and use the server
+	// accept database (async plan 10.7, R14); never held across a dialog
+	std::recursive_mutex	mLock;
 
 	void CertHandleError(X509_STORE_CTX *ctx) const;
 

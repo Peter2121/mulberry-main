@@ -211,6 +211,12 @@ void CMailAccountManager::ChangedProtocolWDs(CMboxProtocol* proto)
 // Remove a mail protocol
 void CMailAccountManager::RemoveProtocol(CMboxProtocol* proto, bool full)
 {
+	// Its mailbox logons in the background ended here, while it is whole: the
+	// wait for their threads runs the task queue (CMboxConnector), which must
+	// not happen inside its destructor (whose own Stop then finds nothing)
+	if (!proto->IsCloned())
+		CMboxConnector::Stop(proto, true);
+
 	// Remove single server windows - should try this via broadcast, but beware window object deleting itself
 	CServerWindow* window = GetProtocolWindow(proto);
 	if (window)
@@ -261,46 +267,76 @@ CServerWindow* CMailAccountManager::GetProtocolWindow(const CMboxProtocol* proto
 	return NULL;
 }
 
-// The checks stopped soon (their halt flag), then waited for: their run
-// locks are held until the end (recursive: SyncAccounts takes them again on
-// this thread).  The waits pump events, as SyncAccounts' do.
+// The checks paused (a check thread taking its run lock from now on skips:
+// it tests the pause again under the lock) and halted (a check running
+// stops soon), then waited for until their run locks are free.  The locks
+// are not held: each manager's SyncAccounts unpauses its own check when its
+// accounts are synchronised, and a check thread waiting on a lock held here
+// would give up after 30 s and stop checking for the session.  The waits run
+// the task queue (WaitRunningTasks): a thread waiting for a dialog on the
+// main thread gets it.
 CMailAccountManager::StPauseAccountThreads::StPauseAccountThreads()
 {
 	mMailWasPaused = CMailCheckThread::Pause(true);
-	if (sMailAccountManager != NULL)
-		sMailAccountManager->HaltCheck();
-	CMailCheckThread::RunLock().acquire();
-
 	mCalendarWasPaused = CCalendarCheckThread::Pause(true);
-	if (calstore::CCalendarStoreManager::sCalendarStoreManager != NULL)
-		calstore::CCalendarStoreManager::sCalendarStoreManager->HaltCheck();
-	CCalendarCheckThread::RunLock().acquire();
-
-	mSuspend = std::make_unique<CMboxConnector::StSuspend>();
-
-	// A send in progress stops after its current message (the rest stays in
-	// the queue), waited for as SyncSMTPSenders does
 	mSMTPWasSending = false;
-	if (CSMTPAccountManager::sSMTPAccountManager != NULL)
+	try
 	{
-		mSMTPWasSending = CSMTPAccountManager::sSMTPAccountManager->AnySending();
-		CSMTPAccountManager::sSMTPAccountManager->SuspendAll(false);
+		if (sMailAccountManager != NULL)
+			sMailAccountManager->HaltCheck();
+		if (calstore::CCalendarStoreManager::sCalendarStoreManager != NULL)
+			calstore::CCalendarStoreManager::sCalendarStoreManager->HaltCheck();
+		// (Held by this thread: no check is running, it is recursive)
+		CMailControl::WaitRunningTasks([]()
+		{
+			const cdmutex& mail = CMailCheckThread::RunLock();
+			const cdmutex& calendar = CCalendarCheckThread::RunLock();
+			return (!mail.is_locked() || mail.is_locked_by_current_thread()) &&
+					(!calendar.is_locked() || calendar.is_locked_by_current_thread());
+		});
+
+		mSuspend = std::make_unique<CMboxConnector::StSuspend>();
+
+		// A send in progress stops after its current message (the rest stays
+		// in the queue), waited for as SyncSMTPSenders does
+		if (CSMTPAccountManager::sSMTPAccountManager != NULL)
+		{
+			mSMTPWasSending = CSMTPAccountManager::sSMTPAccountManager->AnySending();
+			CSMTPAccountManager::sSMTPAccountManager->SuspendAll(false);
+		}
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+
+		// The destructor will not run: the checks must not stay paused
+		mSuspend.reset();
+		CCalendarCheckThread::Pause(mCalendarWasPaused);
+		CMailCheckThread::Pause(mMailWasPaused);
+		CLOG_LOGRETHROW;
+		throw;
 	}
 }
 
 CMailAccountManager::StPauseAccountThreads::~StPauseAccountThreads()
 {
-	// A send it interrupted goes on, with the new accounts (only when the
-	// queues are connected)
-	if (mSMTPWasSending && (CSMTPAccountManager::sSMTPAccountManager != NULL))
-		CSMTPAccountManager::sSMTPAccountManager->Resume();
+	// Nothing may leave a destructor (the suspended logons start again here)
+	try
+	{
+		// A send it interrupted goes on, with the new accounts (only when the
+		// queues are connected)
+		if (mSMTPWasSending && (CSMTPAccountManager::sSMTPAccountManager != NULL))
+			CSMTPAccountManager::sSMTPAccountManager->Resume();
 
-	mSuspend.reset();
+		mSuspend.reset();
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+	}
 
-	CCalendarCheckThread::RunLock().release();
+	// As before (SyncAccounts may have unpaused already)
 	CCalendarCheckThread::Pause(mCalendarWasPaused);
-
-	CMailCheckThread::RunLock().release();
 	CMailCheckThread::Pause(mMailWasPaused);
 }
 

@@ -31,7 +31,100 @@
 #include "cdstring.h"
 #include "cdfstream.h"
 
+#include <memory>
+#include <mutex>
+#include <streambuf>
 #include <time.h>
+#include <vector>
+
+// Logs are written from several threads (the main thread, the mail and
+// calendar checks, the SMTP send threads, background logons; async plan
+// 10.7, R11):
+// - every log file writes through a buffer taking one lock for all logs, so
+//   any writer is safe, also those keeping the stream (stream filters of the
+//   WebDAV clients, SMTP's costream) or writing it directly (GetLog());
+// - CLog's own entries hold the same (recursive) lock for a whole entry;
+// - a log file stopped is closed but not deleted: a writer still holding its
+//   stream writes into a closed file (ignored), never into freed memory.
+namespace
+{
+
+// Never destroyed: logging still happens while statics are destroyed at exit
+// (e.g. ~CPluginManager), after a function-local static would be gone
+std::recursive_mutex& LogLock()
+{
+	static std::recursive_mutex* sLock = new std::recursive_mutex;
+	return *sLock;
+}
+
+class CLockedLogBuf : public std::streambuf
+{
+public:
+	explicit CLockedLogBuf(std::streambuf* inner)
+		: mInner(inner) {}
+
+protected:
+	virtual int_type overflow(int_type c)
+	{
+		std::lock_guard<std::recursive_mutex> lock(LogLock());
+		if (traits_type::eq_int_type(c, traits_type::eof()))
+			return (mInner->pubsync() == 0) ? traits_type::not_eof(c) : traits_type::eof();
+		return mInner->sputc(traits_type::to_char_type(c));
+	}
+	virtual std::streamsize xsputn(const char* s, std::streamsize n)
+	{
+		std::lock_guard<std::recursive_mutex> lock(LogLock());
+		return mInner->sputn(s, n);
+	}
+	virtual int sync()
+	{
+		std::lock_guard<std::recursive_mutex> lock(LogLock());
+		return mInner->pubsync();
+	}
+
+private:
+	std::streambuf*	mInner;
+};
+
+// A log file: the stream GetLog() hands out, writing through the locked buffer
+struct SLogFile
+{
+	cdofstream		mFile;
+	CLockedLogBuf	mLocked;
+
+	SLogFile(const char* path, std::ios_base::openmode mode)
+		: mFile(path, mode), mLocked(mFile.rdbuf())
+	{
+		// Setting the buffer clears the state: an open failure is kept
+		const std::ios_base::iostate state = mFile.rdstate();
+		static_cast<std::ostream&>(mFile).rdbuf(&mLocked);
+		mFile.setstate(state);
+	}
+};
+
+// Every log file opened in this run, never destroyed (see above, and
+// LogLock(): logs are written during exit too)
+std::vector<std::unique_ptr<SLogFile>>& LogFiles()
+{
+	static std::vector<std::unique_ptr<SLogFile>>* sFiles = new std::vector<std::unique_ptr<SLogFile>>;
+	return *sFiles;
+}
+
+// ctime() uses a static buffer
+cdstring LogCTime(time_t t)
+{
+	char buf[64];
+#if __dest_os == __win32_os
+	if (::ctime_s(buf, sizeof(buf), &t) != 0)
+		return cdstring::null_str;
+#else
+	if (::ctime_r(&t, buf) == NULL)
+		return cdstring::null_str;
+#endif
+	return cdstring(buf);
+}
+
+} // namespace
 
 // __________________________________________________________________________________________________
 // C L A S S __ C L O G
@@ -223,6 +316,7 @@ void CLog::ChangeLogging(const SLogOptions& options)
 // Flush all logfiles
 void CLog::FlushLogs()
 {
+	std::lock_guard<std::recursive_mutex> lock(LogLock());
 	for(unsigned long i = eLogTypeFirst; i < eLogTypeLast; i++)
 	{
 		if (sLogInfo[i].mLog)
@@ -557,7 +651,9 @@ void CLog::BeginLog(cdofstream*& log, const char* name, bool user_start)
 	StCreatorType creatortype('R*ch', 'TEXT');
 #endif
 
-	log = new cdofstream(fullpath, sOverwrite ? (std::ios::out | std::ios::binary) : (std::ios::out | std::ios::app | std::ios::binary));
+	std::lock_guard<std::recursive_mutex> lock(LogLock());
+	LogFiles().push_back(std::make_unique<SLogFile>(fullpath, sOverwrite ? (std::ios::out | std::ios::binary) : (std::ios::out | std::ios::app | std::ios::binary)));
+	log = &LogFiles().back()->mFile;
 
 	*log << os_endl;
 	if (user_start)
@@ -565,7 +661,7 @@ void CLog::BeginLog(cdofstream*& log, const char* name, bool user_start)
 	else
 		*log << "--> #Logging started by Mulberry on ";
 	time_t systime = ::time(NULL);
-	cdstring atime = ::ctime(&systime);
+	cdstring atime = LogCTime(systime);
 	if (atime.length())
 		atime[atime.length() - 1] = 0;
 	*log << atime << os_endl << std::flush;
@@ -573,18 +669,20 @@ void CLog::BeginLog(cdofstream*& log, const char* name, bool user_start)
 
 void CLog::EndLog(cdofstream*& log, bool user_stop)
 {
+	std::lock_guard<std::recursive_mutex> lock(LogLock());
 	*log << os_endl;
 	if (user_stop)
 		*log << "--> #Logging stopped by user on ";
 	else
 		*log << "--> #Logging stopped by Mulberry on ";
 	time_t systime = ::time(NULL);
-	cdstring atime = ::ctime(&systime);
+	cdstring atime = LogCTime(systime);
 	if (atime.length())
 		atime[atime.length() - 1] = 0;
 	*log << atime << os_endl << std::flush;
+
+	// Closed, not deleted (kept in LogFiles())
 	log->close();
-	delete log;
 	log = NULL;
 }
 
@@ -646,10 +744,11 @@ void CLog::DoLoggingOptions()
 
 void CLog::LogThrow(const char* type, int err, const char* func, const char* file, int line)
 {
+	std::lock_guard<std::recursive_mutex> lock(LogLock());
 	if (sExceptionLog.DoLog())
 	{
 		time_t systime  = ::time(NULL);
-		cdstring atime = ::ctime(&systime);
+		cdstring atime = LogCTime(systime);
 		if (atime.length())
 			atime[atime.length() - 1] = 0;
 		*sExceptionLog.GetLog() << os_endl << "Throw:     " << atime << os_endl
@@ -664,10 +763,11 @@ void CLog::LogThrow(const char* type, int err, const char* func, const char* fil
 
 void CLog::LogCatch(const char* type, const char* func, const char* file, int line)
 {
+	std::lock_guard<std::recursive_mutex> lock(LogLock());
 	if (sExceptionLog.DoLog())
 	{
 		time_t systime  = ::time(NULL);
-		cdstring atime = ::ctime(&systime);
+		cdstring atime = LogCTime(systime);
 		if (atime.length())
 			atime[atime.length() - 1] = 0;
 		*sExceptionLog.GetLog() << "-Catch:    " << atime << os_endl
@@ -681,10 +781,11 @@ void CLog::LogCatch(const char* type, const char* func, const char* file, int li
 
 void CLog::LogRethrow(const char* func, const char* file, int line)
 {
+	std::lock_guard<std::recursive_mutex> lock(LogLock());
 	if (sExceptionLog.DoLog())
 	{
 		time_t systime  = ::time(NULL);
-		cdstring atime = ::ctime(&systime);
+		cdstring atime = LogCTime(systime);
 		if (atime.length())
 			atime[atime.length() - 1] = 0;
 		*sExceptionLog.GetLog() << "--Rethrow: " << atime << os_endl
@@ -697,10 +798,11 @@ void CLog::LogRethrow(const char* func, const char* file, int line)
 
 void CLog::LogError(const char* func, const char* file, int line, const char* err)
 {
+	std::lock_guard<std::recursive_mutex> lock(LogLock());
 	if (sExceptionLog.DoLog())
 	{
 		time_t systime  = ::time(NULL);
-		cdstring atime = ::ctime(&systime);
+		cdstring atime = LogCTime(systime);
 		if (atime.length())
 			atime[atime.length() - 1] = 0;
 		*sExceptionLog.GetLog() << "--Error: " << atime << os_endl
@@ -717,6 +819,7 @@ void CLog::LogError(const char* func, const char* file, int line, const char* er
 // Set type and bump session ID
 void CLog::StartLog(ELogType type, const char* desc)
 {
+	std::lock_guard<std::recursive_mutex> lock(LogLock());
 	const char* logdesc = NULL;
 
 	mType = type;
@@ -728,7 +831,7 @@ void CLog::StartLog(ELogType type, const char* desc)
 		time_t systime = ::time(NULL);
 		cdstring session_id(GetSessionID());
 		*GetLog() << os_endl << "--> #" << session_id << logdesc;
-		cdstring atime = ::ctime(&systime);
+		cdstring atime = LogCTime(systime);
 		if (atime.length())
 			atime[atime.length() - 1] = 0;
 		*GetLog() << atime;
@@ -741,6 +844,7 @@ void CLog::StartLog(ELogType type, const char* desc)
 // Stop logging
 void CLog::StopLog()
 {
+	std::lock_guard<std::recursive_mutex> lock(LogLock());
 	const char* desc = NULL;
 
 	desc = cLogTrailer[mType];
@@ -751,7 +855,7 @@ void CLog::StopLog()
 		time_t systime  = ::time(NULL);
 		cdstring session_id(GetSessionID());
 		*GetLog() << os_endl << "--> #" << session_id << desc;
-		cdstring atime = ::ctime(&systime);
+		cdstring atime = LogCTime(systime);
 		if (atime.length())
 			atime[atime.length() - 1] = 0;
 		*GetLog() << atime << os_endl << std::flush;
@@ -779,13 +883,14 @@ cdofstream* CLog::GetLog()
 // Write an entry header to the log
 void CLog::LogEntry(const char* log)
 {
+	std::lock_guard<std::recursive_mutex> lock(LogLock());
 	if (DoLog())
 	{
 		PuntPartial();
 
 		time_t systime  = ::time(NULL);
 		cdstring session_id(GetSessionID());
-		cdstring atime = ::ctime(&systime);
+		cdstring atime = LogCTime(systime);
 		if (atime.length())
 			atime[atime.length() - 1] = 0;
 		*GetLog() << os_endl << "--> #" << session_id << "." << cdthread::current_tid() << " " << atime << os_endl;
@@ -796,6 +901,7 @@ void CLog::LogEntry(const char* log)
 // Write an entry header to the log
 void CLog::AddEntry(const char* log)
 {
+	std::lock_guard<std::recursive_mutex> lock(LogLock());
 	if (DoLog())
 	{
 		PuntPartial();
@@ -807,6 +913,7 @@ void CLog::AddEntry(const char* log)
 // Start a partial log entry
 void CLog::StartPartialEntry()
 {
+	std::lock_guard<std::recursive_mutex> lock(LogLock());
 	if (DoLog())
 	{
 		PuntPartial();
@@ -815,7 +922,7 @@ void CLog::StartPartialEntry()
 
 		time_t systime  = ::time(NULL);
 		cdstring session_id(GetSessionID());
-		cdstring atime = ::ctime(&systime);
+		cdstring atime = LogCTime(systime);
 		if (atime.length())
 			atime[atime.length() - 1] = 0;
 		*GetLog() << os_endl << "--> #" << session_id << "." << cdthread::current_tid() << " " << atime << os_endl << std::flush;
@@ -825,6 +932,7 @@ void CLog::StartPartialEntry()
 // Write a partial log entry
 void CLog::LogPartialEntry(const char* log)
 {
+	std::lock_guard<std::recursive_mutex> lock(LogLock());
 	if (DoLog())
 	{
 		// Ignore CRLFs
@@ -840,6 +948,7 @@ void CLog::LogPartialEntry(const char* log)
 // End a partial log entry
 void CLog::StopPartialEntry()
 {
+	std::lock_guard<std::recursive_mutex> lock(LogLock());
 	if (DoLog())
 	{
 		*GetLog() << os_endl << std::flush;
@@ -850,6 +959,7 @@ void CLog::StopPartialEntry()
 // End a partial log entry
 void CLog::PuntPartial()
 {
+	std::lock_guard<std::recursive_mutex> lock(LogLock());
 	if (DoLog())
 	{
 		if (mPartial)

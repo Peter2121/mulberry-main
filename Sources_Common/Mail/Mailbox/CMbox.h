@@ -81,6 +81,7 @@ protected:
 		CMessageList*		mSortedMessages;			// List of sorted, cached messages
 		unsigned long		mNumberCached;				// Number of messages cached
 		unsigned long		mCacheIncrement;			// Number of messages added to cache each time we have a cache miss
+		bool				mCacheAll;					// CacheAllMessages running: the tides are the whole mailbox
 		unsigned long		mCheckRecent;				// New recent messages during CHECK
 		unsigned long		mMboxRecent;				// Current unseen recent messages
 		EViewMode			mViewMode;					// View mode
@@ -465,10 +466,7 @@ public:
 		{ return mOpenInfo ? mOpenInfo->mCacheIncrement : 0; }
 
 	unsigned long GetLOCache() const;
-	void SetLOCache(unsigned long value) const;
-
 	unsigned long GetHICache() const;
-	void SetHICache(unsigned long value) const;
 	bool GetUseHICache() const;
 
 	unsigned long GetSortCache() const;

@@ -25,6 +25,7 @@
 #include <JString.h>
 #include <JFontStyle.h>
 
+#include <atomic>
 #include <set>
 #include <string>
 #include "CMainMenu.h"
@@ -295,7 +296,7 @@ private:
 	bool				mPrefsLoaded;		// Has at least one set of prefs been loaded
 	bool				mMUPrefsUsed;		// Has an MU prefs been used rather than file
 	bool				mRunDemo;			// Running as demo
-	bool				mPaused;			// Periodics paused
+	std::atomic<bool>	mPaused;			// Periodics paused (ErrorPause from any thread)
 	bool				mSleeping;			// Computer asleep
 	time_t				mDemoTimeout;		// Demo timeout value
 	bool				mNotificationOn;	// Notification displayed

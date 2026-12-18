@@ -22,6 +22,7 @@
 
 #include "cdmutex.h"
 #include "cdstring.h"
+#include <atomic>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -104,8 +105,8 @@ public:
 	virtual void TCPClose();
 
 	virtual void TCPGetLocalIPAddr();
-	static const cdstring& TCPGetLocalHostName();
-	const cdstring& TCPGetSocketName();
+	static cdstring TCPGetLocalHostName();		// A copy: the shared name may change on another thread
+	cdstring TCPGetSocketName();
 	ip_addr TCPGetLocalConnectedIP() const;
 	virtual void TCPSetLocalPort(tcp_port local_port)
 				{ mLocalPort = local_port; }
@@ -197,7 +198,7 @@ protected:
 	static unsigned long		sKeepaliveInterval;					// Seconds between keepalive probes
 	static unsigned long		sKeepaliveCount;					// Failed probes before declaring dead
 
-	static long					sDrvrCtr;			// WinSock driver open counter
+	static std::atomic<long>	sDrvrCtr;			// WinSock driver open counter (changed under sLock)
 	bool						mDrvrOpen;			// This object has aquired use of driver
 	static cdstring				sLocalName;			// Name of local host
 	cdstring					mLocalName;			// Name of local host derived from connected socket

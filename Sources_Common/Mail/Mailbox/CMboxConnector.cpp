@@ -29,6 +29,10 @@
 #include "CMboxProtocol.h"
 #include "CTimingLog.h"
 
+#include "CMailControl.h"
+
+#include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <exception>
 #include <list>
@@ -56,6 +60,9 @@ struct Job
 	std::shared_ptr<async::IoContext>	io;					// its own thread
 	bool								running = false;
 	bool								detached = false;	// ended by Stop(): its completion does nothing
+	// Set by the logon's thread when its work is over (joining is then quick)
+	std::shared_ptr<std::atomic<bool>>	finished = std::make_shared<std::atomic<bool>>(false);
+	bool								dropped = false;	// Stop(): its account logs off, never started again
 };
 
 std::list<std::shared_ptr<Job>>	sJobs;					// waiting or running, in request order
@@ -243,9 +250,17 @@ void Start(const std::shared_ptr<Job>& job)
 
 	CMboxProtocol* conn = job->conn;
 	const std::stop_token stop = job->stop.get_token();
+	std::shared_ptr<std::atomic<bool>> finished = job->finished;
 	auto work = mx::starts_on(job->io->GetScheduler(), async::Blocking(
-		[conn, stop](std::stop_token scope_stop)
+		[conn, stop, finished](std::stop_token scope_stop)
 		{
+			// Set last, after the stop callbacks are gone (WaitFinished)
+			struct SetFinished
+			{
+				std::atomic<bool>& mFlag;
+				~SetFinished() { mFlag = true; }
+			} set_finished{*finished};
+
 			// Quitting, or the account logging off: the connection is aborted
 			std::stop_callback quitting(scope_stop, [conn]() { conn->Abort(true, false); });
 			std::stop_callback logging_off(stop, [conn]() { conn->Abort(true, false); });
@@ -277,6 +292,27 @@ void Start(const std::shared_ptr<Job>& job)
 			}
 		});
 	mx::spawn(std::move(work), async::AppScope().get_token());
+}
+
+// Waits until these logons' threads are done (their stop already requested:
+// their connections are being aborted), with the task queue run meanwhile: a
+// logon waiting for a dialog on the main thread (a password, a certificate,
+// an OAuth2 sign-in) gets it instead of both waiting forever.  Over too once
+// the main loop is finished (Shutdown waited for all such work already; work
+// never started then never sets its flag).
+void WaitFinished(const std::vector<std::shared_ptr<Job>>& jobs)
+{
+	CMailControl::WaitRunningTasks([&jobs]()
+	{
+		if (async::Main().IsFinished())
+			return true;
+		for (const std::shared_ptr<Job>& job : jobs)
+		{
+			if (!job->finished->load())
+				return false;
+		}
+		return true;
+	});
 }
 
 void StartNext()
@@ -344,6 +380,7 @@ void CMboxConnector::Stop(CMboxProtocol* proto, bool destroying)
 {
 	if (!async::InMainThread())
 		return;
+	std::vector<std::shared_ptr<Job>> running;
 	for (const std::shared_ptr<Job>& job : std::list<std::shared_ptr<Job>>(sJobs))
 	{
 		if (job->proto != proto)
@@ -351,6 +388,7 @@ void CMboxConnector::Stop(CMboxProtocol* proto, bool destroying)
 
 		// The logon aborted (its stop callback); not started: nothing to wait for
 		job->stop.request_stop();
+		job->dropped = true;
 		if (!job->running)
 		{
 			sJobs.remove(job);
@@ -362,17 +400,26 @@ void CMboxConnector::Stop(CMboxProtocol* proto, bool destroying)
 		if (!destroying)
 			continue;
 
-		// The protocol is being deleted, and the connection uses it: the
-		// thread is joined, the connection closed here
+		// The protocol is being deleted, and the connection uses it: its
+		// completion does nothing; the thread waited for and joined, the
+		// connection closed here
 		job->detached = true;
-		job->io.reset();
-		Unlist(job);
-		Drop(job);
-		if (job->conn != nullptr)
+		running.push_back(job);
+	}
+	if (!running.empty())
+	{
+		WaitFinished(running);
+		for (const std::shared_ptr<Job>& job : running)
 		{
-			proto->ReleaseConnection(job->conn);
-			proto->CloseConnection(job->conn);
-			job->conn = nullptr;
+			job->io.reset();
+			Unlist(job);
+			Drop(job);
+			if (job->conn != nullptr)
+			{
+				proto->ReleaseConnection(job->conn);
+				proto->CloseConnection(job->conn);
+				job->conn = nullptr;
+			}
 		}
 	}
 
@@ -441,26 +488,52 @@ CMboxConnector::StSuspend::StSuspend()
 		return;
 	sSuspended++;
 
-	// Each running logon: aborted (its stop callback), its thread joined, its
-	// connection closed; a new job in its place, not running, with the same
-	// openings (the old one's completion, still to come, does nothing)
-	for (std::list<std::shared_ptr<Job>>::iterator it = sJobs.begin(); it != sJobs.end(); ++it)
+	// Each running logon: aborted (its stop callback); its completion, still
+	// to come, does nothing (detached)
+	std::vector<std::shared_ptr<Job>> running;
+	for (const std::shared_ptr<Job>& job : sJobs)
 	{
-		std::shared_ptr<Job> job = *it;
 		if (!job->running)
 			continue;
-
 		job->stop.request_stop();
 		job->detached = true;
+		running.push_back(job);
+	}
+	if (running.empty())
+		return;
+
+	// Their threads waited for (the task queue runs meanwhile: Stop() may be
+	// called for their accounts, other completions run), then joined, their
+	// connections closed; a new job in each one's place, not running, with
+	// the same openings, unless its account logged off meanwhile
+	WaitFinished(running);
+	for (const std::shared_ptr<Job>& job : running)
+	{
 		job->io.reset();
-		job->running = false;
-		if (sRunning[job->server] > 0)
-			sRunning[job->server]--;
+		if (job->running)
+		{
+			job->running = false;
+			if (sRunning[job->server] > 0)
+				sRunning[job->server]--;
+		}
 		if (job->conn != nullptr)
 		{
 			job->proto->ReleaseConnection(job->conn);
 			job->proto->CloseConnection(job->conn);
 			job->conn = nullptr;
+		}
+
+		// Already removed by Stop() (its account deleted)
+		std::list<std::shared_ptr<Job>>::iterator it = std::find(sJobs.begin(), sJobs.end(), job);
+		if (it == sJobs.end())
+			continue;
+
+		// Its account logged off meanwhile: not started again
+		if (job->dropped)
+		{
+			sJobs.erase(it);
+			Drop(job);
+			continue;
 		}
 
 		std::shared_ptr<Job> again = std::make_shared<Job>();
@@ -479,11 +552,19 @@ CMboxConnector::StSuspend::~StSuspend()
 	if (--sSuspended > 0)
 		return;
 
-	// The accounts may have changed (their server): the logons per server
-	// counted again
-	for (const std::shared_ptr<Job>& job : sJobs)
-		job->server = ServerKey(job->proto);
-	StartNext();
+	// Nothing may leave a destructor (starting a logon creates a thread)
+	try
+	{
+		// The accounts may have changed (their server): the logons per server
+		// counted again
+		for (const std::shared_ptr<Job>& job : sJobs)
+			job->server = ServerKey(job->proto);
+		StartNext();
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+	}
 }
 
 CMboxConnector::StSynchronous::StSynchronous(bool on)

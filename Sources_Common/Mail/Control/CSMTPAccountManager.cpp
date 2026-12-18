@@ -23,6 +23,7 @@
 #include "CConnectionManager.h"
 #include "CIdentity.h"
 #include "CLocalCommon.h"
+#include "CMailControl.h"
 #include "CMailboxWindow.h"
 #include "CMbox.h"
 #include "CMboxProtocol.h"
@@ -214,23 +215,31 @@ void CSMTPAccountManager::SuspendAll(bool allow_finish)
 		if (!allow_finish)
 			(*iter)->Suspend();
 
-		// NB The mutex will throw if it times on on aquire. However, we MUST NOT allow the
-		// SMTP suspension to timeout or throw up from here as it may prevent proper disconnect
-		// handling - the SMTP queue is left active in disconnected mode
-		
+		// NB We MUST NOT allow the SMTP suspension to timeout or throw up from here as it may
+		// prevent proper disconnect handling - the SMTP queue is left active in disconnected mode.
+		//
+		// The run lock is held by the thread while it sends.  It is waited for with the task
+		// queue run meanwhile (CMailControl::WaitRunningTasks): a send waiting for a dialog on
+		// the main thread (a password, a certificate) gets it, where cdmutex's wait ran no
+		// tasks and the two waited for each other forever (async plan 10.7).  Then it is taken
+		// to suspend the thread, so that it cannot start sending again in between; if the
+		// thread took it first, the wait goes on.
+		CSMTPSendThread* thread = *iter;
+		cdmutex& run_lock = thread->GetRunLock();
 		bool suspend_complete = false;
 		while(!suspend_complete)
 		{
+			CMailControl::WaitRunningTasks([&run_lock]() { return !run_lock.is_locked() || run_lock.is_locked_by_current_thread(); });
 			try
 			{
-				// Try to acquire run lock which is released only when SMTP is no longer running
-				// Use of mutex to allow messages to be pumped while waiting for SMTP to finish
-				cdmutex::lock_cdmutex _lock((*iter)->GetRunLock());
-				
-				// Now make sure its suspended
-				(*iter)->Suspend();
-				
-				suspend_complete = true;
+				cdmutex::try_cdmutex _lock(run_lock);
+				if (_lock.GotLock())
+				{
+					// Now make sure its suspended
+					thread->Suspend();
+
+					suspend_complete = true;
+				}
 			}
 			catch(...)
 			{

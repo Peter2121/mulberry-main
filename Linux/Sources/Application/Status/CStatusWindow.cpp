@@ -44,8 +44,8 @@
 
 // Static fields
 CStatusWindow*	CStatusWindow::sStatusWindow = NULL;
-bool		CStatusWindow::sStatusLock = false;
-bool		CStatusWindow::sChangeOnce = false;
+std::atomic<bool>	CStatusWindow::sStatusLock(false);
+std::atomic<bool>	CStatusWindow::sChangeOnce(false);
 
 // C O N S T R U C T I O N / D E S T R U C T I O N  M E T H O D S
 

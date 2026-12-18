@@ -905,7 +905,7 @@ are C3–C9 below, in the new order.
 | **C1** | Opening without waiting for the logon (10.3): phase 1 on an I/O thread, the mailbox "opening" (window or tab shown, commands disabled, Close stops it), phase 2 on the main thread. **Done 2026-12-14, simplified (agreed):** `Sources_Common/Mail/Mailbox/CMboxConnector` (no GUI). A new connection is logged on on a thread of its own, then put back in the account's cache, free and logged on; the usual opening then runs on the main thread and takes it at once. No "opening" state: the window or 3-pane tab appears when the connection is ready, the status line shows the logon meanwhile, a second request for the same mailbox replaces the first. Only when the account's own connection is logged on and has no free connection. Logons to one server (the Server field's host, without case) go `CMboxConnector::cMaxLogonsPerServer` at a time, now 1: no burst of AUTHENTICATEs; **to become a preference in the new GUI toolkit's preferences dialog**. Errors are not shown from the thread: a failed logon is followed by the usual opening, which tries again and shows the error (not when the user cancelled a sign-in, `CINETClient::LogonWasCancelled`). The account logging off stops its logons; its deletion joins their threads. Hooked into `CMailboxInfoWindow::OpenWindow` and `CServerTable::DoPreview` (shared code); a 3-pane preview not using tabs is not shown if another mailbox was previewed meanwhile. **Completed the same day for the 3-pane tabs restored at startup** (`CMailboxView::SetSubstituteItems`, missed at first; the log at startup showed no change): their logons run together, each connection is kept for its own mailbox (`CMboxConnector::Hold`, taken by `CMbox::Open` through `TakePrepared`) and the tabs are added in their saved order. The gain at startup is small (about 1.7 s in that log): most of the startup's main-thread time is the accounts' own logons (Gmail's AUTHENTICATE 6.9 s; section 9) and the date sort fetching every envelope (5.6 s; C5). Search, synchronisation and the SMTP queue open as before | opening the GMail INBOX leaves the window usable at once; C0's log shows the logon on another thread ("mailbox logon (background)", thread "other") |
 | **C1b** | Found in a live test 2026-12-14: while a new 3-pane tab's list loaded for the first time (the date sort fetching every envelope, seconds), the title above the list already showed the new mailbox but the tab bar still the previous one: `CMailboxInfoView::Substitute` added the tab only after `SetMbox`. **Done 2026-12-14:** the new tab is added and selected before `SetMbox` (removed again, without switching, if the opening fails) | the tab and the title change together; the wait itself goes with C5 |
 | **C1c** | Found in a live test 2026-12-14: an account set to log on at start failed with "The connection to the server has been terminated..." (the network not up yet after the boot) and stayed logged off, as did another one. **Done 2026-12-14:** `Sources_Common/Mail/Control/CLogonRetry` (no GUI). A start (mail, calendar, contacts, web calendars) failing for a network reason (TCP failure or timeout, no route, refused, reset, name lookup "try again", an OAuth2 token request without network) shows no alert: the status line says it, the start is tried again after 30 s, 1, 2, then every 5 min, 30 min in all, from `CMailControl::SpendTime`; the last try shows the usual alert. A mail account's retry also does what follows a start (mailboxes opened at login, its 3-pane tabs saved at the last quit). Other failures are shown at once, as before. The retry's logon runs on the main thread, as the first one: section 9 moves it. Debug switch `MULBERRY_LOGON_RETRY_SCALE=n` divides the pauses (tests) | with the network off at start, no alert; the accounts log on by themselves when it comes back |
-| **C2** | Audit of the state a fetch changes (10.3), with section 9's B1 (was C1). **Audit done 2026-12-17 (10.7):** races existing today (R1–R17, reachable through the mail-check thread, C1's logons or the preferences dialog), the C2 items, two existing bugs; R1–R3 and R16 done, R4 and R10 in part (2026-12-17), the other fixes to do | every item fixed or shown safe |
+| **C2** | Audit of the state a fetch changes (10.3), with section 9's B1 (was C1). **Audit done 2026-12-17 (10.7):** races existing today (R1–R17, reachable through the mail-check thread, C1's logons or the preferences dialog), the C2 items, two existing bugs; R1–R3, R8, R11–R16 done, R4 and R10 in part (2026-12-17), the other fixes to do | every item fixed or shown safe |
 | **C3** | `IFetchSink` in `CIMAPClient` (was C2): the mailbox sink (today's behaviour, unchanged) and a detached result; `UID FETCH` by UID; untagged responses kept in the result | the IMAP tests and a fetch into a detached result from a recorded session give the same messages |
 | **C4** | `CMboxEnvelopeLoader` (was C3): queue, coalescing, I/O context, scope and stop, install on the main thread, broadcast | tests without network (a fake client): order, coalescing, a mailbox closed during a fetch, an expunge arriving with a fetch |
 | **C5** | Sorting and threading in the background (was C6, first part): the fetches of `CacheAllMessages` and of local threading through the loader, with progress and Stop; the list sorted when they end | sorting or threading the 8,066-message INBOX leaves the window usable |
@@ -987,14 +987,14 @@ are fixed first, as small changes (the R items).
 | R5 | message lists of an open mailbox (`mMessages`, `mSortedMessages`), counts, search results | changed by the mail-check thread's `NOOP` (`EXPUNGE`, `EXISTS`) while the main thread draws (`CMailboxTable::DrawRow`) | **postponed (decided 2026-12-17):** fixed by the refactoring with one I/O thread per account (section 9's I/O contexts with C3–C4's detached results: the check's answers applied on the main thread). Risk accepted until then: the mailboxes are checked from several clients but never changed from more than one at a time. Effects if it happens: a flag change or delete sent with sequence numbers made stale by an expunge (the neighbouring message hit), a crash while drawing or sorting, selection and display mix-ups, filters run on the check thread. A stopgap was considered and dropped: skip open mailboxes in IDLE, `NOOP` on the main thread for the others | — |
 | R6 | `_PostProcess` on the mail-check thread: `MboxAbouttoUpdate`, `MboxNewMessages` (filters), `MboxReset` (renumber, sort, views), `MessageRemoved` (closes windows) | GUI and list code from a non-main thread | with R5 (postponed) | — |
 | R7 | `CMessageComparator::sOrder`, `sNumDiff` (statics) | two sorts at once (check thread and main) | with R5 (postponed); members instead of statics then | S |
-| R8 | `CMbox::CacheAllMessages` writes the cache tides into the global preferences (`mRLoCache`/`mRHiCache`) for its duration | another mailbox's `CacheMessage` (check thread) reads the inflated values | tides as parameters, preferences never written | S |
+| R8 | `CMbox::CacheAllMessages` writes the cache tides into the global preferences (`mRLoCache`/`mRHiCache`) for its duration | another mailbox's `CacheMessage` (check thread) reads the inflated values | tides as parameters, preferences never written. **Done 2026-12-17:** `CMboxOpen::mCacheAll`, set by `CacheAllMessages`: while set, that mailbox's `GetLOCache`/`GetHICache` give its size; `SetLOCache`/`SetHICache` removed | S |
 | R9 | connection recovery (`MboxServerReconnect` → `CMbox::Recover`, `CleanUpServerDisconnect` calling windows) | runs on the thread whose command failed: the mail-check thread today | with R5 (postponed); for B and C: `SetNoRecovery` during background work, recovery on main from the error | S |
 | R10 | `CConnectionManager::mConnected` | written on main, read by C1's logon (`IsOpenAllowed`) | `std::atomic<bool>`; a disconnect stops starts and logons. **First part done 2026-12-17:** `std::atomic<bool>`; stopping on a disconnect comes with B5 | S |
-| R11 | `CLog` streams, `sExceptionLog`, `mSessionID++`, `ctime` | written from several threads, no lock (only with logging on) | one mutex for every write; `localtime_r` | S–M |
-| R12 | `CTCPSocket::sLocalName` | cleared without `sLockLocalName` in `TCPClose` and `AutoDial`; `TCPGetLocalHostName` returns a reference read outside the lock (SMTP thread, main) | lock both places; return by value | S |
-| R13 | `gethostbyname`, `gethostbyaddr`, `inet_ntoa` (`CTCPSocket`) | static result buffers on some systems; already called from the mail-check thread (`CanConnect`); FreeBSD's behaviour to be checked | `getaddrinfo`, `getnameinfo`, `inet_ntop` | M |
-| R14 | certificate store: lazy `CSSLPlugin::InitSSL`, `CTLSSocket::sDataIndex`, `CCertificateManager::LoadCertificates` on every TLS connection; the accept database read while `AddAcceptData` writes | two first handshakes at once; an accept on main during a background check | initialise once on main before any start; a mutex around the stores and the accept database, never held across a dialog | S–M |
-| R15 | `CStatusWindow::sStatusLock`, `sChangeOnce`; `ErrorPause`'s `mPaused`; `ShowIdleStatus` reading other protocols from an I/O thread | harmless today (flags, a status line) | atomics; `ShowIdleStatus` off main through `PostToMain` | S |
+| R11 | `CLog` streams, `sExceptionLog`, `mSessionID++`, `ctime` | written from several threads, no lock (only with logging on) | one mutex for every write; `localtime_r`. **Done 2026-12-17:** every log file writes through a buffer taking one recursive lock for all logs (covers direct `GetLog()` writes and the stream filters kept by the WebDAV clients and SMTP), `CLog`'s entries hold it for a whole entry, the session counter is bumped under it; a stopped log file is closed but kept (never freed under a writer); `ctime_r` (`ctime_s` on Windows). **Fixed the same day:** the lock and the list of log files were function-local statics, destroyed at exit before `CPluginManager::sPluginManager`, whose `~CSSLPlugin` logs a catch: locking the destroyed mutex threw out of a destructor (abort at quit). Both, and R3's password-cache lock, are now created with `new` and never destroyed. Rule for such shared objects: never a static with a destructor when it may be used during exit | S–M |
+| R12 | `CTCPSocket::sLocalName` | cleared without `sLockLocalName` in `TCPClose` and `AutoDial`; `TCPGetLocalHostName` returns a reference read outside the lock (SMTP thread, main) | lock both places; return by value. **Done 2026-12-17:** cleared under `sLockLocalName` in `AutoDial` and `TCPClose` (in `TCPClose` after `sLock` is released: `TCPGetLocalHostName` takes them in the other order); `TCPGetLocalHostName` and `TCPGetSocketName` return copies; `sDrvrCtr` atomic | S |
+| R13 | `gethostbyname`, `gethostbyaddr`, `inet_ntoa` (`CTCPSocket`) | static result buffers on some systems; already called from the mail-check thread (`CanConnect`); FreeBSD's behaviour to be checked | `getaddrinfo`, `getnameinfo`, `inet_ntop`. **Done 2026-12-17** (BSD sockets; the Windows and classic Mac branches unchanged): `LookupIPv4` (`getaddrinfo`, IPv4, canonical name; its errors mapped to the codes 11001–11004 as before, so C1c's network retry is unchanged; the avoided addresses of task 4.1b kept), `getnameinfo` with `NI_NAMEREQD` then the numeric address, `IPv4Text` (`inet_ntop`) | M |
+| R14 | certificate store: lazy `CSSLPlugin::InitSSL`, `CTLSSocket::sDataIndex`, `CCertificateManager::LoadCertificates` on every TLS connection; the accept database read while `AddAcceptData` writes | two first handshakes at once; an accept on main during a background check | initialise once on main before any start; a mutex around the stores and the accept database, never held across a dialog. **Done 2026-12-17:** `CSSLPlugin::InitSSL` under a lock (normally done at start when the plugin loads); `CTLSSocket::sDataIndex` with `std::call_once`; `CCertificateManager::mLock` (recursive) around loading and reloading the stores, the server accept database checks and its additions, released before the accept dialog. Not covered: importing certificates (main thread, Preferences) while a connection loads the stores, rare | S–M |
+| R15 | `CStatusWindow::sStatusLock`, `sChangeOnce`; `ErrorPause`'s `mPaused`; `ShowIdleStatus` reading other protocols from an I/O thread | harmless today (flags, a status line) | atomics; `ShowIdleStatus` off main through `PostToMain`. **Done 2026-12-17:** `CStatusWindow::sStatusLock`/`sChangeOnce` and `CMulberryApp::mPaused` atomic; `ShowIdleStatus` called off the main thread posts itself to the main thread | S |
 | R16 | SMTP senders (found while fixing R1) | a sender keeps a pointer to its account (`CSMTPSender::mAccount`, checked) and its send thread reads it throughout a send; `SyncSMTPSenders` suspends the threads only after `UpdatePrefs` has deleted the old accounts: a send running then uses a deleted account | include the SMTP send threads in `StPauseAccountThreads`. **Done 2026-12-17:** suspended and waited for (`SuspendAll(false)`: a send stops after its current message, the rest stays queued) before `UpdatePrefs`; at the end, if a send was interrupted, the queues resumed (`Resume()`, when connected), so it goes on with the new accounts (`SyncSMTPSenders` alone never resumed them) | S |
 | R17 | accounts' user IDs rewritten at a logon, multi-user setups only (found while fixing R1, checked 2026-12-17) | `BeginINET`, at the first logon of the default mail account (or of the remote preferences account) when multi-user preferences are in use (`mMUPrefsUsed`), calls `CPreferences::MultiuserConfigure`: it writes the real user ID in place (`GetAuthenticatorUserPswd()->SetUID`) into every mail, remote, address book and calendar account. Today on the main thread, but C1's logons of other accounts and the SMTP send threads may read those user IDs at the same moment (a `cdstring` reallocated while read: garbage or a crash). With section 9 it gets worse: all accounts start in parallel, so the others would log on with the user ID from before the rewrite. The preferences themselves are only replaced at start (`DoMultiuser`, the remote and virtual-domain preferences in `CMulberryAppInit.cpp`), before `DoPostPrefsStartup` starts any account or thread: safe by order | **not fixed now (decided 2026-12-17)**. To do when section 9 is built (B5): in a multi-user setup the default account (or the remote preferences account) starts first, alone, and the other starts wait for its phase 3 (`MultiuserConfigure`), with `StPauseAccountThreads` around the rewrite | S–M |
 
@@ -1047,6 +1047,53 @@ dialog, letter windows, the preserved selection, queued tasks, thread links,
 owners of sub-messages, the sorted list) and `CAttachment*` (windows' current
 part and body).
 
+#### Re-check of the fixes (2026-12-17)
+
+After the crash at quit (R11), every fix of the day was checked again for
+object lifetimes, every caller and thread, lock order, and waits. Found and
+fixed:
+
+- **Waits that run no tasks.** `cdmutex::acquire` on the main thread pumps
+  only redraws (JX's `HandleOneBusyEvent`) and throws after 30 s; a thread
+  waiting for a dialog on the main thread (`CTaskSync`, no time limit) then
+  waits forever. New `CMailControl::WaitRunningTasks(done)`: on the main
+  thread it runs the task queue and the work posted to the main thread,
+  redraws, and shows the busy dialog (its Cancel stops the other threads), with
+  no time limit.
+- **R1, the guard** threw after 30 s if a check did not stop (the
+  preferences change lost, a run lock left held, the check thread parked for
+  the session), and held the checks' run locks through the other managers'
+  syncs (a check unpaused by the mail `SyncAccounts` timed out on the lock
+  and stopped checking for the session). Now it pauses and halts the checks
+  and waits (`WaitRunningTasks`) until their run locks are free, without
+  holding them; both check threads test the pause again under their run
+  lock, so one taking it meanwhile skips and keeps its request. The
+  constructor restores the pauses if it fails; neither destructor lets an
+  exception out.
+- **R1, the C1 connector:** `StSuspend` and `Stop(…, destroying)` joined a
+  logon thread directly; one waiting for a dialog on the main thread hung
+  Mulberry for good. Now each logon sets a flag when its work is over, and
+  they wait for it with `WaitRunningTasks` before joining. `RemoveProtocol`
+  calls `Stop(proto, true)` before deleting the protocol, so the destructor's
+  own call finds nothing (no task queue run inside a destructor). A logon
+  whose account logs off during the wait is dropped, not started again.
+- **R12:** `TCPClose` and `AutoDial` clear the cached name only if its lock is
+  free (`try_cdmutex`): waiting could throw after 30 s, and from
+  `~CTCPSocket` that skipped removing the socket from `sSockets`.
+- **R14:** the `InitSSL` lock is never destroyed (exit).
+- **Existing, met by R16:** `CSMTPAccountManager::SuspendAll` retried
+  `cdmutex`'s wait forever; a send waiting for a dialog hung Mulberry (on
+  every OK in Preferences, and on going offline). It now waits with
+  `WaitRunningTasks`, then takes the run lock with `try_cdmutex` to suspend
+  the thread, and waits again if the thread took it first.
+
+Shown sound: R2, R3, R4 (the main thread is attached in the `CMulberryApp`
+constructor), R8, R10, R11 (the log lock is a leaf, never destroyed), R13,
+R15 (posting after `Shutdown()` is dropped), R16's resume (a lost wake-up
+only delays the queue), the logon of the Copy To account on Send. Remaining,
+judged harmless: threads writing the same log stream both reset its width
+(`ios_base`); `getaddrinfo` may order a server's addresses differently.
+
 #### Existing bugs found
 
 - `CMbox::CacheMessage(const ulvector&, bool uids)`: after a failed fetch the
@@ -1062,7 +1109,8 @@ part and body).
 1. R1–R4 and R10: small, and live through C1 or the preferences dialog.
    **Done 2026-12-17** (R4 and R10: the parts not waiting for B5); R16 the
    same day.
-2. R8, R11–R15 and the two bugs, in any order. R17 is not fixed now (decided
+2. R8, R11–R15 and the two bugs, in any order. R8 and R11–R15 **done
+   2026-12-17**; the two bugs to do. R17 is not fixed now (decided
    2026-12-17); it is done with B5.
 3. Then B2–B4 and C3–C4 as planned; B1.x and C2.x are done inside them.
 4. R5 with R6, R7 and R9 (postponed, risk accepted 2026-12-17): when the

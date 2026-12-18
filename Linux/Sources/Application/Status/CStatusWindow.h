@@ -24,6 +24,8 @@
 
 #include "CProgress.h"
 
+#include <atomic>
+
 // Consts
 
 // Classes
@@ -103,8 +105,8 @@ public:
 	virtual JBoolean	OKToDeactivate();				// Hide instead of close
 
 private:
-	static bool			sStatusLock;
-	static bool			sChangeOnce;
+	static std::atomic<bool>	sStatusLock;		// set from several threads
+	static std::atomic<bool>	sChangeOnce;
 };
 
 class CSMTPAttachProgress : public CProgress
