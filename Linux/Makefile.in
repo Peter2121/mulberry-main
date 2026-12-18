@@ -671,6 +671,7 @@ OBJS = \
 	../Sources_Common/Mail/Network/CTCPStream$O \
 	../Sources_Common/Mail/INET_Clients/CINETClient$O \
 	../Sources_Common/Mail/INET_Clients/CINETCommon$O \
+	../Sources_Common/Mail/INET_Clients/CStoredAnswer$O \
 	../Sources_Common/Mail/Local_Clients/CLocalPrefsClient$O \
 	../Sources_Common/Mail/Local_Clients/CLocalAdbkClient$O \
 	../Sources_Common/Mail/INET_Clients/IMAP/CIMAPClient$O \
@@ -1032,7 +1033,7 @@ clean:
 		$(STORE_CHOICE_TEST) $(MX_TEST) $(ASYNC_TEST) $(OAUTH2_PROVIDERS_TEST) \
 		$(OAUTH2_ACCOUNT_CLIENT_TEST) $(OAUTH2_CLIENT_SECRETS_TEST) $(OAUTH2_MANAGER_TEST) \
 		$(OAUTH2_SIGN_IN_TEST) $(OAUTH2_SECRET_MOVE_TEST) $(TEXT_INPUT_TEST) $(OAUTH2_BEARER_TEST) $(HTTP_ERROR_BODY_TEST) \
-		$(OAUTH2_ERROR_ADVICE_TEST) $(SECRET_SCAN_TEST) $(XPM_GENERATORS) *~
+		$(OAUTH2_ERROR_ADVICE_TEST) $(SECRET_SCAN_TEST) $(STORED_ANSWER_TEST) $(XPM_GENERATORS) *~
 
 #
 # Tests of the keyring file (CKeyringFile, OAUTH2-PLAN.md task 2.3): built
@@ -1314,10 +1315,25 @@ $(HTTP_ERROR_BODY_TEST): $(HTTP_ERROR_BODY_SOURCES) ../Sources_Common/HTTP/HTTPC
 check-http-error-body: $(HTTP_ERROR_BODY_TEST)
 	./$(HTTP_ERROR_BODY_TEST)
 
+#
+# IMAP answers stored as received and replayed to the parser later
+# (CStoredAnswer, ASYNC-HARMONIZATION-PLAN.md 10.9, task C3; no Mulberry or
+# GUI dependencies)
+#
+STORED_ANSWER_TEST = stored-answer-test$E
+STORED_ANSWER_SOURCES = ../Sources_Common/Mail/INET_Clients/Tests/CStoredAnswerTest.cpp \
+	../Sources_Common/Mail/INET_Clients/CStoredAnswer.cpp
+
+$(STORED_ANSWER_TEST): $(STORED_ANSWER_SOURCES) ../Sources_Common/Mail/INET_Clients/CStoredAnswer.h
+	$(CXX) @CXXFLAGS@ -Wall -Wextra -I../Sources_Common/Mail/INET_Clients -o $@ $(STORED_ANSWER_SOURCES) @OAUTH2_TOOL_LIBS@
+
+check-stored-answer: $(STORED_ANSWER_TEST)
+	./$(STORED_ANSWER_TEST)
+
 check: check-keyring check-store-choice check-secret-service check-mx-execution check-async check-oauth2-providers \
 	check-oauth2-account-client check-oauth2-client-secrets check-oauth2-manager check-oauth2-sign-in \
 	check-oauth2-secret-move check-text-input check-oauth2-bearer check-http-error-body \
-	check-oauth2-error-advice check-secret-scan
+	check-oauth2-error-advice check-secret-scan check-stored-answer
 
 distclean:
 	-$(MAKE) clean

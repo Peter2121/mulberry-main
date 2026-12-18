@@ -2839,6 +2839,28 @@ void CMboxProtocol::FetchItems(const ulvector& nums, bool uids, EFetchItems item
 
 } // CMboxProtocol::FetchItems
 
+void CMboxProtocol::FetchItemsCaptured(const ulvector& nums, bool uids, EFetchItems items)
+{
+	// Must block
+	cdmutex::lock_cdmutex _lock(_mutex);
+
+	// Verify its still active because mutex wait could have resulted in closure
+	if (!IsLoggedOn())
+		return;
+
+	// Answers stored before on this connection first (normally none)
+	mClient->INETReplayPending();
+
+	// Stored, queued, replayed: a failure is handled by the replay as it would
+	// be by FetchItems (alert, recovery), then thrown as FetchItems throws
+	CINETClient::CCapturedAnswers answers;
+	mClient->INETCapture(answers, [this, &nums, uids, items]() { mClient->_FetchItems(nums, uids, items, false); });
+	mClient->INETQueueAnswers(answers);
+	std::exception_ptr failure = mClient->INETReplayPending();
+	if (failure)
+		std::rethrow_exception(failure);
+}
+
 // Get messages header text from server
 void CMboxProtocol::ReadHeaders(const ulvector& nums, bool uids, const cdstring& hdrs)
 {

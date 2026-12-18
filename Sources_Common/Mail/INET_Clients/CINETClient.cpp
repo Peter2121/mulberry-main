@@ -53,6 +53,9 @@
 #include "CTCPException.h"
 #include "CXStringResources.h"
 
+#include "CStoredAnswer.h"
+#include "MainThread.h"
+
 #include "CPRECIS.h"
 #include "base64.h"
 
@@ -515,6 +518,9 @@ void CINETClient::DisplayItemCtr(const char* rsrcid) const
 // Start TCP
 void CINETClient::Open()
 {
+	// Stored answers belong to the session they came from (task C3)
+	INETDropPendingAnswers();
+
 	// Only if we have a stream
 	if (!mStream)
 		return;
@@ -589,6 +595,10 @@ void CINETClient::Reset()
 // Release TCP
 void CINETClient::Close()
 {
+	// Stored answers belong to the session they came from, and their replay
+	// needs the line buffer (task C3)
+	INETDropPendingAnswers();
+
 	// Delete buffers
 	delete[] mLineData;
 	mLineData = NULL;
@@ -2204,6 +2214,40 @@ void CINETClient::INETStopAction()
 // Get a line of data - possibly long
 char* CINETClient::INETGetLine()
 {
+	// Replaying a stored answer (task C3): its next line, as the socket gave it
+	if (mReplay)
+	{
+		delete[] mLongLine;
+		mLongLine = NULL;
+
+		// The connection closed meanwhile (its buffer gone): nothing to give
+		if (mLineData == NULL)
+		{
+			CLOG_LOGTHROW(CINETException, CINETException::err_BadParse);
+			throw CINETException(CINETException::err_BadParse);
+		}
+
+		const std::string* line = NULL;
+		if (mReplay->NextLine(line))
+		{
+			if (line->size() < cINETBufferLen)
+			{
+				::memcpy(mLineData, line->c_str(), line->size() + 1);
+				return mLineData;
+			}
+			mLongLine = new char[line->size() + 1];
+			::memcpy(mLongLine, line->c_str(), line->size() + 1);
+			return mLongLine;
+		}
+
+		// Nothing more stored: the error that ended the storing, or what a
+		// closed connection gives (an empty line, which the parser rejects)
+		if (mReplay->AtEnd() && mReplay->HasError())
+			mReplay->RethrowError();
+		*mLineData = 0;
+		return mLineData;
+	}
+
 	// Only if we have a stream
 	if (!mStream)
 		return mLineData;
@@ -2303,6 +2347,10 @@ void CINETClient::INETProcess()
 		throw;
 	}
 
+	// A replayed answer is consumed by the line loop (task C3): what follows
+	// (_PostProcess) may send commands, whose answers come from the socket
+	mReplay = NULL;
+
 	// Look for special unsolicited responses
 	// RFC 9051 §11.3: ignore ALERT before TLS or authentication
 	bool confidential = (mStream && mStream->TLSIsTLSOn()) || mAuthenticated;
@@ -2346,6 +2394,225 @@ void CINETClient::INETProcess()
 
 }
 
+#pragma mark ____________________________Capture and replay
+
+// Task C3 (ASYNC-HARMONIZATION-PLAN.md 10.9)
+
+void CINETClient::INETCapture(CCapturedAnswers& answers, const std::function<void()>& command)
+{
+	CCapturedAnswers* previous = mCaptureTarget;
+	mCaptureTarget = &answers;
+	try
+	{
+		command();
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+
+		// A failure not stored by INETSendString (before any sending):
+		// stored here, so that its replay reports it
+		if (answers.empty() || !answers.back().mSendError)
+		{
+			SCapturedAnswer failed;
+			failed.mSendError = std::current_exception();
+			failed.mErrorID = mErrorID;
+			failed.mNoBadID = mNoBadID;
+			failed.mErrContext = mErrContext;
+			answers.push_back(failed);
+		}
+	}
+	mCaptureTarget = previous;
+}
+
+void CINETClient::INETQueueAnswers(CCapturedAnswers& answers)
+{
+	std::lock_guard<std::mutex> lock(mPending.mLock);
+	for (CCapturedAnswers::iterator iter = answers.begin(); iter != answers.end(); iter++)
+		mPending.mQueue.push_back(std::move(*iter));
+	answers.clear();
+}
+
+void CINETClient::INETDropPendingAnswers()
+{
+	std::size_t dropped = 0;
+	{
+		std::lock_guard<std::mutex> lock(mPending.mLock);
+		dropped = mPending.mQueue.size();
+		mPending.mQueue.clear();
+	}
+	if (dropped)
+		CLOG_LOGERROR("CINETClient: stored answers dropped with their session");
+}
+
+bool CINETClient::INETHasPendingAnswers() const
+{
+	std::lock_guard<std::mutex> lock(mPending.mLock);
+	return !mPending.mQueue.empty();
+}
+
+std::exception_ptr CINETClient::INETReplayPending()
+{
+	std::exception_ptr first;
+	if (!mulberry::async::InMainThread())
+	{
+		CLOG_LOGERROR("CINETClient::INETReplayPending: not on the main thread");
+		return first;
+	}
+
+	for (;;)
+	{
+		SCapturedAnswer answer;
+		{
+			std::lock_guard<std::mutex> lock(mPending.mLock);
+			if (mPending.mQueue.empty())
+				break;
+			answer = std::move(mPending.mQueue.front());
+			mPending.mQueue.pop_front();
+		}
+		std::exception_ptr failed = INETReplayAnswer(answer);
+		if (failed && !first)
+			first = failed;
+	}
+	return first;
+}
+
+// The answer arriving now stored, read with the framing only (no parsing, no
+// change to anything but the stored answer and the line buffers)
+void CINETClient::INETCaptureAnswer(const char* tag, bool idle_end)
+{
+	SCapturedAnswer captured;
+	captured.mAnswer = std::make_shared<CStoredAnswer>(tag ? tag : "");
+	captured.mIdleEnd = idle_end;
+	captured.mErrorID = mErrorID;
+	captured.mNoBadID = mNoBadID;
+	captured.mErrContext = mErrContext;
+
+	captured.mAnswer->Frame(
+		[this]()
+		{
+			const char* line = INETGetLine();
+			return std::string(line ? line : "");
+		},
+		[this](std::size_t length)
+		{
+			std::string bytes(length, '\0');
+			if (length)
+			{
+				mStream->read(&bytes[0], length);
+				if (static_cast<std::size_t>(mStream->gcount()) != length)
+				{
+					CLOG_LOGTHROW(CINETException, CINETException::err_INETUnknown);
+					throw CINETException(CINETException::err_INETUnknown);
+				}
+			}
+			return bytes;
+		});
+
+	// The line buffers as INETProcess leaves them
+	delete[] mLongLine;
+	mLongLine = NULL;
+
+	// The lines themselves are logged at the replay (in the server's order)
+	if (mAllowLog && mLog.DoLog())
+	{
+		cdstring note("(answer stored for later parsing: ");
+		note += cdstring(static_cast<unsigned long>(captured.mAnswer->GetBytes()));
+		note += " bytes)";
+		mLog.AddEntry(note);
+	}
+
+	mCaptureTarget->push_back(std::move(captured));
+}
+
+// What the command's INETFinishSend, and INETSendString's catch on a
+// failure, would have done, with the stored answer in place of the socket
+std::exception_ptr CINETClient::INETReplayAnswer(SCapturedAnswer& answer)
+{
+	// The command's error strings, for the alert
+	mErrorID = answer.mErrorID;
+	mNoBadID = answer.mNoBadID;
+	mErrContext = answer.mErrContext;
+	const char* err_id = mErrorID;
+	const char* nobad_id = mNoBadID;
+
+	char saved_tag[sizeof(mTag)];
+	::memcpy(saved_tag, mTag, sizeof(mTag));
+	CStoredAnswer* previous = mReplay;
+	std::exception_ptr failure;
+
+	try
+	{
+		if (answer.mSendError)
+			std::rethrow_exception(answer.mSendError);
+
+		// The answer's tag is the one the tagged line carries
+		::strncpy(mTag, answer.mAnswer->GetTag().c_str(), sizeof(mTag) - 1);
+		mTag[sizeof(mTag) - 1] = 0;
+		answer.mAnswer->Rewind();
+		mReplay = answer.mAnswer.get();
+
+		INETProcess();
+
+		mReplay = previous;
+		::memcpy(mTag, saved_tag, sizeof(mTag));
+
+		// An IDLE's end has no timing or status of its own (_EndIdle)
+		if (!answer.mIdleEnd)
+		{
+			TimingStop(NULL);
+			INETStopAction();
+		}
+	}
+	catch (std::exception& ex)
+	{
+		CLOG_LOGCATCH(std::exception&);
+
+		// The real socket again for the recovery
+		mReplay = previous;
+		::memcpy(mTag, saved_tag, sizeof(mTag));
+		failure = std::current_exception();
+
+		// An IDLE's end failing is ignored, as _EndIdle does
+		if (!answer.mIdleEnd)
+		{
+			try
+			{
+				INETStopAction();
+				INETHandleError(ex, err_id, nobad_id);
+			}
+			catch (...)
+			{
+				CLOG_LOGCATCH(...);
+			}
+		}
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+
+		mReplay = previous;
+		::memcpy(mTag, saved_tag, sizeof(mTag));
+		failure = std::current_exception();
+
+		if (!answer.mIdleEnd)
+		{
+			try
+			{
+				INETStopAction();
+				CINETException iex(CINETException::err_INETUnknown);
+				INETHandleError(iex, err_id, nobad_id);
+			}
+			catch (...)
+			{
+				CLOG_LOGCATCH(...);
+			}
+		}
+	}
+
+	return failure;
+}
+
 #pragma mark ____________________________Send Data
 
 // Update tag
@@ -2362,6 +2629,17 @@ void CINETClient::INETNextTag()
 // Start sending a new command
 void CINETClient::INETStartSend(const char* status_id, const char* err_id, const char* nobad_id, const cdstring& err_context, bool handle_throw)
 {
+	// Answers stored by a capture and not parsed yet go first, the server's
+	// order (task C3); only the main thread replays (a capture's thread never
+	// has answers waiting: one capture at a time, the next after the replay)
+	if (!mCaptureTarget && INETHasPendingAnswers())
+	{
+		if (mulberry::async::InMainThread())
+			INETReplayPending();
+		else
+			CLOG_LOGERROR("CINETClient::INETStartSend: a command sent off the main thread while stored answers wait");
+	}
+
 	// Exit IDLE before sending any command (RFC 2177)
 	ExitIdleIfActive();
 
@@ -2415,13 +2693,29 @@ void CINETClient::INETSendString(const char* str, int flags, bool handle_throw)
 		{
 			*mStream << std::flush;
 
-			// Process response
-			INETProcess();
+			// Process response, or store it (a capture, task C3)
+			if (mCaptureTarget)
+				INETCaptureAnswer(mUseTag ? mTag : "", false);
+			else
+				INETProcess();
 		}
 	}
 	catch (std::exception& ex)
 	{
 		CLOG_LOGCATCH(std::exception&);
+
+		// A capture stores the failure for its replay, which reports it
+		if (mCaptureTarget)
+		{
+			SCapturedAnswer failed;
+			failed.mSendError = std::current_exception();
+			failed.mErrorID = mErrorID;
+			failed.mNoBadID = mNoBadID;
+			failed.mErrContext = mErrContext;
+			mCaptureTarget->push_back(failed);
+			CLOG_LOGRETHROW;
+			throw;
+		}
 
 		const char* err_id = mErrorID;
 		const char* nobad_id = mNoBadID;
@@ -2439,6 +2733,19 @@ void CINETClient::INETSendString(const char* str, int flags, bool handle_throw)
 	catch (...)
 	{
 		CLOG_LOGCATCH(...);
+
+		// A capture stores the failure for its replay, which reports it
+		if (mCaptureTarget)
+		{
+			SCapturedAnswer failed;
+			failed.mSendError = std::current_exception();
+			failed.mErrorID = mErrorID;
+			failed.mNoBadID = mNoBadID;
+			failed.mErrContext = mErrContext;
+			mCaptureTarget->push_back(failed);
+			CLOG_LOGRETHROW;
+			throw;
+		}
 
 		const char* err_id = mErrorID;
 		const char* nobad_id = mNoBadID;
@@ -2465,6 +2772,10 @@ void CINETClient::INETFinishSend(bool handle_throw)
 	mLog.StopPartialEntry();
 	INETSendString(cCRLF, eQueueNoFlags, handle_throw);
 	INETSendString(NULL, eQueueNoFlags, handle_throw);
+
+	// A capture leaves the timing and the status to the replay (task C3)
+	if (mCaptureTarget)
+		return;
 
 	TimingStop(NULL);
 
@@ -3017,6 +3328,9 @@ void CINETClient::INETTryRecoverError(CNetworkException& ex, const char* err_id,
 		{
 			StValueChanger<bool> value(mSilentError, true);
 
+			// Stored answers belong to the old session (task C3)
+			INETDropPendingAnswers();
+
 			// Init TCP
 			mStream->TCPOpen();
 
@@ -3182,7 +3496,22 @@ char* CINETClient::INETParseString(char** txt, bool nullify)
 
 			// Get data of specified size from TCP
 			// NB Only read if length != 0 otherwise we get an exception
-			if (length)
+			if (mReplay)
+			{
+				// Replaying a stored answer (task C3): its next literal, of
+				// the length the marker says
+				const std::string* literal = NULL;
+				if (!mReplay->NextLiteral(length, literal))
+				{
+					if (mReplay->AtEnd() && mReplay->HasError())
+						mReplay->RethrowError();
+					CLOG_LOGTHROW(CINETException, CINETException::err_BadParse);
+					throw CINETException(CINETException::err_BadParse);
+				}
+				if (length)
+					::memcpy(msg_txt, literal->data(), length);
+			}
+			else if (length)
 				mStream->read(msg_txt, length);
 			msg_txt[length] = 0;
 
@@ -3271,10 +3600,38 @@ void CINETClient::INETParseStringStream(char** txt)
 		// Create network status item for % progress counter
 		CNetworkAttachProgress progress;
 
+		// Replaying a stored answer (task C3): its next literal, written where
+		// the socket's data would go
+		if (mReplay)
+		{
+			const std::string* literal = NULL;
+			if (!mReplay->NextLiteral(length, literal))
+			{
+				if (mReplay->AtEnd() && mReplay->HasError())
+					mReplay->RethrowError();
+				CLOG_LOGTHROW(CINETException, CINETException::err_BadParse);
+				throw CINETException(CINETException::err_BadParse);
+			}
+			if (mRcvStream)
+				mRcvStream->WriteBlock(literal->data(), literal->size());
+			else if (mRcvOStream)
+			{
+				if (mRcvOStream->IsNetworkType())
+					mRcvOStream->Stream().write(literal->data(), literal->size());
+				else
+				{
+					CStreamFilter filter(new crlf_filterbuf(mRcvOStream->GetEndlType()), mRcvOStream->GetStream());
+					filter.write(literal->data(), literal->size());
+				}
+			}
+		}
+
 		// Get data of specified size from TCP
 		// gettostream takes long* — narrow here (lossless on LP64)
 		long stream_len = (long)length;
-		if (mRcvStream)
+		if (mReplay)
+			;
+		else if (mRcvStream)
 			mStream->gettostream(*mRcvStream, NULL, &stream_len, &progress);
 		else if (mRcvOStream)
 		{

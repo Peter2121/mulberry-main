@@ -32,7 +32,14 @@
 
 #include <time.h>
 
+#include <deque>
+#include <exception>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <vector>
+
+class CStoredAnswer;
 
 extern const char* cSpace;
 
@@ -54,6 +61,24 @@ class CTCPException;
 class CINETClient
 {
 public:
+	// Capture and replay (ASYNC-HARMONIZATION-PLAN.md 10.9, task C3).  A
+	// capture runs an existing client method whose answer is stored instead
+	// of parsed (the method must do nothing after INETFinishSend): the end of
+	// an IDLE first if one was active, then the command's answer, or the error
+	// that stopped its sending.  The answers are queued, then replayed on the
+	// main thread through the unchanged parser, in order; every command sent
+	// on the main thread replays the queue first (the server's order).
+	struct SCapturedAnswer
+	{
+		std::shared_ptr<CStoredAnswer>	mAnswer;		// null when the sending failed
+		bool							mIdleEnd = false;
+		std::exception_ptr				mSendError;		// the sending failed (nothing stored)
+		const char*						mErrorID = NULL;	// the command's, for the alert
+		const char*						mNoBadID = NULL;
+		cdstring						mErrContext;
+	};
+	typedef std::vector<SCapturedAnswer> CCapturedAnswers;
+
 	enum EINETResponseCode
 	{
 		cTagOK,
@@ -231,6 +256,27 @@ protected:
 	const char*			mNoBadID;						// Error string for NO's and BAD's
 	cdstring			mErrContext;					// Object specific error context
 
+	// Capture and replay (task C3): the capture's target (capture mode), the
+	// answer being replayed (replays nest), the queue (I/O thread adds, main
+	// thread takes)
+	CCapturedAnswers*	mCaptureTarget = NULL;
+	CStoredAnswer*		mReplay = NULL;
+	// A copy of the client (the implicit copy of the CloneConnection
+	// functions) starts with its own empty queue and lock, never shared
+	struct SPendingAnswers
+	{
+		mutable std::mutex			mLock;
+		std::deque<SCapturedAnswer>	mQueue;
+
+		SPendingAnswers() {}
+		SPendingAnswers(const SPendingAnswers&) {}
+		SPendingAnswers& operator=(const SPendingAnswers&) { return *this; }
+	};
+	SPendingAnswers		mPending;
+	void				INETCaptureAnswer(const char* tag, bool idle_end);	// stores the answer arriving
+	void				INETDropPendingAnswers();			// the session ends (closed, reconnected)
+	std::exception_ptr	INETReplayAnswer(SCapturedAnswer& answer);
+
 	enum
 	{
 		eQueueNoFlags = 0,
@@ -258,6 +304,17 @@ public:
 	CINETAccount*	GetAccount() const;
 
 	const cdstring& GetCertText() const;
+
+	// Capture and replay (task C3, see SCapturedAnswer above).  The caller
+	// holds the protocol's lock; never throws (errors are stored)
+	void			INETCapture(CCapturedAnswers& answers, const std::function<void()>& command);
+	bool			INETIsCapturing() const
+		{ return mCaptureTarget != NULL; }
+	void			INETQueueAnswers(CCapturedAnswers& answers);
+	bool			INETHasPendingAnswers() const;
+	// Main thread: the queued answers replayed in order; the first failure
+	// returned (already handled as a command's failure is: alert, recovery)
+	std::exception_ptr	INETReplayPending();
 
 private:
 			void	InitINETClient();

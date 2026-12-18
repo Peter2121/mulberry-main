@@ -906,7 +906,7 @@ are C3–C9 below, in the new order.
 | **C1b** | Found in a live test 2026-12-14: while a new 3-pane tab's list loaded for the first time (the date sort fetching every envelope, seconds), the title above the list already showed the new mailbox but the tab bar still the previous one: `CMailboxInfoView::Substitute` added the tab only after `SetMbox`. **Done 2026-12-14:** the new tab is added and selected before `SetMbox` (removed again, without switching, if the opening fails) | the tab and the title change together; the wait itself goes with C5 |
 | **C1c** | Found in a live test 2026-12-14: an account set to log on at start failed with "The connection to the server has been terminated..." (the network not up yet after the boot) and stayed logged off, as did another one. **Done 2026-12-14:** `Sources_Common/Mail/Control/CLogonRetry` (no GUI). A start (mail, calendar, contacts, web calendars) failing for a network reason (TCP failure or timeout, no route, refused, reset, name lookup "try again", an OAuth2 token request without network) shows no alert: the status line says it, the start is tried again after 30 s, 1, 2, then every 5 min, 30 min in all, from `CMailControl::SpendTime`; the last try shows the usual alert. A mail account's retry also does what follows a start (mailboxes opened at login, its 3-pane tabs saved at the last quit). Other failures are shown at once, as before. The retry's logon runs on the main thread, as the first one: section 9 moves it. Debug switch `MULBERRY_LOGON_RETRY_SCALE=n` divides the pauses (tests) | with the network off at start, no alert; the accounts log on by themselves when it comes back |
 | **C2** | Audit of the state a fetch changes (10.3), with section 9's B1 (was C1). **Audit done 2026-12-17 (10.7):** races existing today (R1–R17, reachable through the mail-check thread, C1's logons or the preferences dialog), the C2 items, two existing bugs; R1–R3, R8, R11–R16 done, R4 and R10 in part (2026-12-17), the other fixes to do | every item fixed or shown safe |
-| **C3** | `IFetchSink` in `CIMAPClient` (was C2): the mailbox sink (today's behaviour, unchanged) and a detached result; `UID FETCH` by UID; untagged responses kept in the result | the IMAP tests and a fetch into a detached result from a recorded session give the same messages |
+| **C3** | `IFetchSink` in `CIMAPClient` (was C2): the mailbox sink (today's behaviour, unchanged) and a detached result; `UID FETCH` by UID; untagged responses kept in the result. **Analysis done 2026-12-18 (10.8):** UIDs are unknown before the fetch, and literals are read in the middle of parsing; a third design, capture on the I/O thread and replay through the unchanged parser on the main thread, recommended; the parse share measured the same day (0.5 s of 6.9 s, 0.05 s of 7.8 s). **Design C decided 2026-12-18; detailed design in 10.9; steps 1–4 done the same day** (capture and replay, the debug switch; the live check with the switch to do) | the IMAP tests and a fetch into a detached result from a recorded session give the same messages |
 | **C4** | `CMboxEnvelopeLoader` (was C3): queue, coalescing, I/O context, scope and stop, install on the main thread, broadcast | tests without network (a fake client): order, coalescing, a mailbox closed during a fetch, an expunge arriving with a fetch |
 | **C5** | Sorting and threading in the background (was C6, first part): the fetches of `CacheAllMessages` and of local threading through the loader, with progress and Stop; the list sorted when they end | sorting or threading the 8,066-message INBOX leaves the window usable |
 | **C6** | `CMailboxTable::DrawRow` (was C4): placeholders, one request per redraw, redraw on the broadcast; the synchronous `GetCacheMessage` gone from drawing | the checks of 10.5 |
@@ -1137,6 +1137,316 @@ command brought an `EXPUNGE`.
 4. R5 with R6, R7 and R9 (postponed, risk accepted 2026-12-17): when the
    mail check of open mailboxes moves to the account's I/O thread, its
    answers applied on the main thread through C3–C4's detached results.
+
+### 10.8 C3 analysis: the IMAP response path (2026-12-18)
+
+Written before any C3 code, to choose how a fetch's answer is taken off the
+main thread. Facts first (checked in the code), then three designs.
+
+#### How an answer is read and applied today
+
+1. **The path.** `INETFinishSend` → `INETSendString(NULL)` flushes and calls
+   `INETProcess` (`CINETClient.cpp:2261`): a loop of `INETGetLine` →
+   `INETParseResponse` until the tagged line. Untagged lines go to
+   `_ParseResponse` → `IMAPParseResponse` (`CIMAPClient.cpp:4519`), which
+   dispatches LIST, SEARCH, ESEARCH, STATUS, SORT, VANISHED, ENABLED... and
+   otherwise `IMAPParseMessageResponse` (4703): `EXISTS`, `RECENT`,
+   `EXPUNGE`, and `FETCH`/`STORE`/`COPY`, which call `SetMessage(num)` and
+   `IMAPParseFetch` (5575) with its item parsers. After the tagged line:
+   `[ALERT]`s, then `_PostProcess` (490: response codes, then the mailbox
+   updates of C2.6), then a NO or BAD becomes an exception.
+2. **Parsing reads the socket in the middle of a line.** A literal (`{n}`,
+   `~{n}`) is read by `INETParseString` (`mStream->read`, 3186), which then
+   calls `INETGetLine` for the rest of the response; message text is copied
+   to a stream by `INETParseStringStream` (3233). These two and `INETGetLine`
+   (2205) are the only stream reads of parsing; `_CheckIdleResponses`
+   (`CIMAPClient.cpp:4463`) reads lines with `INETGetLine` too. So a line
+   cannot be kept and parsed later on its own: its literals come after it.
+3. **Where the data goes.** `SetMessage(num)` (virtual, `CMboxClient.h:236`)
+   takes the current message from the selected mailbox's list by sequence
+   number. Most item parsers then write straight into `mCurrent_msg` (flags,
+   UID, size, dates, header, MODSEQ, EMAILID, THREADID); envelope and body go
+   through the virtual `SetEnvelope`/`SetBody`. Mailbox-level answers write
+   straight into `GetCurrentMbox()`: `EXISTS`, `RECENT`, `EXPUNGE`,
+   `VANISHED`, the response codes and `PERMANENTFLAGS` of `_PostProcess`.
+   The full list of state touched is C2 (10.7).
+4. **Messages have no UID until fetched.** `LoadMessages` creates them with
+   a number only (`CMbox.cpp:3063`, 3135); the UID comes with the summary
+   fetch or with `CacheUIDs`. So 10.3's phase 1, "rows turned into UIDs", is
+   not possible for the rows that matter (those not fetched yet) without
+   first fetching every UID.
+5. **Errors.** A parse exception in `INETProcess` aborts the connection
+   (2300). `INETSendString`'s catch then runs `INETHandleError`: the alert
+   and the recovery (reconnect, `MboxServerReconnect`, `CMbox::Recover`), on
+   the calling thread. `handle_throw = false` skips both.
+6. **IDLE.** Every command first ends IDLE (`INETStartSend` →
+   `ExitIdleIfActive` → `_EndIdle`: `DONE`, then `INETProcess` with the IDLE
+   tag): what the server pushed during IDLE is parsed then, by whoever sends
+   the next command. An open mailbox's connection is in IDLE most of the time
+   (Gmail, Dovecot), so a background fetch nearly always ends an IDLE first.
+7. **Order.** Today each line is applied when it is read, so the mailbox
+   follows the server's order by construction, and sequence numbers stay
+   right through `EXPUNGE`s. Anything applied later must keep that order
+   against every other command and IDLE answer on the same connection.
+
+#### Three designs
+
+**A. `IFetchSink`, as 10.3 says.** The parser writes into an interface with
+two implementations: the mailbox (today) and a detached result.
+- Every item parser and every mailbox-level answer must go through the sink,
+  and so must every unsolicited answer that can arrive with a fetch: besides
+  `EXISTS`/`EXPUNGE`/`FETCH`, `VANISHED`, ESEARCH updates (CONTEXT), STATUS
+  and LIST pushed by NOTIFY, response codes. Each needs a detached form and
+  an "apply" form.
+- Risk: it changes the most used parsing code, the one 10.6 warns about.
+
+**B. Detached `CMessage` records.** In detached mode `SetMessage(num)`
+returns a standalone `CMessage` (no mailbox) for the line, so the item
+parsers stay unchanged; phase 3 moves each record's cache into the real
+message.
+- Checked: the setters the parser uses are safe without a mailbox
+  (`SetFlags` and `SetUID` guard every mailbox access, `CacheMessage` counts
+  only with a mailbox); `CAttachment` holds only its parent part and its
+  sub-message (`mParent`, `mMessage`), so moving a body needs only the
+  sub-messages' owner and mailbox set again.
+- But the mailbox-level and unsolicited answers still need A's work.
+
+**C. Capture and replay (new, recommended).** The I/O thread does no
+parsing at all: it sends the command and stores the answer as it comes,
+split into its lines and literals; the main thread then runs the existing
+parser over the stored answer.
+- Phase 2 (I/O thread, protocol lock held): end IDLE if active (send
+  `DONE`, store until the IDLE tag), send the command with
+  `handle_throw = false`, store until its tag. Storing only needs IMAP's
+  framing: a line ending in `{n}` or `~{n}` is followed by n bytes and a
+  continuation line; a tagged line that is not a continuation ends the
+  answer. A socket error ends the storing, keeping what came.
+- Phase 3 (main thread): `INETGetLine` and `INETParseString` take their
+  lines and literals from the stored answer instead of the socket (a replay
+  source on the client), and the stored answer goes through `INETProcess`
+  exactly as today, then the same error handling as `INETSendString`'s
+  catch. So everything is applied on the main thread, by the unchanged
+  parser, in the order received: `_PostProcess`, `EXPUNGE`, NOTIFY, ESEARCH,
+  errors and recovery included. Nothing of C2's per-item list needs a
+  detached form.
+- **Order:** a stored answer not yet replayed is replayed before the main
+  thread sends anything on that connection: at the start of `INETStartSend`
+  (before it ends IDLE) and in `_Tickle`. Replays nest like stacks (a replay's
+  `_PostProcess` may send a command, which replays the next stored answer
+  first: that is the server's order). The mail-check thread (R5) must not
+  use a connection with a stored answer pending; it skips that mailbox.
+- **Sequence numbers are then safe without UIDs** (fact 4): requests carry
+  the numbers of the moment, and every answer is applied in the server's
+  order, so a `FETCH n` lands on the message the server means. If an
+  `EXPUNGE` came between the request and the server's processing, a row may
+  get another message's data (the right data for that message) and the
+  requested row stays empty and is asked for again.
+- **Cost:** the parsing CPU stays on the main thread. Not known yet: how much
+  of the 7.75 s "every envelope" fetch (10.1) is parsing. For the scrolling
+  batches (20 messages) it is milliseconds. To measure first; if the big
+  fetches of C5 parse too long, the replay can be cut into slices between
+  events (lines are independent until `_PostProcess`), still before any other
+  use of the connection.
+- **What C changes:** the replay source (3 functions of `CINETClient`), the
+  storing function for phase 2 (framing, the IDLE end, errors kept), the
+  replay-before-sending check, and the pending queue (a mutex; the I/O
+  thread adds, the main thread takes). The parser and `_PostProcess` are
+  unchanged.
+
+#### What follows if C is chosen
+
+- **C3** becomes "capture and replay in `CINETClient`/`CIMAPClient`", with
+  tests that need no network: the framing from recorded answers (literals,
+  literal8, continuation lines, `BYE`, errors in the middle), and a replay
+  equal to the live parse by construction (same bytes, same parser). The
+  scripted IMAP server considered for the existing bugs could produce the
+  recordings.
+- **C4** (the loader) keeps its shape (queue, coalescing, one fetch at a
+  time, stop), with phase 1 as today's `CacheMessage` up to building the
+  fetch list (empty caches still created, as today: `IMAPParseBody` keeps a
+  body only for a cached message), phase 2 = capture, phase 3 = replay and
+  the rest of today's `CacheMessage` (sort).
+- **C2's items** mostly disappear: answers are applied on the main thread.
+  Left: C2.3 (`FullyCached()` is true while the requested messages are still
+  empty; until C6, drawing such a row fetches it synchronously and waits for
+  the loader's lock), C2.10 (check under the lock that the selected mailbox
+  is the loader's), C2.11 (the mailbox closed meanwhile: its stored answers
+  are dropped with its connection), C2.13 (with R5).
+- **Main-thread network that remains** after C3–C4 (as today, for later
+  steps): commands sent by `_PostProcess` (`LoadMessages` caching new
+  messages, `SORT` after an expunge), opening, sorting (C5), C7, C8.
+
+#### Open questions before C3 code
+
+1. The parse share of a large fetch (measure with C0: time the replay apart
+   from the capture once C3 exists, or a quick probe before). **Measured
+   2026-12-18** with a temporary probe in `INETProcess` (time blocked in
+   socket reads apart from the rest of the line loop; removed afterwards),
+   sorting the 7,280-message Gmail INBOX by thread:
+
+   | Answer | Total | Waiting | Parsing |
+   |---|---|---|---|
+   | every envelope (`[cache all]`, 7,291 lines) | 6.9 s | 6.39 s | 0.50 s |
+   | the References headers (14,559 lines, 1.08 MB of literals) | 7.8 s | 7.76 s | 0.05 s |
+   | everything else (logons, select, search, checks) | up to 3.7 s | about all | 0–2 ms |
+
+   "Waiting" also holds the TLS decryption and the decompression (`COMPRESS`)
+   done while reading, which move to the I/O thread with C too. So C takes
+   93 % and 99 % of the two big freezes off the main thread; 0.5 s of
+   parsing stays for 7,300 envelopes (about 70 µs each), and milliseconds for
+   the scrolling batches. **B is not needed**; slicing the replay is left for
+   C5 if 0.5 s is too long there.
+2. Literals in the IDLE end and in pushed answers (NOTIFY's LIST/STATUS with
+   a literal mailbox name): handled by the same framing; to cover in the
+   tests.
+3. Status texts and the item counter (`BumpItemCtr`) now come at replay
+   time; the loader shows its own "fetching" status during phase 2.
+4. The protocol log: lines are logged at replay (main thread) so the log
+   keeps the server's order; phase 2 logs only "answer stored, n bytes".
+
+**Decided 2026-12-18:** design C, in the order C3 → C4 → C6 (the first
+visible gain comes with C6), then C5 and C7.
+
+### 10.9 C3 design: capture and replay (2026-12-18)
+
+#### Parts
+
+1. **`CStoredAnswer`** (new, `Sources_Common/Mail/INET_Clients/`, no GUI,
+   no socket): an answer as received, a sequence of chunks, each a line
+   (without its CRLF) or a literal's bytes (binary-safe, NULs kept), and how
+   it ended: its tagged line, a continuation request (`+`), or an error
+   (`std::exception_ptr`, rethrown at replay). Also: its tag, whether it is
+   the end of an IDLE, and the command's status and error ids (`mErrorID`,
+   `mNoBadID`, `mErrContext`) for the error display at replay.
+2. **The framer** (same file, no socket): reads an answer through two
+   callbacks, "read a line" and "read n bytes", into a `CStoredAnswer`:
+   - a line ending in `{n}`, `{n+}`, `~{n}` or `~{n+}` (digits only between
+     the braces) is followed by n bytes, then by a continuation line of the
+     same response, which is never taken for the tagged line;
+   - otherwise a line that starts with the tag and a space ends the answer,
+     and so does a line starting with `+ `;
+   - `*` lines, a `BYE` included, never end it: after a `BYE` the server
+     closes, the read fails, and the answer ends with that error;
+   - any read error ends it with the error, keeping what came.
+3. **Capture on `CINETClient`**: a capture mode, set by the loader around an
+   existing client method on its I/O thread. In that mode the flush that
+   today calls `INETProcess` (`INETSendString(NULL)`) frames the answer into
+   the target `CStoredAnswer` instead, reading lines with `INETGetLine` (its
+   long-line handling kept) and literals with `mStream->read`, without
+   logging; `INETFinishSend` leaves its timing and status ends to the replay.
+   Errors are caught there and stored, never displayed (`handle_throw` false
+   for the whole command). Rule: only a client method that does nothing after
+   `INETFinishSend` can be captured (`_FetchItems` qualifies; methods that
+   read `mLastResponse` afterwards do not).
+4. **The IDLE end**: in capture mode `ExitIdleIfActive` sends `DONE` and
+   stores the answer up to the IDLE tag as a first `CStoredAnswer` (marked
+   "IDLE end"), and sets the IDLE state off, as `_EndIdle` does; the `DONE`
+   line is logged at its replay.
+5. **The pending queue on `CINETClient`**: the answers stored by a capture
+   (an IDLE end, then the command's), in order, under a `std::mutex` (a
+   leaf); the capture adds them at its end, the replay takes them.
+6. **Replay on `CINETClient`**: a replay source (the answer and a position).
+   While it is set, `INETGetLine` returns its next line, `INETParseString`
+   its next literal (the length must match the marker, else a parse error),
+   `INETParseStringStream` writes its next literal to the target stream; at
+   the end of the chunks the stored error is rethrown. `INETReplayAnswer`
+   sets the answer's tag as `mTag` (the IDLE tag for an IDLE end), runs
+   `INETProcess` as today, then does what `INETFinishSend` and
+   `INETSendString`'s catch do (timing, status end, `INETHandleError`: alert
+   and recovery); the exception is not rethrown to the code that triggered the
+   replay, the outcome is kept for the loader. Replay sources nest (a
+   replay's `_PostProcess` may send a command, which replays the next pending
+   answer first, the server's order).
+
+#### Rules (the order of 10.8 fact 7)
+
+- **Replay before sending:** `INETStartSend` replays every pending answer
+  first, before it ends IDLE, on the main thread. Main-thread commands hold
+  the protocol lock there already (every `CMboxProtocol` method takes
+  `_mutex` before calling the client), so the I/O thread is not using the
+  client meanwhile.
+- **Replay promptly:** the loader posts a completion to the main thread after
+  each capture; it replays if it can take the protocol lock without waiting
+  (`TryIdleLock`), otherwise the command holding the lock replays them itself
+  at its `INETStartSend`. `_Tickle` (idle time, under `TryIdleLock`) also
+  replays pending answers.
+- **One capture at a time per connection, and the next only after the
+  replay** (C4's rule): so the I/O thread never uses the client while the
+  main thread replays.
+- **Other threads:** only the main thread replays. A non-main thread must not
+  send on a connection with answers pending: the mail-check thread skips such
+  a mailbox (with R5, C4), and a debug check logs a violation.
+
+#### A switch to check C3 live before C4
+
+`MULBERRY_CAPTURE_REPLAY=1` (debug switch, like `MULBERRY_TIMING_LOG`):
+`CMbox::CacheMessage`'s fetch is captured and replayed at once, both on the
+main thread. No threads yet: the window behaves as today, but every scroll
+and sort fetch goes through the framer and the replay with real servers, and
+the protocol log and the mailbox must look the same as without the switch.
+Removed or kept as a test switch after C4.
+
+#### Tests (no network)
+
+A new `stored-answer-test` in `gmake check`, on recorded answers:
+- the framer: plain lines; a literal in the middle of a line; several
+  literals in one response; literal8; `{0}`; a literal containing CRLF and a
+  text such as `A0001 OK` (must not end the answer); the tagged line right
+  after a continuation line; a very long line; NULs in a literal; `+ `;
+  `BYE` then end of data; end of data in the middle of a literal (error,
+  partial answer kept);
+- the replay source: lines and literals given back in order, a literal of the
+  wrong length rejected, the error rethrown at the end.
+The integration with `CINETClient` (thin) is checked with the switch above.
+
+#### Steps
+
+1. `CStoredAnswer`, the framer and their test.
+2. Capture mode, the IDLE end, the pending queue (`CINETClient`,
+   `CIMAPClient`).
+3. Replay source, `INETReplayAnswer`, replay before sending and in `_Tickle`.
+4. The debug switch in `CMbox::CacheMessage`; live check by the developer.
+5. Notes for C4 (the loader on the account's I/O context, its completion and
+   rules) and CODING-NOTES.md.
+
+#### Risks
+
+- **A client method with work after `INETFinishSend` captured by mistake:**
+  the rule above; the loader captures only `_FetchItems` at first.
+- **The 30 s limit of `cdmutex`** on the I/O thread when the main thread holds
+  the protocol lock long (a command of seconds): the capture fails before
+  sending anything and the loader tries again later.
+- **Log order:** a few lines (the command sent, `DONE`) are written at
+  capture time, the answers at replay; the answers keep the server's order.
+- **Memory:** a stored answer is held until replayed (about 1 MB for the
+  largest measured).
+
+#### Implementation, steps 1–4 (2026-12-18)
+
+- `Sources_Common/Mail/INET_Clients/CStoredAnswer.h/.cpp` (framer and replay
+  chunks, no Mulberry dependency) and `stored-answer-test` (58 checks) in
+  `gmake check`.
+- `CINETClient`: `SCapturedAnswer` (the stored answer, or the error that
+  stopped the sending, with the command's error strings), `INETCapture`,
+  `INETQueueAnswers`, `INETReplayPending`, the capture branch of the flush in
+  `INETSendString` and of its catch blocks (the failure stored, not
+  handled), `INETFinishSend` leaving timing and status to the replay, the
+  replay branches of `INETGetLine`, `INETParseString`,
+  `INETParseStringStream`, the replay-before-sending in `INETStartSend`.
+  `CIMAPClient`: the IDLE end stored in `_EndIdle`, replay in `_Tickle`.
+  `CMboxProtocol::FetchItemsCaptured` and the switch in `CMbox::CacheMessage`.
+- Found while writing it, and part of the design now:
+  - **Stored answers belong to their session.** `Close()` frees the line
+    buffer the replay copies into, and a reconnection starts a new session:
+    `Close()`, `Open()` and the recovery's reconnection drop the pending
+    answers; a replay without a line buffer fails cleanly.
+  - **The replay source covers only `INETProcess`'s line loop.** Its
+    `_PostProcess` may send commands (`LoadMessages` → `CacheMessage`), whose
+    answers come from the socket: the source is cleared when the loop ends.
+  - **Clients are copied implicitly** by the `CloneConnection` functions (not
+    called today; the real clones use the `(copy, owner)` constructors): the
+    queue and its mutex sit in a holder whose copy is a new, empty queue.
+- Left to the live check with `MULBERRY_CAPTURE_REPLAY=1` (step 4), then C4.
 
 ## 11. Risks and open points
 

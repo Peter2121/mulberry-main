@@ -42,9 +42,29 @@
 #endif
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <iterator>
 
 #include "cdomutex.h"
+
+namespace
+{
+
+// Debug switch MULBERRY_CAPTURE_REPLAY ("1", or anything but "0"): the
+// mailbox list's envelope fetches go through capture and replay
+// (ASYNC-HARMONIZATION-PLAN.md 10.9, task C3); read once
+bool CaptureReplaySwitch()
+{
+	static const bool sOn = []()
+	{
+		const char* value = std::getenv("MULBERRY_CAPTURE_REPLAY");
+		return (value != NULL) && (*value != 0) && (std::strcmp(value, "0") != 0);
+	}();
+	return sOn;
+}
+
+} // namespace
 
 #pragma mark ____________________________CMboxOpen
 
@@ -2860,7 +2880,12 @@ void CMbox::CacheMessage(unsigned long msg_num,	unsigned long count)
 	{
 		try
 		{
-			mOpenInfo->mMsgMailer->FetchItems(fetch_nums, false, CMboxProtocol::eSummary);
+			// Debug switch MULBERRY_CAPTURE_REPLAY (task C3): the fetch
+			// stored, then parsed from the store, both here
+			if (CaptureReplaySwitch())
+				mOpenInfo->mMsgMailer->FetchItemsCaptured(fetch_nums, false, CMboxProtocol::eSummary);
+			else
+				mOpenInfo->mMsgMailer->FetchItems(fetch_nums, false, CMboxProtocol::eSummary);
 		}
 		catch(...)
 		{

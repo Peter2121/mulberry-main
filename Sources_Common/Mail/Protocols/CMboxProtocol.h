@@ -447,6 +447,12 @@ protected:
 									bool uids,
 									EFetchItems items,
 									bool use_saved = false);	// Do fetch envelopes
+			// The same through capture and replay (task C3), both here on the
+			// main thread: the answer stored, then parsed from the store; for
+			// the debug switch MULBERRY_CAPTURE_REPLAY (ASYNC-HARMONIZATION-PLAN.md 10.9)
+			void	FetchItemsCaptured(const ulvector& nums,
+									bool uids,
+									EFetchItems items);
 			void	ReadHeaders(const ulvector& nums,
 									bool uids,
 									const cdstring& hdrs);	// Get messages header text from server

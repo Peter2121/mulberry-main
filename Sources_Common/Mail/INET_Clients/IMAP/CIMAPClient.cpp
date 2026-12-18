@@ -21,6 +21,7 @@
 #include "CINETClientResponses.h"
 #include "CINETCommon.h"
 #include "CTCPException.h"
+#include "MainThread.h"
 
 #include <algorithm>
 
@@ -4348,6 +4349,11 @@ void CIMAPClient::_Tickle(bool force_tickle)
 	if (!mStream)
 		return;
 
+	// Answers stored by a capture parsed first, at idle time (task C3; called
+	// on the main thread under the protocol's lock)
+	if (INETHasPendingAnswers() && mulberry::async::InMainThread())
+		INETReplayPending();
+
 	// Dead connection, or idle for longer than any tickle allows (e.g. after sleep)
 	if ((mStream->TCPGetState() < CTCPSocket::TCPConnected) || _TickleExpired())
 	{
@@ -4443,6 +4449,15 @@ void CIMAPClient::_EndIdle()
 
 		if (mAllowLog && mLog.DoLog())
 			*mLog.GetLog() << done_line << std::flush;
+
+		// A capture (task C3): what the server pushed during IDLE, up to the
+		// IDLE's tagged line, stored as the first answer, parsed at its replay
+		if (INETIsCapturing())
+		{
+			INETCaptureAnswer(mIdleTag, true);
+			mIdleState = eIdleOff;
+			return;
+		}
 
 		// Restore the IDLE tag so INETProcess matches it
 		char saved_tag[16];
