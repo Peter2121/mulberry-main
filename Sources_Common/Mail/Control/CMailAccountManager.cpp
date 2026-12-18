@@ -36,6 +36,7 @@
 #include "CMailCheckThread.h"
 #include "CMailControl.h"
 #include "CMboxConnector.h"
+#include "CMboxEnvelopeLoader.h"
 #include "CMbox.h"
 #include "CMboxProtocol.h"
 #include "CMboxRef.h"
@@ -215,7 +216,10 @@ void CMailAccountManager::RemoveProtocol(CMboxProtocol* proto, bool full)
 	// wait for their threads runs the task queue (CMboxConnector), which must
 	// not happen inside its destructor (whose own Stop then finds nothing)
 	if (!proto->IsCloned())
+	{
+		CMboxEnvelopeLoader::StopAccount(proto, true);
 		CMboxConnector::Stop(proto, true);
+	}
 
 	// Remove single server windows - should try this via broadcast, but beware window object deleting itself
 	CServerWindow* window = GetProtocolWindow(proto);
@@ -297,6 +301,10 @@ CMailAccountManager::StPauseAccountThreads::StPauseAccountThreads()
 
 		mSuspend = std::make_unique<CMboxConnector::StSuspend>();
 
+		// The envelope loaders stopped, the mailboxes staying open (task C4:
+		// a batch running finishes, its answer replayed); resumed at the end
+		CMboxEnvelopeLoader::StopAll(false);
+
 		// A send in progress stops after its current message (the rest stays
 		// in the queue), waited for as SyncSMTPSenders does
 		if (CSMTPAccountManager::sSMTPAccountManager != NULL)
@@ -310,6 +318,7 @@ CMailAccountManager::StPauseAccountThreads::StPauseAccountThreads()
 		CLOG_LOGCATCH(...);
 
 		// The destructor will not run: the checks must not stay paused
+		CMboxEnvelopeLoader::ResumeAll();
 		mSuspend.reset();
 		CCalendarCheckThread::Pause(mCalendarWasPaused);
 		CMailCheckThread::Pause(mMailWasPaused);
@@ -328,6 +337,7 @@ CMailAccountManager::StPauseAccountThreads::~StPauseAccountThreads()
 		if (mSMTPWasSending && (CSMTPAccountManager::sSMTPAccountManager != NULL))
 			CSMTPAccountManager::sSMTPAccountManager->Resume();
 
+		CMboxEnvelopeLoader::ResumeAll();
 		mSuspend.reset();
 	}
 	catch (...)

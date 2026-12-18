@@ -39,6 +39,7 @@
 #include "CServerView.h"
 #include "CStaticText.h"
 #include "CSplitterView.h"
+#include "CShutdownWindow.h"
 #include "CStatusWindow.h"
 #include "CToolbarView.h"
 #include "CWindowsMenu.h"
@@ -1066,8 +1067,24 @@ void C3PaneWindow::SetProgress(const cdstring& str)
 // Force quit after user closes it
 bool C3PaneWindow::AttemptClose()
 {
-	bool result = AttemptCloseSelf();
-	if (result && mDoQuitOnClose && CMulberryApp::sApp && !CMulberryApp::sApp->mQuitting)
+	// Closing this window quits: "Shutting down..." while its mailboxes close
+	// (task C4)
+	const bool quit = mDoQuitOnClose && CMulberryApp::sApp && !CMulberryApp::sApp->mQuitting;
+	bool result = false;
+	try
+	{
+		result = AttemptCloseSelf(quit);
+	}
+	catch (...)
+	{
+		// Not quitting after all: not left on screen
+		if (quit)
+			CShutdownWindow::Hide();
+		throw;
+	}
+	if (!result && quit)
+		CShutdownWindow::Hide();
+	if (result && quit)
 		// Force Mulberry to quit
 		CMulberryApp::sApp->Quit();
 	
@@ -1075,7 +1092,7 @@ bool C3PaneWindow::AttemptClose()
 }
 
 // Hide instead of close
-bool C3PaneWindow::AttemptCloseSelf()
+bool C3PaneWindow::AttemptCloseSelf(bool show_shutdown)
 {
 	if (!IsOpen())
 		return true;
@@ -1085,6 +1102,12 @@ bool C3PaneWindow::AttemptCloseSelf()
 		!GetItemsView()->TestClose() ||
 		!GetListView()->TestClose())
 		return false;
+
+	// Quitting (its questions answered): "Shutting down..." before the panes
+	// close their mailboxes; the application's window (this one is deleted
+	// next), hidden by CMulberryApp::Close() if the quit is cancelled there
+	if (show_shutdown && CMulberryApp::sApp)
+		CShutdownWindow::Show(CMulberryApp::sApp);
 	
 	// Set status
 	SetClosing();

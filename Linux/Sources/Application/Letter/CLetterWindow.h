@@ -225,6 +225,7 @@ public:
 	virtual void WriteTextFile(std::ostream& output, const JBoolean safetySave) const;
 	virtual void	SafetySave(const JXDocumentManager::SafetySaveReason reason);
 	virtual bool	AbortSafetySave(const char* path);
+	virtual JBoolean	OKToClose();					// A modified draft saved as Save does (the preference)
 	
 	// Common updaters
 	void	OnUpdateNotReject(CCmdUI* pCmdUI);
@@ -377,6 +378,7 @@ private:
 
 	bool					mStyledVisible;
 	bool					mSaveToMailbox;
+	bool					mInCloseCheck;						// OKToClose() asking or saving
 	cdstring				mMailboxSave;
 
 	CMessageList*			mMsgs;								// The associated messages for this window

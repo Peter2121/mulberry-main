@@ -28,6 +28,12 @@
 #include "CIMAPClient.h"
 #include "CMbox.h"
 #include "CMboxConnector.h"
+#include "CMboxEnvelopeLoader.h"
+#include "CStoredAnswer.h"
+#include "MainThread.h"
+
+#include <chrono>
+#include <thread>
 #include "CINETCommon.h"
 #include "CLocalClient.h"
 #include "CLocalCommon.h"
@@ -722,9 +728,16 @@ void CMboxProtocol::Logon()
 // Logoff server
 void CMboxProtocol::Logoff()
 {
-	// Mailbox logons in the background for this account: stopped
+	// Mailbox logons in the background for this account: stopped; its
+	// mailboxes' envelope loaders too, and waited for (task C4: their batches
+	// use the account's connections), before its mailboxes and connections
+	// close
 	if (!IsCloned())
+	{
 		CMboxConnector::Stop(this);
+		if (mulberry::async::InMainThread())
+			CMboxEnvelopeLoader::StopAccount(this, true);
+	}
 
 	// Waiting to reconnect after a lost connection - nothing to log off from so just force off
 	if (NeedsReconnect())
@@ -2859,6 +2872,72 @@ void CMboxProtocol::FetchItemsCaptured(const ulvector& nums, bool uids, EFetchIt
 	std::exception_ptr failure = mClient->INETReplayPending();
 	if (failure)
 		std::rethrow_exception(failure);
+}
+
+int CMboxProtocol::FetchItemsCapture(const ulvector& nums, const CMbox* mbox, std::stop_token stop)
+{
+	// The lock waited for while not stopped: cdmutex's own wait (off the main
+	// thread) cannot be stopped and gives up only after 30 s, and the main
+	// thread may hold the lock while it stops the loader
+	const std::chrono::steady_clock::time_point limit = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+	for (;;)
+	{
+		if (stop.stop_requested() || (std::chrono::steady_clock::now() >= limit))
+			return 0;
+		if (_mutex.try_lock())
+			break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	}
+	struct SRelease
+	{
+		cdmutex& mLock;
+		~SRelease() { mLock.release(); }
+	} release{_mutex};
+
+	// Still for this mailbox, and nothing stored before (one capture at a
+	// time, the next after the replay)
+	if (stop.stop_requested() || !IsLoggedOn() || (GetCurrentMbox() != mbox) || mClient->INETHasPendingAnswers())
+		return 0;
+
+	// From now on a stop aborts the connection (its socket: the read in
+	// progress ends with an error)
+	std::stop_callback abort(stop, [this]() { Abort(true, false); });
+
+	CINETClient::CCapturedAnswers answers;
+	mClient->INETCapture(answers, [this, &nums]() { mClient->_FetchItems(nums, false, eSummary, false); });
+
+	// Whole when the command's answer reached its tagged line
+	const bool whole = !answers.empty() && !answers.back().mSendError && answers.back().mAnswer &&
+						(answers.back().mAnswer->GetEnd() == CStoredAnswer::eTagged);
+	mClient->INETQueueAnswers(answers);
+	return whole ? 1 : 2;
+}
+
+bool CMboxProtocol::ReplayCaptured(bool must, std::exception_ptr& failure)
+{
+	failure = nullptr;
+	if (must)
+	{
+		cdmutex::lock_cdmutex _lock(_mutex);
+		failure = mClient->INETReplayPending();
+		return true;
+	}
+
+	if (!TryIdleLock())
+		return false;
+	failure = mClient->INETReplayPending();
+	_mutex.release();
+	return true;
+}
+
+void CMboxProtocol::DropCaptured()
+{
+	mClient->INETDropPendingAnswers();
+}
+
+bool CMboxProtocol::HasCapturedAnswers() const
+{
+	return (mClient != NULL) && mClient->INETHasPendingAnswers();
 }
 
 // Get messages header text from server

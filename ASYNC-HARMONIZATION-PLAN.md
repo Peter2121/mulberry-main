@@ -907,7 +907,7 @@ are C3–C9 below, in the new order.
 | **C1c** | Found in a live test 2026-12-14: an account set to log on at start failed with "The connection to the server has been terminated..." (the network not up yet after the boot) and stayed logged off, as did another one. **Done 2026-12-14:** `Sources_Common/Mail/Control/CLogonRetry` (no GUI). A start (mail, calendar, contacts, web calendars) failing for a network reason (TCP failure or timeout, no route, refused, reset, name lookup "try again", an OAuth2 token request without network) shows no alert: the status line says it, the start is tried again after 30 s, 1, 2, then every 5 min, 30 min in all, from `CMailControl::SpendTime`; the last try shows the usual alert. A mail account's retry also does what follows a start (mailboxes opened at login, its 3-pane tabs saved at the last quit). Other failures are shown at once, as before. The retry's logon runs on the main thread, as the first one: section 9 moves it. Debug switch `MULBERRY_LOGON_RETRY_SCALE=n` divides the pauses (tests) | with the network off at start, no alert; the accounts log on by themselves when it comes back |
 | **C2** | Audit of the state a fetch changes (10.3), with section 9's B1 (was C1). **Audit done 2026-12-17 (10.7):** races existing today (R1–R17, reachable through the mail-check thread, C1's logons or the preferences dialog), the C2 items, two existing bugs; R1–R3, R8, R11–R16 done, R4 and R10 in part (2026-12-17), the other fixes to do | every item fixed or shown safe |
 | **C3** | `IFetchSink` in `CIMAPClient` (was C2): the mailbox sink (today's behaviour, unchanged) and a detached result; `UID FETCH` by UID; untagged responses kept in the result. **Analysis done 2026-12-18 (10.8):** UIDs are unknown before the fetch, and literals are read in the middle of parsing; a third design, capture on the I/O thread and replay through the unchanged parser on the main thread, recommended; the parse share measured the same day (0.5 s of 6.9 s, 0.05 s of 7.8 s). **Design C decided 2026-12-18; detailed design in 10.9; steps 1–4 done the same day** (capture and replay, the debug switch; the live check with the switch to do) | the IMAP tests and a fetch into a detached result from a recorded session give the same messages |
-| **C4** | `CMboxEnvelopeLoader` (was C3): queue, coalescing, I/O context, scope and stop, install on the main thread, broadcast | tests without network (a fake client): order, coalescing, a mailbox closed during a fetch, an expunge arriving with a fetch |
+| **C4** | `CMboxEnvelopeLoader` (was C3): queue, coalescing, I/O context, scope and stop, install on the main thread, broadcast. **Detailed design 2026-12-18 (10.10)**, with closing and quitting during long fetches and sorts (loaders stopped and waited for before mailboxes, connections and accounts close; a running batch left to finish so `LOGOUT` stays clean, aborted after 10 s or on Cancel). **Steps 1–5 done 2026-12-18**, with a "Shutting down..." window during the quit; the live check with `MULBERRY_ENVELOPE_LOADER=1` to do | tests without network (a fake client): order, coalescing, a mailbox closed during a fetch, an expunge arriving with a fetch |
 | **C5** | Sorting and threading in the background (was C6, first part): the fetches of `CacheAllMessages` and of local threading through the loader, with progress and Stop; the list sorted when they end | sorting or threading the 8,066-message INBOX leaves the window usable |
 | **C6** | `CMailboxTable::DrawRow` (was C4): placeholders, one request per redraw, redraw on the broadcast; the synchronous `GetCacheMessage` gone from drawing | the checks of 10.5 |
 | **C7** | Main-thread users of a message not yet fetched (open, reply, flag) go through the loader (was C5) | no envelope fetch left on the main thread (C0's log) |
@@ -1447,6 +1447,183 @@ The integration with `CINETClient` (thin) is checked with the switch above.
     called today; the real clones use the `(copy, owner)` constructors): the
     queue and its mutex sit in a holder whose copy is a new, empty queue.
 - Left to the live check with `MULBERRY_CAPTURE_REPLAY=1` (step 4), then C4.
+  **Checked live by the developer 2026-12-18; committed.**
+
+### 10.10 C4 design: the envelope loader (2026-12-18)
+
+The loader fetches a mailbox's envelopes on its account's I/O thread with
+C3's capture, and replays the answers on the main thread. C4 alone changes
+nothing visible (drawing still fetches synchronously until C6); it is checked
+with a switch.
+
+#### Parts
+
+1. **`CacheMessage` in two halves** (`CMbox`): `PrepareFetch` (today's code
+   up to the fetch: the range, the high-tide uncaching, the empty caches, the
+   fetch numbers and the messages' addresses) and `FinishFetch` (after it:
+   the recovery of 2026-12-18 on failure, `SortDirty`, the sort). The
+   synchronous `CacheMessage` calls both around `FetchItems`, unchanged in
+   behaviour; the loader calls them around its capture.
+2. **`CMboxEnvelopeLoader`** (new, `Sources_Common/Mail/Mailbox/`, no GUI),
+   one per open mailbox, owned by its open state (`CMbox::mOpenInfo`):
+   - `Request(rows)` (main thread): queued, newest first, coalesced with what
+     is already queued or fetching; at most one batch running;
+   - a batch: phase 1 `PrepareFetch` (main), phase 2 the capture (I/O
+     thread), phase 3 the replay and `FinishFetch` (main), then the next;
+   - batch size: the cache increment for rows (20); larger fetches (C5's
+     "every envelope") in batches of a few hundred, so that a command on the
+     same connection never waits more than one batch;
+   - `IsPending(row)`, and a broadcast with the rows filled (for C6).
+3. **The account's I/O context**: one `IoContext` per account, created when a
+   loader of the account first needs it, shared by the account's loaders
+   (`std::shared_ptr`), its thread joined on the main thread when the last
+   loader lets it go (the pattern of `CMboxConnector`'s `ReleaseThread`).
+4. **Phase 2** (I/O thread): takes the mailbox connection's protocol lock
+   (`cdmutex`: no pumping off the main thread; if the main thread holds it
+   more than 30 s the batch fails before sending and is asked for again);
+   checks that the connection is logged on, that its selected mailbox is the
+   loader's (10.7, C2.10) and that no answer is pending; captures
+   `_FetchItems` (C3); queues the answers; lets the lock go; posts the
+   completion with a weak reference to the loader.
+5. **Phase 3** (main thread): if the loader still exists and is not
+   stopped, replays the pending answers when the lock is free (`TryIdleLock`);
+   if a main-thread command holds it, that command replays them at its
+   `INETStartSend`, and the completion is posted again (at idle) to run
+   `FinishFetch` once they are replayed. A replay failure is handled as a
+   fetch failure (alert, recovery) and `FinishFetch` validates the messages'
+   caches (they are asked for again).
+6. **The mail check (R5)**: `CMbox::Check` of an open mailbox whose loader
+   has a batch running or an answer pending skips it this time.
+
+#### Closing and quitting
+
+A loader's batch holds a connection (its lock, and a socket in the middle of
+an answer). Everything that closes a mailbox, a connection or an account
+stops the loaders concerned first, and waits for them, before the usual
+closing; then the usual closing gives the connections back and logs them out.
+
+- **Stopping a loader** (`Stop`, main thread):
+  1. no new batch starts; the queue is emptied;
+  2. a running batch is left to finish: its answer then arrives whole and the
+     connection stays in step with the server, so the later `LOGOUT` is
+     clean. Its answer is not replayed (the mailbox is closing): it stays
+     queued on the connection and is dropped with its session by `Close()`
+     (C3);
+  3. the wait runs the task queue (`CMailControl::WaitRunningTasks`: a
+     dialog the I/O thread waits for is shown; after a few seconds the busy
+     dialog, whose Cancel stops it at once);
+  4. after 10 s, or on Cancel, the batch is aborted (the connection's
+     `Abort`, from a stop callback, as `CMboxConnector` does); the
+     connection is then out of step, its `LOGOUT` fails and the socket is
+     closed: nothing is left open or allocated, only the server sees a plain
+     disconnect;
+  5. the loader's thread work is over (a flag set at its end, as
+     `CMboxConnector`'s jobs): the loader can be destroyed; a completion
+     posted later finds it gone (weak reference) and does nothing.
+- **Who stops loaders, before what:**
+
+  | Event | Stops | Before |
+  |---|---|---|
+  | closing a mailbox (window, 3-pane tab, a substitute) | its loader | `CMbox::Close` (which otherwise skips a connection whose lock is held) |
+  | logging an account off, going offline | the account's loaders | `StopProtocol` / the logoff |
+  | removing an account (preferences) | the account's loaders | `RemoveProtocol` (with `CMboxConnector::Stop`) |
+  | replacing the preferences | every loader (suspended, as C1's logons) | `UpdatePrefs` (`StPauseAccountThreads`) |
+  | **quitting** | every loader | `CloseAllDocuments` at the start of `CloseDown`, so that windows, mailboxes and connections then close as today |
+  | `async::Shutdown()` (end of quit) | anything left (safety net: the application scope stopped and joined) | — |
+
+- **A long sort or "every envelope" fetch (C5)** is a series of batches with
+  the sort at the end: stopping ends it after the current batch, without the
+  sort; the messages fetched so far stay cached and the rest stay empty, as
+  after a fetch that stopped today.
+- **Lifetimes:** the loader is destroyed with the mailbox's open state, after
+  its `Stop`; the I/O work captures the connection pointer, which therefore
+  must outlive the work: `EndConnection` only after `Stop`; the account's
+  I/O context outlives its loaders (shared pointer) and is joined on the main
+  thread, never from its own thread.
+
+#### A switch to check C4 live before C6
+
+`MULBERRY_ENVELOPE_LOADER=1`: `CMbox::CacheMessage`'s fetch goes through the
+loader (`Request`, then a wait with `WaitRunningTasks` until its rows are
+filled): the window waits as today, but each fetch runs on the account's I/O
+thread and is replayed on the main thread. With it: scrolling, sorting,
+closing a mailbox and quitting during a long sort, logging off.
+
+#### Tests
+
+- No network: the loader's queue (order, coalescing, one batch at a time,
+  stop with a batch running, a completion after destruction) with a fake
+  fetch function, in a `mbox-loader-test` (the loader is GUI-free; the
+  mailbox side is reached through a small interface for the test).
+- Live with the switch (above).
+
+#### Steps
+
+1. `PrepareFetch` / `FinishFetch` (no change in behaviour).
+2. `CMboxEnvelopeLoader`, the account I/O context, phases 2–3, the test.
+3. Stopping: `Stop` and the calls of the table above, quitting included.
+4. The mail check skipping a busy mailbox.
+5. The switch; live check by the developer.
+
+#### Risks
+
+- **A main-thread command waiting for a batch** (same connection): at most
+  one batch, small; but `cdmutex` gives up after 30 s (a stalled network):
+  the command fails with the usual error.
+- **Quitting with a stalled network:** at most 10 s per account's running
+  batch, with the busy dialog's Cancel, then an abort.
+- **`CMbox::Close` skipping a locked connection** is today's code; with
+  every close preceded by its loader's `Stop`, it no longer meets a loader's
+  lock.
+
+#### Implementation, steps 1–5 (2026-12-18)
+
+- `CMbox::PrepareFetch` / `FinishFetch`, the synchronous `CacheMessage` around
+  them unchanged (but for a closed-mailbox check before the sort).
+- `Sources_Common/Mail/Mailbox/CMboxEnvelopeLoader.h/.cpp` (no GUI, no
+  `CMbox`: the mailbox through `IBackend`, the wait given), the account's
+  I/O context (shared, joined by the last loader), `mbox-loader-test` (30
+  checks: phases and threads, queue order, busy replay, nothing sent, a stop
+  letting the batch finish, the abort after the delay, the answer replayed
+  when the mailbox stays open, a completion after the loader is gone,
+  re-entry from phase 3, stopping all or an account, never resuming a loader
+  stopped for closing).
+- `CMboxLoaderBackend` (in `CMbox.cpp`), owned with the loader by the open
+  state (`mLoaderBackend`, `mLoader`, `mConnectionBroken`);
+  `CMboxProtocol::FetchItemsCapture` (its lock waited for in short tries
+  that a stop ends; once held, a stop aborts the connection),
+  `ReplayCaptured`, `DropCaptured`, `HasCapturedAnswers`.
+- Stopping: `CMbox::Close` (then the mailbox checked again: the wait runs
+  tasks), `CMboxProtocol::Logoff`, `RemoveProtocol`, `StPauseAccountThreads`
+  (stopped with the mailboxes open, resumed at its end), `CloseDown` (first
+  thing); a broken connection closed instead of cached (`EndConnection(…,
+  true)`).
+- The mail check (off the main thread) skips an open mailbox whose
+  connection is locked or has an answer waiting.
+- **Quitting:** `CShutdownWindow` ("Shutting down...", requested by the
+  developer), kept open by `CloseAllDocuments`, closed after
+  `async::Shutdown()`; redrawn by the busy event handling of the waits.
+  Shown before the windows' mailboxes close: File > Quit before
+  `AttemptClose` (its questions come over it), closing the main window after
+  its panes' `TestClose` (`C3PaneWindow::AttemptCloseSelf(true)`); hidden
+  when the quit is cancelled (a question, the held-messages and
+  attachments alerts, the locked-quit restart).  First placed after
+  `AttemptClose`: the timing log showed the closes (0.4 to 1.3 s) before it.
+- **Timing (MULBERRY_TIMING_LOG):** the loader's phases (`loader` lines,
+  through `CMboxEnvelopeLoader::SetTrace`), the main thread's waits, the
+  window sort's two steps, real mailbox closes, the quit's steps.  Measured
+  2026-12-18 against the synchronous fetch: cache-all 5.1 s against 6.7 s,
+  the rest equal (a first run 4 times slower on every Gmail command, loader
+  or not, was Gmail's).
+- Found while writing it: a fetch reached with the connection's lock already
+  held by the main thread (an opening loading its messages) would have made
+  the capture wait 30 s: such a fetch stays synchronous. A loader stopped for
+  closing may be kept alive a moment by a wait's reference after its mailbox
+  is gone: it is never resumed.
+- C4 alone shows nothing (drawing still waits); the stop paths are exercised
+  by the test, and in the app once the window stays usable during fetches
+  (C6) and sorts (C5). The switch `MULBERRY_ENVELOPE_LOADER=1` checks the
+  phases live.
 
 ## 11. Risks and open points
 

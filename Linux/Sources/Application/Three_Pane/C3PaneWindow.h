@@ -87,7 +87,7 @@ public:
 			void	DoneInitCalendarAccounts();
 
 			bool	AttemptClose();
-			bool	AttemptCloseSelf();
+			bool	AttemptCloseSelf(bool show_shutdown = false);	// show_shutdown: "Shutting down..." (quitting)
 
 	C3PaneMailboxToolbar*	GetMailboxToolbar() const
 		{ return mMailboxToolbar; }

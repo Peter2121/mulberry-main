@@ -274,7 +274,6 @@ protected:
 	};
 	SPendingAnswers		mPending;
 	void				INETCaptureAnswer(const char* tag, bool idle_end);	// stores the answer arriving
-	void				INETDropPendingAnswers();			// the session ends (closed, reconnected)
 	std::exception_ptr	INETReplayAnswer(SCapturedAnswer& answer);
 
 	enum
@@ -312,6 +311,7 @@ public:
 		{ return mCaptureTarget != NULL; }
 	void			INETQueueAnswers(CCapturedAnswers& answers);
 	bool			INETHasPendingAnswers() const;
+	void			INETDropPendingAnswers();			// the session ends (closed, reconnected), or the answers are unwanted
 	// Main thread: the queued answers replayed in order; the first failure
 	// returned (already handled as a command's failure is: alert, recovery)
 	std::exception_ptr	INETReplayPending();

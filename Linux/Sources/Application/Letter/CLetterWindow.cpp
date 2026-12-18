@@ -80,6 +80,9 @@
 #include "HButtonText.h"
 #include "HResourceMap.h"
 
+#include <JStringManager.h>
+#include <JUserNotification.h>
+#include <jGlobals.h>
 #include <JXButton.h>
 #include <JXColormap.h>
 #include <JXChooseSaveFile.h>
@@ -100,6 +103,7 @@
 #include <JXWidgetSet.h>
 #include <jXGlobals.h>
 #include "CInputField.h"
+#include "StValueChanger.h"
 
 #include <JSimpleProcess.h>
 
@@ -149,6 +153,7 @@ CLetterWindow::CLetterWindow(JXDirector* owner) :
 	// NULL out others
 	mStyledVisible = true;
 	mSaveToMailbox = false;
+	mInCloseCheck = false;
 	mMsgs = NULL;
 	mIdentity = CPreferences::sPrefs->mIdentities.GetValue().front().GetIdentity();
 	mCustomIdentity = false;
@@ -2669,6 +2674,49 @@ void CLetterWindow::OnFileSaveAs()
 			}
 		}
 	}
+}
+
+// Closing a modified draft (quitting, File > Close, the window's close box):
+// saved as the Save command saves it, following the preference (the drafts
+// mailbox, the choice, a file).  JX's own check always saved to a file.
+// Closed only once saved: a failed save, or the choice cancelled, keeps it
+JBoolean CLetterWindow::OKToClose()
+{
+	// Unchanged: JX's check (nothing to ask)
+	if (!NeedsSave())
+		return JXFileDocument::OKToClose();
+
+	// A close asked again while this one saves: the network save handles
+	// events (the close box clicked again)
+	if (mInCloseCheck)
+		return kJFalse;
+	StValueChanger<bool> _in_check(mInCloseCheck, true);
+
+	// JX's question, with its text
+	Activate();
+	JString msg = GetSaveBeforeClosePrompt();
+	const JCharacter* map[] =
+	{
+		"name", GetFileName()
+	};
+	(JGetStringManager())->Replace(&msg, map, sizeof(map));
+	const JUserNotification::CloseAction action = JXFileDocument::WillAskOKToClose() ?
+		(JGetUserNotification())->OKToClose(msg) : JUserNotification::kSaveData;
+	if (action == JUserNotification::kDiscardData)
+		return kJTrue;
+	if (action == JUserNotification::kDontClose)
+		return kJFalse;
+
+	// Saved as by the Save command (its errors reported there)
+	try
+	{
+		OnFileSave();
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+	}
+	return JI2B(!NeedsSave());
 }
 
 bool CLetterWindow::DoFileSave()

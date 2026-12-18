@@ -29,6 +29,8 @@
 #include "CMailAccountManager.h"
 #include "CMailControl.h"
 #include "CMboxProtocol.h"
+#include "CMboxEnvelopeLoader.h"
+#include "MainThread.h"
 #include "CMessageThread.h"
 #include "CPreferences.h"
 #include "CSearchItem.h"
@@ -64,7 +66,80 @@ bool CaptureReplaySwitch()
 	return sOn;
 }
 
+// Debug switch MULBERRY_ENVELOPE_LOADER ("1", or anything but "0"): the
+// mailbox list's envelope fetches go through the envelope loader, the caller
+// waiting for them (ASYNC-HARMONIZATION-PLAN.md 10.10, task C4); read once
+bool EnvelopeLoaderSwitch()
+{
+	static const bool sOn = []()
+	{
+		const char* value = std::getenv("MULBERRY_ENVELOPE_LOADER");
+		return (value != NULL) && (*value != 0) && (std::strcmp(value, "0") != 0);
+	}();
+	return sOn;
+}
+
 } // namespace
+
+// The envelope loader's view of an open mailbox and its connection (task C4).
+// The connection is the mailbox's own (mOpenInfo->mMsgMailer), fixed while it
+// is open, and outlives the loader (Close() stops the loader first)
+class CMboxLoaderBackend : public CMboxEnvelopeLoader::IBackend
+{
+public:
+	CMboxLoaderBackend(CMbox* mbox, CMboxProtocol* connection)
+		: mMbox(mbox), mConnection(connection) {}
+
+	virtual bool Prepare(unsigned long msg_num, unsigned long count, CMboxEnvelopeLoader::SPlan& plan)
+	{
+		CMbox::SFetchPlan fetch;
+		if (!mMbox->PrepareFetch(msg_num, count, fetch))
+			return false;
+		plan.mNums.assign(fetch.mNums.begin(), fetch.mNums.end());
+		plan.mMsgs = fetch.mMsgs;
+		return true;
+	}
+
+	// The I/O thread: only the connection, under its lock (the mailbox is
+	// only compared with the one selected)
+	virtual ECapture Capture(const CMboxEnvelopeLoader::SPlan& plan, std::stop_token stop)
+	{
+		const ulvector nums(plan.mNums.begin(), plan.mNums.end());
+		switch (mConnection->FetchItemsCapture(nums, mMbox, stop))
+		{
+		case 1:
+			return eComplete;
+		case 2:
+			return eBroken;
+		default:
+			return eNotSent;
+		}
+	}
+
+	virtual CMboxEnvelopeLoader::EReplay Replay(bool must, std::exception_ptr& failure)
+	{
+		return mConnection->ReplayCaptured(must, failure) ? CMboxEnvelopeLoader::eReplayed : CMboxEnvelopeLoader::eBusy;
+	}
+
+	virtual void Finish(const CMboxEnvelopeLoader::SPlan& plan, bool failed)
+	{
+		CMbox::SFetchPlan fetch;
+		fetch.mNums.assign(plan.mNums.begin(), plan.mNums.end());
+		fetch.mMsgs = plan.mMsgs;
+		mMbox->FinishFetch(fetch, failed);
+	}
+
+	virtual void Drop(bool aborted)
+	{
+		mConnection->DropCaptured();
+		if (aborted)
+			mMbox->MarkConnectionBroken();
+	}
+
+private:
+	CMbox*			mMbox;
+	CMboxProtocol*	mConnection;
+};
 
 #pragma mark ____________________________CMboxOpen
 
@@ -90,6 +165,8 @@ CMbox::CMboxOpen::CMboxOpen()
 	
 	mPartialCount = 0;
 	mPartialStart = 0;
+
+	mConnectionBroken = false;
 }
 
 CMbox::CMboxOpen::~CMboxOpen()
@@ -186,7 +263,7 @@ CMbox::~CMbox()
 		// Kill any open connection
 		if (mOpenInfo)
 		{
-			mMailer->EndConnection(mOpenInfo->mMsgMailer);
+			mMailer->EndConnection(mOpenInfo->mMsgMailer, mOpenInfo->mConnectionBroken);
 
 			// Make sure protocols really know we are no longer current
 			if (mMailer->GetCurrentMbox() == this)
@@ -1157,6 +1234,21 @@ void CMbox::Close(bool grab_proto, bool no_check, bool force, bool allow_punt, C
 		return;
 	}
 
+	// Task C0 (MULBERRY_TIMING_LOG): a real close (the loader's stop, the
+	// server's CLOSE, the connection given back)
+	timinglog::Scope timing("close", timinglog::Enabled() ? std::string("mailbox \"") + GetName().c_str() + "\"" : std::string());
+
+	// Its envelope loader stopped first, and waited for (task C4): a batch
+	// holds this connection's lock and reads its socket.  The wait runs the
+	// task queue: the mailbox may have been closed meanwhile
+	if (mOpenInfo->mLoader)
+	{
+		std::shared_ptr<CMboxEnvelopeLoader> loader = mOpenInfo->mLoader;
+		loader->Stop(true);
+		if (!IsOpen() || (mOpenInfo == NULL))
+			return;
+	}
+
 	// Must not close if not safe to do so unless being forced
 	if (!force && GetMsgProtocol()->_get_mutex().is_locked())
 		return;
@@ -1164,11 +1256,12 @@ void CMbox::Close(bool grab_proto, bool no_check, bool force, bool allow_punt, C
 	// Close it on server if already opened
 	try
 	{
-		// Do hack to broadcast logoff
-		mOpenInfo->mMsgMailer->Broadcast_Message(CMboxProtocol::eBroadcast_MailMboxLogoff, this);
-
-		// Clean up the UI
-		CMailControl::CleanUpMboxClose(this);
+		// Do hack to broadcast logoff; clean up the UI (task C0: timed)
+		{
+			timinglog::Scope timing_ui("close", "logoff broadcast and UI cleanup");
+			mOpenInfo->mMsgMailer->Broadcast_Message(CMboxProtocol::eBroadcast_MailMboxLogoff, this);
+			CMailControl::CleanUpMboxClose(this);
+		}
 
 		if (force)
 		{
@@ -1184,7 +1277,10 @@ void CMbox::Close(bool grab_proto, bool no_check, bool force, bool allow_punt, C
 			if (allow_punt && HasAllowedFlag(NMessage::eSeen) &&
 				!mFlags.IsSet(eExamine) && mFlags.IsSet(ePuntOnClose) &&
 				(mOpenInfo->mMsgMailer->GetCurrentMbox() == this))
+			{
+				timinglog::Scope timing_punt("close", "punt unseen");
 				PuntUnseen();
+			}
 
 #if 0	// Old code
 			if (!grab_proto)
@@ -1216,7 +1312,7 @@ void CMbox::Close(bool grab_proto, bool no_check, bool force, bool allow_punt, C
 			if (!grab_proto)
 			{
 				// Give connection back to cache
-				mMailer->EndConnection(mOpenInfo->mMsgMailer);
+				mMailer->EndConnection(mOpenInfo->mMsgMailer, mOpenInfo->mConnectionBroken);
 				if (reuse)
 					*reuse = NULL;
 			}
@@ -2448,6 +2544,15 @@ long CMbox::Check(bool fast, bool silent)
 		return open_mbox->Check(fast, silent);
 	}
 
+	// Off the main thread (the mail check), its envelope loader at work on
+	// the connection (task C4: a batch holds its lock, or its answer waits for
+	// the replay on the main thread): this check skips it, the next one will
+	// do it.  The connection, not the loader, is looked at.  On the main thread
+	// the check's command replays a waiting answer first (INETStartSend)
+	if (!mulberry::async::InMainThread() && IsOpen() && (mOpenInfo != NULL) && (mOpenInfo->mMsgMailer != NULL) &&
+		(mOpenInfo->mMsgMailer->HasCapturedAnswers() || mOpenInfo->mMsgMailer->_get_mutex().is_locked()))
+		return 0;
+
 	// Must create status info at this point
 	InitStatusInfo();
 
@@ -2718,13 +2823,122 @@ void CMbox::CacheAllMessages()
 }
 
 // Force message into cache
+std::shared_ptr<CMboxEnvelopeLoader> CMbox::GetEnvelopeLoader()
+{
+	if (!IsFullOpen() || (mOpenInfo->mMsgMailer == NULL) || (mMailer == NULL) || IsLocalMbox() ||
+		!mulberry::async::InMainThread() || (mOpenInfo->mMsgMailer->GetAccountType() != CINETAccount::eIMAP))
+		return nullptr;
+
+	if (!mOpenInfo->mLoader)
+	{
+		// The loader's phases in the timing log (MULBERRY_TIMING_LOG), set
+		// before the first loader exists
+		static bool sTraceSet = false;
+		if (!sTraceSet)
+		{
+			sTraceSet = true;
+			if (timinglog::Enabled())
+				CMboxEnvelopeLoader::SetTrace([](const std::string& what, std::chrono::steady_clock::duration took, const std::string& details)
+				{
+					timinglog::Write("loader", what, took, details);
+				});
+		}
+
+		mOpenInfo->mLoaderBackend = std::make_unique<CMboxLoaderBackend>(this, mOpenInfo->mMsgMailer);
+		mOpenInfo->mLoader = std::make_shared<CMboxEnvelopeLoader>(mOpenInfo->mLoaderBackend.get(), mMailer,
+			mMailer->GetAccountName().c_str(),
+			[](const std::function<bool()>& done) { CMailControl::WaitRunningTasks(done); });
+	}
+	return mOpenInfo->mLoader;
+}
+
+void CMbox::MarkConnectionBroken()
+{
+	if (mOpenInfo)
+		mOpenInfo->mConnectionBroken = true;
+}
+
 void CMbox::CacheMessage(unsigned long msg_num,	unsigned long count)
 {
 	if (!IsFullOpen())
 		return;
 
+	// Debug switch MULBERRY_ENVELOPE_LOADER (task C4): the fetch run by the
+	// loader on the account's I/O thread, waited for here.  Not from the
+	// loader's own replay or off the main thread, nor while this thread holds
+	// the connection's lock (an opening loading its messages: the capture
+	// would wait for it): fetched below, as before
+	if (EnvelopeLoaderSwitch() && (mOpenInfo->mMsgMailer != NULL) &&
+		!mOpenInfo->mMsgMailer->_get_mutex().is_locked_by_current_thread())
+	{
+		std::shared_ptr<CMboxEnvelopeLoader> loader = GetEnvelopeLoader();
+		if (loader)
+		{
+			std::exception_ptr failure;
+			switch (loader->RequestAndWait(msg_num, count, failure))
+			{
+			case CMboxEnvelopeLoader::eDone:
+			case CMboxEnvelopeLoader::eStopped:
+				return;
+			case CMboxEnvelopeLoader::eFailed:
+				// Reported already, thrown as FetchItems throws
+				if (failure)
+					std::rethrow_exception(failure);
+				return;
+			default:
+				break;
+			}
+
+			// The wait may have closed the mailbox
+			if (!IsFullOpen())
+				return;
+		}
+	}
+
 	// Task C0 (MULBERRY_TIMING_LOG): the envelopes fetched, and the time
 	timinglog::Scope timing("cache", "envelopes");
+
+	// The two halves around the fetch (task C4: the loader runs them around
+	// its capture)
+	SFetchPlan plan;
+	const bool fetch = PrepareFetch(msg_num, count, plan);
+	if (timinglog::Enabled())
+		timing.SetDetails(std::string("mailbox \"") + GetName().c_str() + "\": " + std::to_string(plan.mNums.size()) +
+			" fetched, " + std::to_string(GetNumberCached()) + " of " + std::to_string(GetNumberFound()) + " cached");
+	if (!fetch)
+		return;
+
+	try
+	{
+		// Debug switch MULBERRY_CAPTURE_REPLAY (task C3): the fetch
+		// stored, then parsed from the store, both here
+		if (CaptureReplaySwitch())
+			mOpenInfo->mMsgMailer->FetchItemsCaptured(plan.mNums, false, CMboxProtocol::eSummary);
+		else
+			mOpenInfo->mMsgMailer->FetchItems(plan.mNums, false, CMboxProtocol::eSummary);
+	}
+	catch(...)
+	{
+		CLOG_LOGCATCH(...);
+
+		FinishFetch(plan, true);
+
+		CLOG_LOGRETHROW;
+		throw;
+	}
+	FinishFetch(plan, false);
+
+} // CMbox::CacheMessage
+
+// What to fetch: the range around msg_num (or count messages from it), the
+// cache's high tide kept (messages uncached), empty caches created for the
+// messages to fetch.  False: nothing to fetch
+bool CMbox::PrepareFetch(unsigned long msg_num, unsigned long count, SFetchPlan& plan)
+{
+	plan.mNums.clear();
+	plan.mMsgs.clear();
+	if (!IsFullOpen())
+		return false;
 
 	// Check whether it exists already
 	CMessage* aMsg = GetMessage(msg_num);
@@ -2767,9 +2981,9 @@ void CMbox::CacheMessage(unsigned long msg_num,	unsigned long count)
 	}
 
 	// Determine range for caching - use sorted messages
-	ulvector fetch_nums;
+	ulvector& fetch_nums = plan.mNums;
 	ulvector sorted_nums;
-	std::vector<std::uintptr_t> fetch_msgs;	// The same messages by address, for the recovery
+	std::vector<std::uintptr_t>& fetch_msgs = plan.mMsgs;	// The same messages by address, for the recovery
 	fetch_nums.reserve(num_to_cache);	// Pre-allocate in case of large mbox
 	sorted_nums.reserve(num_to_cache);	// Pre-allocate in case of large mbox
 	fetch_msgs.reserve(num_to_cache);
@@ -2872,40 +3086,31 @@ void CMbox::CacheMessage(unsigned long msg_num,	unsigned long count)
 		}
 	}
 
-	// Now reload
-	if (timinglog::Enabled())
-		timing.SetDetails(std::string("mailbox \"") + GetName().c_str() + "\": " + std::to_string(fetch_nums.size()) +
-			" fetched, " + std::to_string(GetNumberCached()) + " of " + std::to_string(GetNumberFound()) + " cached");
-	if (fetch_nums.size())
+	return !fetch_nums.empty();
+
+} // CMbox::PrepareFetch
+
+// After the fetch of a plan: on failure the caches it left incomplete removed
+// (by object: the numbers are stale if the failed command brought an
+// EXPUNGE), on success the list re-sorted if sorted locally
+void CMbox::FinishFetch(const SFetchPlan& plan, bool failed)
+{
+	if (failed)
 	{
-		try
-		{
-			// Debug switch MULBERRY_CAPTURE_REPLAY (task C3): the fetch
-			// stored, then parsed from the store, both here
-			if (CaptureReplaySwitch())
-				mOpenInfo->mMsgMailer->FetchItemsCaptured(fetch_nums, false, CMboxProtocol::eSummary);
-			else
-				mOpenInfo->mMsgMailer->FetchItems(fetch_nums, false, CMboxProtocol::eSummary);
-		}
-		catch(...)
-		{
-			CLOG_LOGCATCH(...);
-
-			// Recover from failure to cache: by object, the numbers in
-			// fetch_nums are stale if the failed command brought an EXPUNGE
-			ValidateCaches(fetch_msgs);
-
-			CLOG_LOGRETHROW;
-			throw;
-		}
-		mOpenInfo->mSortedMessages->SortDirty();
-
-		// Resort if local sorting
-		if (!IsExternalSort())
-			SortMessages();
+		ValidateCaches(plan.mMsgs);
+		return;
 	}
 
-} // CMbox::CacheMessage
+	// The fetch may have closed the mailbox (its connection lost)
+	if (!IsFullOpen())
+		return;
+
+	mOpenInfo->mSortedMessages->SortDirty();
+
+	// Resort if local sorting
+	if (!IsExternalSort())
+		SortMessages();
+}
 
 // Force message into cache
 void CMbox::CacheMessage(const ulvector& nums, bool uids)

@@ -37,7 +37,11 @@
 
 #include <time.h>
 #include <cstdint>
+#include <memory>
 #include <vector>
+
+class CMboxEnvelopeLoader;
+class CMboxLoaderBackend;
 
 class CAttachment;
 class CIdentity;
@@ -99,6 +103,14 @@ protected:
 		
 		unsigned long		mPartialCount;				// Partial fetch count
 		unsigned long		mPartialStart;				// Partial fetch count
+
+		// The envelope loader (task C4), created on its first use; stopped by
+		// Close() before this is deleted.  Declared after its backend: it goes
+		// first.  mConnectionBroken: a batch aborted left the connection out of
+		// step, so Close() closes it instead of giving it back to the cache
+		std::unique_ptr<CMboxLoaderBackend>		mLoaderBackend;
+		std::shared_ptr<CMboxEnvelopeLoader>	mLoader;
+		bool				mConnectionBroken;
 
 		CMboxOpen();
 		~CMboxOpen();
@@ -539,6 +551,22 @@ public:
 	void	CacheMessage(unsigned long msg_num,				// Force message into cache
 							unsigned long count = 0);
 	void	CacheMessage(const ulvector& nums, bool uids);	// Force messages into cache
+
+	// CacheMessage(msg_num, count) in two halves around its fetch (task C4,
+	// ASYNC-HARMONIZATION-PLAN.md 10.10): main thread both
+	struct SFetchPlan
+	{
+		ulvector					mNums;		// the sequence numbers to fetch
+		std::vector<std::uintptr_t>	mMsgs;		// the same messages by address (recovery; never followed)
+	};
+	bool	PrepareFetch(unsigned long msg_num, unsigned long count, SFetchPlan& plan);	// false: nothing to fetch
+	void	FinishFetch(const SFetchPlan& plan, bool failed);
+
+	// The envelope loader of the open mailbox (main thread; created on first
+	// use; null when there is none: not open, not IMAP), and the connection
+	// left out of step by an aborted batch (closed at Close())
+	std::shared_ptr<CMboxEnvelopeLoader>	GetEnvelopeLoader();
+	void	MarkConnectionBroken();
 	void	CacheUIDs(const ulvector& nums);				// Force message UIDs into cache
 	void	UncacheMessages();								// Force messages out of cache
 	void	UncacheMessage(unsigned long msg_num);			// Force a message out of cache

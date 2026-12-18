@@ -23,6 +23,7 @@
 #include "CFilterManager.h"
 #include "CGetStringDialog.h"
 #include "CLog.h"
+#include "CTimingLog.h"
 #include "CMailAccountManager.h"
 #include "CMailboxInfoTable.h"
 #include "CMailboxTitleTable.h"
@@ -1201,8 +1202,21 @@ void CMailboxView::SetSortBy(int sort)
 	if (!mbox)
 		return;
 
+	// Task C0 (MULBERRY_TIMING_LOG): the sort asked from the window, its two
+	// steps (the envelopes it needs, the sort)
+	timinglog::Scope timing("sort", "window sort");
+	if (timinglog::Enabled())
+		timing.SetDetails("sort " + std::to_string(sort) + ", was " + std::to_string((int) mbox->GetSortBy()));
+	bool valid = false;
+	{
+		timinglog::Scope timing_valid("sort", "valid sort (envelopes)");
+		valid = mbox->ValidSort((ESortMessageBy) sort);
+		if (timinglog::Enabled())
+			timing_valid.SetDetails(valid ? "valid" : "not valid");
+	}
+
 	// Check that new sort method is valid
-	if (!mbox->ValidSort((ESortMessageBy) sort))
+	if (!valid)
 	{
 
 		// Put up alert
@@ -1239,7 +1253,15 @@ void CMailboxView::SetSortBy(int sort)
 	// Change sort method by sending message to table
 
 	// Look for change in list size due to sorting (threading may insert holes)
-	if (mbox->SortBy((ESortMessageBy) sort))
+	bool reset = false;
+	{
+		timinglog::Scope timing_sort("sort", "sort by");
+		reset = mbox->SortBy((ESortMessageBy) sort);
+		if (timinglog::Enabled())
+			timing_sort.SetDetails(std::string(reset ? "table reset" : "table refreshed") + ", now " +
+				std::to_string((int) mbox->GetSortBy()));
+	}
+	if (reset)
 		GetTable()->ResetTable();
 	else
 		FRAMEWORK_REFRESH_WINDOW(GetTable())

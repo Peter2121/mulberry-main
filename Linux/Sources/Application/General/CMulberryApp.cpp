@@ -80,6 +80,9 @@
 #include "CSpellPlugin.h"
 #include "CSplashScreen.h"
 #include "CStatusWindow.h"
+#include "CTimingLog.h"
+#include "CShutdownWindow.h"
+#include "CMboxEnvelopeLoader.h"
 #include "CStringOptionsMap.h"
 #include "CStringUtils.h"
 #include "CTaskQueue.h"
@@ -746,9 +749,13 @@ JBoolean CMulberryApp::Close()
 		CSMTPAccountManager::sSMTPAccountManager &&
 		CSMTPAccountManager::sSMTPAccountManager->PendingItems())
 	{
-		// Ask user
+		// Ask user (the quit cancelled: no "Shutting down...", which closing
+		// the main window may have shown, task C4)
 		if (CErrorHandler::PutCautionAlertRsrc(true, "Alerts::General::ReallyDisconnectSMTPHeldItems") == CErrorHandler::Cancel)
+		{
+			CShutdownWindow::Hide();
 			return kFalse;
+		}
 	}
 
 	// Try to clear out temp attachments
@@ -766,7 +773,10 @@ JBoolean CMulberryApp::Close()
 
 		// Display alert with list of open files
 		if (CErrorHandler::PutCautionAlertRsrcStr(true, "Alerts::General::ViewAttachmentsStillOpen", names) == CErrorHandler::Cancel)
+		{
+			CShutdownWindow::Hide();
 			return kFalse;
+		}
 	}
 
 	// Look for locked quit
@@ -777,6 +787,9 @@ JBoolean CMulberryApp::Close()
 			 !GetCurrentDisplay()->GetLatestKeyModifiers().meta() ||
 			 !GetCurrentDisplay()->GetLatestKeyModifiers().shift()) && AttemptClose())
 		{
+			// Not quitting but restarting: no "Shutting down..." (task C4)
+			CShutdownWindow::Hide();
+
 			bool done = false;
 			while(!done)
 			{
@@ -807,18 +820,47 @@ JBoolean CMulberryApp::Close()
 			return kFalse;
 		}
 	}
-	else if (!AttemptClose())
-		return kFalse;
+	else
+	{
+		// "Shutting down..." from now on (task C4): the windows' closing closes
+		// their mailboxes.  Their questions (a draft to save, a mailbox to
+		// expunge) come over it; the quit cancelled at one: hidden
+		CShutdownWindow::Show(this);
 
-	CloseDown();
+		// Task C0 (MULBERRY_TIMING_LOG): the quit's steps
+		timinglog::Scope timing("quit", "attempt close (windows)");
+		if (!AttemptClose())
+		{
+			CShutdownWindow::Hide();
+			return kFalse;
+		}
+	}
+
+	// Quitting for real (the questions answered): "Shutting down..." while
+	// batches finish, mailboxes close, connections log out (task C4); shown
+	// already but after the administrator's override of a locked quit
+	CShutdownWindow::Show(this);
+
+	{
+		timinglog::Scope timing("quit", "close down");
+		CloseDown();
+	}
 
 	// Work for the main thread or the application's scope: stopped and
 	// waited for (task H2)
-	mulberry::async::Shutdown();
+	{
+		timinglog::Scope timing("quit", "async shutdown");
+		mulberry::async::Shutdown();
+	}
 
 	// The OAuth2 token manager (task 3.3): a refresh still running is
 	// stopped (a sign-in waiting for the main thread sees it finished)
-	COAuth2Tokens::Stop();
+	{
+		timinglog::Scope timing("quit", "oauth2 stop");
+		COAuth2Tokens::Stop();
+	}
+
+	CShutdownWindow::Hide();
 
 	return JXApplication::Close();
 }
@@ -826,28 +868,55 @@ JBoolean CMulberryApp::Close()
 // Terminate
 bool CMulberryApp::AttemptClose()
 {
+	// The windows are closed from a copy of their list, without its lock: a
+	// close removes its window from the list (the loops over the list itself
+	// read past its end with two windows), and asks questions, saves a draft
+	// to its mailbox, closes a mailbox (dialogs, the network, events handled)
+	// while other threads may need the list.  A window already gone (closed by
+	// another one's close) is skipped
+
 	// Try to close drafts first, in case they reference mailbox/message items
 	{
-		cdmutexprotect<CLetterWindow::CLetterWindowList>::lock _lock(CLetterWindow::sLetterWindows);
-		for(CLetterWindow::CLetterWindowList::reverse_iterator riter = CLetterWindow::sLetterWindows->rbegin();
-				riter != CLetterWindow::sLetterWindows->rend(); riter++)
+		CLetterWindow::CLetterWindowList windows;
 		{
+			cdmutexprotect<CLetterWindow::CLetterWindowList>::lock _lock(CLetterWindow::sLetterWindows);
+			windows.assign(CLetterWindow::sLetterWindows->rbegin(), CLetterWindow::sLetterWindows->rend());
+		}
+		for (CLetterWindow* window : windows)
+		{
+			{
+				cdmutexprotect<CLetterWindow::CLetterWindowList>::lock _lock(CLetterWindow::sLetterWindows);
+				if (std::find(CLetterWindow::sLetterWindows->begin(), CLetterWindow::sLetterWindows->end(), window) ==
+						CLetterWindow::sLetterWindows->end())
+					continue;
+			}
+
 			// Check that close is allowed
-			if (!(*riter)->Close())
+			if (!window->Close())
 				return false;
 		}
 	}
 
 	// Try to close mailboxes first - do in reverse
 	{
-		cdmutexprotect<CMailboxWindow::CMailboxWindowList>::lock _lock(CMailboxWindow::sMboxWindows);
-		for(CMailboxWindow::CMailboxWindowList::reverse_iterator riter = CMailboxWindow::sMboxWindows->rbegin();
-				riter != CMailboxWindow::sMboxWindows->rend(); riter++)
+		CMailboxWindow::CMailboxWindowList windows;
 		{
+			cdmutexprotect<CMailboxWindow::CMailboxWindowList>::lock _lock(CMailboxWindow::sMboxWindows);
+			windows.assign(CMailboxWindow::sMboxWindows->rbegin(), CMailboxWindow::sMboxWindows->rend());
+		}
+		for (CMailboxWindow* window : windows)
+		{
+			{
+				cdmutexprotect<CMailboxWindow::CMailboxWindowList>::lock _lock(CMailboxWindow::sMboxWindows);
+				if (std::find(CMailboxWindow::sMboxWindows->begin(), CMailboxWindow::sMboxWindows->end(), window) ==
+						CMailboxWindow::sMboxWindows->end())
+					continue;
+			}
+
 			// Check that close is allowed
-			if ((*riter)->GetMailboxView()->TestClose())
+			if (window->GetMailboxView()->TestClose())
 				// Get document and close
-				FRAMEWORK_DELETE_WINDOW(*riter)
+				FRAMEWORK_DELETE_WINDOW(window)
 			else
 			{
 				return false;
@@ -946,6 +1015,12 @@ void CMulberryApp::CloseDown()
 	if (CStatusWindow::sStatusWindow)
 		CStatusWindow::sStatusWindow->SaveState();
 
+	// The envelope loaders first, and waited for (task C4): their batches use
+	// the connections the windows' mailboxes give back when they close; a
+	// batch running is left to finish (its connection's LOGOUT stays clean),
+	// aborted after 10 s or on the busy dialog's Cancel
+	CMboxEnvelopeLoader::StopAll(true);
+
 	// Destroy all here
 	CloseAllDocuments();
 
@@ -1012,6 +1087,16 @@ bool CMulberryApp::CloseAllDocuments()
 		JPtrArray<JXDirector>* subs = const_cast<JPtrArray<JXDirector>*>(list);
 
 		JXDirector* theDirector = subs->FirstElement();
+
+		// The "Shutting down..." window stays until the quit's end (task C4)
+		if (CShutdownWindow::Is(theDirector))
+		{
+			if (subs->GetElementCount() == 1)
+				return true;
+			subs->MoveElementToIndex(1, subs->GetElementCount());
+			continue;
+		}
+
 		if (!theDirector->Close())
 		{
 			return false;

@@ -39,6 +39,8 @@
 #include "templs.h"
 
 #include <atomic>
+#include <exception>
+#include <stop_token>
 #include <time.h>
 
 // Consts
@@ -64,6 +66,7 @@ class LStream;
 class CMboxProtocol : public CINETProtocol
 {
 	friend class CMbox;
+	friend class CMboxLoaderBackend;		// the envelope loader's view of a mailbox (task C4)
 	friend class CIMAPClient;
 	friend class CPOP3Client;
 	friend class CLocalClient;
@@ -453,6 +456,23 @@ protected:
 			void	FetchItemsCaptured(const ulvector& nums,
 									bool uids,
 									EFetchItems items);
+
+			// The envelope loader's (task C4, ASYNC-HARMONIZATION-PLAN.md
+			// 10.10).  I/O thread: the summary fetch of nums captured and
+			// queued, for mbox selected on this connection; the lock waited
+			// for while stop is not requested (30 s at most), then a stop
+			// aborts the connection.  0: nothing sent, 1: answer whole,
+			// 2: broken (the connection out of step)
+			int		FetchItemsCapture(const ulvector& nums,
+									const CMbox* mbox,
+									std::stop_token stop);
+			// Main thread: the queued answers replayed (only if the lock is
+			// free, unless must); false: the lock is busy
+			bool	ReplayCaptured(bool must, std::exception_ptr& failure);
+			// Main thread: the queued answers dropped (the mailbox closes)
+			void	DropCaptured();
+			// Any thread: answers captured and not replayed yet
+			bool	HasCapturedAnswers() const;
 			void	ReadHeaders(const ulvector& nums,
 									bool uids,
 									const cdstring& hdrs);	// Get messages header text from server

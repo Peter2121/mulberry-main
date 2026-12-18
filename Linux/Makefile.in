@@ -205,6 +205,7 @@ OBJS = \
 	Sources/Application/Status/CProgress$O \
 	Sources/Application/Status/CStatusWindow$O \
 	Sources/Application/Status/CCancelDialog$O \
+	Sources/Application/Status/CShutdownWindow$O \
 	Sources/Application/Status/CVisualProgress$O \
 	Sources/Application/Three_Pane/C3PaneWindow$O \
 	Sources/Application/Three_Pane/C3PaneMailboxToolbar$O \
@@ -616,6 +617,7 @@ OBJS = \
 	../Sources_Common/Mail/Mailbox/CTreeNode$O \
 	../Sources_Common/Mail/Mailbox/CMbox$O \
 	../Sources_Common/Mail/Mailbox/CMboxConnector$O \
+	../Sources_Common/Mail/Mailbox/CMboxEnvelopeLoader$O \
 	../Sources_Common/Mail/Mailbox/CMboxList$O \
 	../Sources_Common/Mail/Mailbox/CMboxRef$O \
 	../Sources_Common/Mail/Mailbox/CMboxRefList$O \
@@ -1033,7 +1035,7 @@ clean:
 		$(STORE_CHOICE_TEST) $(MX_TEST) $(ASYNC_TEST) $(OAUTH2_PROVIDERS_TEST) \
 		$(OAUTH2_ACCOUNT_CLIENT_TEST) $(OAUTH2_CLIENT_SECRETS_TEST) $(OAUTH2_MANAGER_TEST) \
 		$(OAUTH2_SIGN_IN_TEST) $(OAUTH2_SECRET_MOVE_TEST) $(TEXT_INPUT_TEST) $(OAUTH2_BEARER_TEST) $(HTTP_ERROR_BODY_TEST) \
-		$(OAUTH2_ERROR_ADVICE_TEST) $(SECRET_SCAN_TEST) $(STORED_ANSWER_TEST) $(XPM_GENERATORS) *~
+		$(OAUTH2_ERROR_ADVICE_TEST) $(SECRET_SCAN_TEST) $(STORED_ANSWER_TEST) $(MBOX_LOADER_TEST) $(XPM_GENERATORS) *~
 
 #
 # Tests of the keyring file (CKeyringFile, OAUTH2-PLAN.md task 2.3): built
@@ -1330,10 +1332,25 @@ $(STORED_ANSWER_TEST): $(STORED_ANSWER_SOURCES) ../Sources_Common/Mail/INET_Clie
 check-stored-answer: $(STORED_ANSWER_TEST)
 	./$(STORED_ANSWER_TEST)
 
+#
+# The envelope loader with a fake mailbox and connection (CMboxEnvelopeLoader,
+# ASYNC-HARMONIZATION-PLAN.md 10.10, task C4; no Mulberry or GUI dependencies)
+#
+MBOX_LOADER_TEST = mbox-loader-test$E
+MBOX_LOADER_SOURCES = ../Sources_Common/Mail/Mailbox/Tests/CMboxEnvelopeLoaderTest.cpp \
+	../Sources_Common/Mail/Mailbox/CMboxEnvelopeLoader.cpp $(ASYNC_SOURCES)
+
+$(MBOX_LOADER_TEST): $(MBOX_LOADER_SOURCES) ../Sources_Common/Mail/Mailbox/CMboxEnvelopeLoader.h $(ASYNC_HEADERS)
+	$(CXX) @CXXFLAGS@ -Wall -Wextra $(MX_CPPFLAGS) -I../Sources_Common/Mail/Mailbox -o $@ $(MBOX_LOADER_SOURCES) \
+		-lpthread @OAUTH2_TOOL_LIBS@
+
+check-mbox-loader: $(MBOX_LOADER_TEST)
+	./$(MBOX_LOADER_TEST)
+
 check: check-keyring check-store-choice check-secret-service check-mx-execution check-async check-oauth2-providers \
 	check-oauth2-account-client check-oauth2-client-secrets check-oauth2-manager check-oauth2-sign-in \
 	check-oauth2-secret-move check-text-input check-oauth2-bearer check-http-error-body \
-	check-oauth2-error-advice check-secret-scan check-stored-answer
+	check-oauth2-error-advice check-secret-scan check-stored-answer check-mbox-loader
 
 distclean:
 	-$(MAKE) clean

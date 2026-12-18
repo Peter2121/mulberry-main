@@ -25,6 +25,7 @@
 #include "CMailControl.h"
 
 #include "MainThread.h"
+#include "CTimingLog.h"
 
 #include "CActionManager.h"
 #include "CAdbkProtocol.h"
@@ -2113,6 +2114,9 @@ void CMailControl::WaitRunningTasks(const std::function<bool()>& done)
 		return;
 	}
 
+	// Task C0 (MULBERRY_TIMING_LOG): how long the main thread waited
+	timinglog::Scope timing("wait", "running tasks");
+
 	// A busy operation as cdmutex's wait is: the busy dialog after a few
 	// seconds, its Cancel stopping the others (sCancelOthers)
 	CBusyContext busy;
@@ -2135,6 +2139,7 @@ void CMailControl::WaitRunningTasks(const std::function<bool()>& done)
 		ProcessBusy(&busy);
 		if (done())
 			break;
+
 		std::this_thread::sleep_for(std::chrono::milliseconds(20));
 	}
 }
