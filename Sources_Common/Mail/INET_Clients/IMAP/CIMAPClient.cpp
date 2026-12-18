@@ -5779,9 +5779,19 @@ void CIMAPClient::IMAPParseEnvelope(char** txt)
 		// Always delete date
 		delete date;
 
-		// Warning this will have left a message without an envelope - dangerous must delete from cache
+		// Warning this will have left a message without an envelope - dangerous must delete from cache.
+		// The message in the mailbox (an attached message's envelope: its owner), found by object:
+		// its number is stale after an EXPUNGE earlier in the same answer (renumbered after the
+		// command), which picked another message (its windows closed) or ran off the list.
+		// mCurrent_msg and its owners are alive: set from the list for this FETCH line
 		if (mCurrent_msg && mCurrent_msg->IsCached())
-			GetCurrentMbox()->UncacheMessage(mCurrent_msg->GetMessageNumber());
+		{
+			CMessage* top = mCurrent_msg;
+			while (top->GetOwner())
+				top = top->GetOwner();
+			if (top->GetMbox())
+				top->GetMbox()->UncacheMessageObject(top);
+		}
 		mCurrent_msg = NULL;
 
 		// Throw up

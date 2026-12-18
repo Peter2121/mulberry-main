@@ -1104,13 +1104,34 @@ judged harmless: threads writing the same log stream both reset its width
   number is stale (renumbering comes later) and can name another message or
   be out of range. Fix: uncache the message object itself. S.
 
+**Both fixed 2026-12-18**, with a third of the same kind found meanwhile:
+the number-based `CMbox::CacheMessage(msg_num, count)` (the mailbox list's)
+recovered with the numbers taken before the fetch, stale if the failed
+command brought an `EXPUNGE`.
+- Both `CacheMessage` recoveries now go through `CMbox::ValidateCaches`:
+  the messages to fetch are kept by address as numbers (`uintptr_t`, never
+  used as pointers: an `EXPUNGE` may delete some), and after a failure only
+  those still in the mailbox's list are validated. `ValidateCache` keeps its
+  semantics (it drops only incomplete caches, which no window shows; it
+  changes no list). With UIDs, the messages found by UID after the failure
+  are validated too.
+- The envelope parser's error path follows the owners up from the current
+  message (an attached message's envelope: its owner, as the number meant)
+  and calls `CMbox::UncacheMessageObject`, which finds it in the list by
+  object and does what `UncacheMessage(number)` does (its windows closed,
+  its cache dropped), or nothing if it is not there.
+- Unchanged: a sub-message whose envelope fails to parse is not deleted (an
+  existing leak on a rare error). No automatic test: these paths need a
+  server error at a given moment (a scripted IMAP server, considered for C3,
+  could play them).
+
 #### Order
 
 1. R1–R4 and R10: small, and live through C1 or the preferences dialog.
    **Done 2026-12-17** (R4 and R10: the parts not waiting for B5); R16 the
    same day.
 2. R8, R11–R15 and the two bugs, in any order. R8 and R11–R15 **done
-   2026-12-17**; the two bugs to do. R17 is not fixed now (decided
+   2026-12-17**; the two bugs **done 2026-12-18** (with a third, see above). R17 is not fixed now (decided
    2026-12-17); it is done with B5.
 3. Then B2–B4 and C3–C4 as planned; B1.x and C2.x are done inside them.
 4. R5 with R6, R7 and R9 (postponed, risk accepted 2026-12-17): when the

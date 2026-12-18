@@ -36,6 +36,8 @@
 #include "templs.h"
 
 #include <time.h>
+#include <cstdint>
+#include <vector>
 
 class CAttachment;
 class CIdentity;
@@ -540,6 +542,8 @@ public:
 	void	CacheUIDs(const ulvector& nums);				// Force message UIDs into cache
 	void	UncacheMessages();								// Force messages out of cache
 	void	UncacheMessage(unsigned long msg_num);			// Force a message out of cache
+	void	UncacheMessageObject(const CMessage* msg);		// The same, found by object (a live one): its number
+															// may be stale (renumbered after a command)
 	void	LoadMessages();									// Load messages from server
 
 	void	SearchCount(unsigned long start, unsigned long ctr);	// Search for unsee/deleted to ensure counts are up to date
@@ -709,6 +713,12 @@ public:
 protected:
 	virtual CMessage* CreateMessage();							// Create message suitable for this mailbox
 			void	DiscardMessages();							// Drop all cached messages before reloading them
+
+			// After a failed fetch: the caches it left incomplete removed (ValidateCache), for
+			// the messages given by address, taken before the fetch.  Only those still in the
+			// list are touched: an EXPUNGE processed with the failed command may have deleted
+			// some, so the addresses are kept as numbers and never used as pointers
+			void	ValidateCaches(const std::vector<std::uintptr_t>& msgs);
 };
 
 #endif

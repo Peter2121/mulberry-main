@@ -2749,8 +2749,10 @@ void CMbox::CacheMessage(unsigned long msg_num,	unsigned long count)
 	// Determine range for caching - use sorted messages
 	ulvector fetch_nums;
 	ulvector sorted_nums;
+	std::vector<std::uintptr_t> fetch_msgs;	// The same messages by address, for the recovery
 	fetch_nums.reserve(num_to_cache);	// Pre-allocate in case of large mbox
 	sorted_nums.reserve(num_to_cache);	// Pre-allocate in case of large mbox
+	fetch_msgs.reserve(num_to_cache);
 	for(unsigned long num = start_msg; (num < start_msg + num_to_cache) && (num <= cache_end); num++)
 	{
 		// Check if message already cached and add to list if not
@@ -2759,6 +2761,7 @@ void CMbox::CacheMessage(unsigned long msg_num,	unsigned long count)
 		{
 			fetch_nums.push_back(aMsg->GetMessageNumber());
 			sorted_nums.push_back(num);
+			fetch_msgs.push_back(reinterpret_cast<std::uintptr_t>(aMsg));
 		}
 	}
 
@@ -2774,6 +2777,7 @@ void CMbox::CacheMessage(unsigned long msg_num,	unsigned long count)
 			{
 				fetch_nums.insert(fetch_nums.begin(), aMsg->GetMessageNumber());
 				sorted_nums.insert(sorted_nums.begin(), num);
+				fetch_msgs.push_back(reinterpret_cast<std::uintptr_t>(aMsg));
 			}
 		}
 	}
@@ -2862,16 +2866,9 @@ void CMbox::CacheMessage(unsigned long msg_num,	unsigned long count)
 		{
 			CLOG_LOGCATCH(...);
 
-			// Recover from failure to cache
-			if (IsFullOpen())
-			{
-				for(ulvector::const_iterator iter = fetch_nums.begin(); iter != fetch_nums.end(); iter++)
-				{
-					CMessage* msg = GetMessage(*iter);
-					if (msg)
-						msg->ValidateCache();
-				}
-			}
+			// Recover from failure to cache: by object, the numbers in
+			// fetch_nums are stale if the failed command brought an EXPUNGE
+			ValidateCaches(fetch_msgs);
 
 			CLOG_LOGRETHROW;
 			throw;
@@ -2889,13 +2886,18 @@ void CMbox::CacheMessage(unsigned long msg_num,	unsigned long count)
 void CMbox::CacheMessage(const ulvector& nums, bool uids)
 {
 	ulvector actual_nums;
-	
+	std::vector<std::uintptr_t> actual_msgs;	// The messages found, by address, for the recovery
+
 	// Only bother with ones that are not cached
 	for(ulvector::const_iterator iter = nums.begin(); iter != nums.end(); iter++)
 	{
 		CMessage* msg = uids ? GetMessageUID(*iter) : GetMessage(*iter);
 		if (!msg || msg->CacheMessage())
+		{
 			actual_nums.push_back(*iter);
+			if (msg)
+				actual_msgs.push_back(reinterpret_cast<std::uintptr_t>(msg));
+		}
 	}
 
 	// Now reload
@@ -2909,12 +2911,19 @@ void CMbox::CacheMessage(const ulvector& nums, bool uids)
 		{
 			CLOG_LOGCATCH(...);
 
-			// Recover from failure to cache
-			for(ulvector::const_iterator iter = actual_nums.begin(); iter != actual_nums.end(); iter++)
+			// Recover from failure to cache: by object (GetMessage took the
+			// UIDs for numbers, and numbers are stale after an EXPUNGE); with
+			// UIDs, also the messages found by UID now (a UID unknown before
+			// may have come with the failed command)
+			ValidateCaches(actual_msgs);
+			if (uids && IsFullOpen())
 			{
-				CMessage* msg = GetMessage(*iter);
-				if (msg)
-					msg->ValidateCache();
+				for(ulvector::const_iterator iter = actual_nums.begin(); iter != actual_nums.end(); iter++)
+				{
+					CMessage* msg = GetMessageUID(*iter);
+					if (msg)
+						msg->ValidateCache();
+				}
 			}
 			
 			CLOG_LOGRETHROW;
@@ -2976,6 +2985,43 @@ void CMbox::UncacheMessage(unsigned long msg_num)
 	}
 
 } // CMbox::UncacheMessage
+
+// Force a message from cache, found by object (it must be alive: only compared
+// with the list, and not touched if not in it)
+void CMbox::UncacheMessageObject(const CMessage* msg)
+{
+	// Must have message list
+	if (!IsFullOpen() || (msg == NULL))
+		return;
+
+	CMessageList::iterator found = std::find(mOpenInfo->mMessages->begin(), mOpenInfo->mMessages->end(), msg);
+	if (found == mOpenInfo->mMessages->end())
+		return;
+
+	CMessage* aMsg = *found;
+	if (aMsg->IsCached())
+	{
+		// Must remove any window
+		CMailControl::MessageRemoved(aMsg);
+		aMsg->UncacheMessage();
+	}
+}
+
+void CMbox::ValidateCaches(const std::vector<std::uintptr_t>& msgs)
+{
+	if (!IsFullOpen() || msgs.empty())
+		return;
+
+	// The list's messages are alive; an address from msgs is only compared.
+	// ValidateCache changes no list (UncachedMessage only counts)
+	std::vector<std::uintptr_t> wanted(msgs);
+	std::sort(wanted.begin(), wanted.end());
+	for(CMessageList::iterator iter = mOpenInfo->mMessages->begin(); iter != mOpenInfo->mMessages->end(); iter++)
+	{
+		if (std::binary_search(wanted.begin(), wanted.end(), reinterpret_cast<std::uintptr_t>(*iter)))
+			(*iter)->ValidateCache();
+	}
+}
 
 // Load messages from server
 void CMbox::LoadMessages()
