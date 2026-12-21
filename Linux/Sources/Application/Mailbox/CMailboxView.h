@@ -23,6 +23,7 @@
 #include "CTableView.h"
 
 #include "CMailboxTable.h"
+#include "CMbox.h"
 #include "CMailboxTitleTable.h"
 #include "CMessageView.h"
 
@@ -138,6 +139,13 @@ public:
 	static CMailboxView*	FindView(const CMbox* mbox);	// Find the corresponding window
 	static unsigned long	CountViews(const CMbox* mbox);	// Count how many views have the mailbox open
 	static bool	ViewExists(const CMailboxView* wnd);		// Check for window
+
+	// A sort's background load (task C5, ASYNC-HARMONIZATION-PLAN.md 10.11):
+	// its notifications handled here (CMbox's hook, installed once by the
+	// application): the rows redrawn, the sort applied with each view's
+	// selection kept, the status line
+	static void	InstallSortLoadNotify();
+	static void	SortLoadEvent(CMbox* mbox, CMbox::ESortLoadEvent event);
 
 	virtual void	ListenTo_Message(long msg, void* param);
 

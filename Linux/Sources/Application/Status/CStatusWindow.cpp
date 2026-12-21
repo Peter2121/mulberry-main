@@ -297,6 +297,19 @@ void CStatusWindow::SetIMAPStatusStr(const cdstring& str)
 		C3PaneWindow::s3PaneWindow->SetStatus(str);
 }
 
+// Set IMAP status text, from any thread (as SetIMAPStatus, without a
+// resource: a text composed by the caller)
+void CStatusWindow::SetIMAPStatusText(const cdstring& str)
+{
+	if (sStatusLock && !sChangeOnce)
+		return;
+	sChangeOnce = false;
+
+	// Change status using task in case of call from worker thread
+	CIMAPStatusTask* task = new CIMAPStatusTask(str);
+	task->Go();
+}
+
 // Set IMAP status string
 void CStatusWindow::SetIMAPStatus(const char* rsrcid)
 {

@@ -27,6 +27,8 @@
 	<string id="Status::INET::StartTLS">TLS Negotiation...</string>
 	<string id="Status::IMAP::Selecting">Selecting mailbox...</string>
 	<string id="Status::IMAP::Fetching">Fetching message information...</string>
+	<string id="Status::Mailbox::SortingBy">Sorting %s by %s...</string>
+	<string id="Status::Mailbox::SortingStopped">Sorting stopped</string>
 	<string id="Status::IMAP::Expunging">Expunging mailbox...</string>
 	<string id="Status::IMAP::Creating">Creating mailbox...</string>
 	<string id="Status::IMAP::DeletingMbox">Deleting mailbox...</string>

@@ -2874,7 +2874,19 @@ void CMboxProtocol::FetchItemsCaptured(const ulvector& nums, bool uids, EFetchIt
 		std::rethrow_exception(failure);
 }
 
-int CMboxProtocol::FetchItemsCapture(const ulvector& nums, const CMbox* mbox, std::stop_token stop)
+int CMboxProtocol::FetchItemsCapture(const ulvector& nums, const CMbox* mbox, const cdstring& status, std::stop_token stop)
+{
+	return CaptureForMbox(mbox, status, stop, [this, &nums]() { mClient->_FetchItems(nums, false, eSummary, false); });
+}
+
+int CMboxProtocol::ReadHeadersCapture(const ulvector& nums, const CMbox* mbox, const cdstring& hdrs, const cdstring& status,
+										std::stop_token stop)
+{
+	return CaptureForMbox(mbox, status, stop, [this, &nums, &hdrs]() { mClient->_ReadHeaders(nums, false, hdrs); });
+}
+
+int CMboxProtocol::CaptureForMbox(const CMbox* mbox, const cdstring& status, std::stop_token stop,
+									const std::function<void()>& command)
 {
 	// The lock waited for while not stopped: cdmutex's own wait (off the main
 	// thread) cannot be stopped and gives up only after 30 s, and the main
@@ -2903,8 +2915,13 @@ int CMboxProtocol::FetchItemsCapture(const ulvector& nums, const CMbox* mbox, st
 	// progress ends with an error)
 	std::stop_callback abort(stop, [this]() { Abort(true, false); });
 
+	// The status shown for its commands (a sort's background load: task C5),
+	// set under the lock (no other thread uses the client meanwhile)
 	CINETClient::CCapturedAnswers answers;
-	mClient->INETCapture(answers, [this, &nums]() { mClient->_FetchItems(nums, false, eSummary, false); });
+	{
+		CINETClient::StINETStatusText status_text(mClient, status);
+		mClient->INETCapture(answers, command);
+	}
 
 	// Whole when the command's answer reached its tagged line
 	const bool whole = !answers.empty() && !answers.back().mSendError && answers.back().mAnswer &&

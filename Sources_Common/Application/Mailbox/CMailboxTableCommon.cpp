@@ -1403,7 +1403,7 @@ void CMailboxTable::ResetSelection(bool scroll)
 		// Scroll to first cell found - put halfway up table if no caching will occur
 		if (scroll && first_row)
 			ScrollToRow(first_row - TABLE_ROW_ADJUST, false, false,
-						GetMbox()->ValidSort(GetMbox()->GetSortBy()) ? eScroll_Center : eScroll_Bottom);
+						GetMbox()->SortReadyForDisplay(GetMbox()->GetSortBy()) ? eScroll_Center : eScroll_Bottom);
 	}
 
 	mSelectionPreserved = false;

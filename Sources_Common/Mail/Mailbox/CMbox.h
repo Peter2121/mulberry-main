@@ -37,6 +37,7 @@
 
 #include <time.h>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -60,6 +61,10 @@ public:
 	typedef cdomutex<CMbox> mbox_mutex;						// Mailbox mutex type
 	typedef cdomutex<CMbox>::lock_cdomutex mbox_lock;		// Mailbox mutex lock type
 	typedef cdomutex<CMbox>::trylock_cdomutex mbox_trylock;	// Mailbox mutex try lock type
+
+	// A sort's background load (task C5): its job and target sort; defined in
+	// CMbox.cpp
+	struct SSortLoad;
 	static mbox_mutex	_smutex;							// Used for multithreaded locks
 
 	// RFC 6154 / RFC 8457 Special-Use attributes
@@ -111,6 +116,11 @@ protected:
 		std::unique_ptr<CMboxLoaderBackend>		mLoaderBackend;
 		std::shared_ptr<CMboxEnvelopeLoader>	mLoader;
 		bool				mConnectionBroken;
+
+		// A sort's background load (task C5), created on its first use; its
+		// notifications hold a weak pointer to it (gone with this open state,
+		// however it is deleted)
+		std::shared_ptr<SSortLoad>				mSortLoad;
 
 		CMboxOpen();
 		~CMboxOpen();
@@ -458,6 +468,63 @@ public:
 				{ return mOpenInfo ? mOpenInfo->mSortBy : cSortMessageNumber; }
 	bool	ValidSort(ESortMessageBy sort_by);				// Determine if sorting is valid
 
+	// Sorting with a background load (task C5, ASYNC-HARMONIZATION-PLAN.md
+	// 10.11), main thread.  IsSortReady: what ValidSort answers, without its
+	// fetch (exact counts: true only with every envelope here, and for a local
+	// thread sort every References).  PrepareSort, for a sort asked: ready
+	// (sort now; a load for another sort stopped), loading (a load started or
+	// retargeted: the sort is applied at its end), or ask (more missing than
+	// the sort-cache preference: the view asks; full: the user chose to fetch
+	// everything).  Without the envelope loader: ValidSort and CacheAllMessages
+	// as before
+	enum ESortPrepare
+	{
+		eSortReady,
+		eSortLoading,
+		eSortAsk
+	};
+	bool	IsSortReady(ESortMessageBy sort_by) const;
+	ESortPrepare	PrepareSort(ESortMessageBy sort_by, bool full = false);
+	bool	IsSortLoading() const;							// any thread (the mail check's LoadMessages)
+	ESortMessageBy	GetPendingSort() const;					// the target while loading, else the sort
+	void	StopSortLoad();									// no target applied; eSortLoadReplaced posted
+
+	// The envelope loader in use for this mailbox (the switch, IMAP, fully
+	// open, the main thread); no loader created
+	bool	UsesEnvelopeLoader() const;
+	bool	CanHaveEnvelopeLoader() const;					// the same but the switch
+
+	// For the scroll decisions of the views: IsSortReady with the envelope
+	// loader (no fetch from a scroll), ValidSort without it (as before)
+	bool	SortReadyForDisplay(ESortMessageBy sort_by);
+
+	// The status text of the running load: "Sorting INBOX by Thread..."
+	cdstring	GetSortLoadStatus() const;
+
+	// While a load runs the list is not re-sorted (its rows, and the
+	// selection with them, keep their place); at its end: the target sort to
+	// apply, or (stopped, failed, replaced) the current sort to apply again.
+	// Done by the views (the selection kept around it: eSortLoadReady,
+	// eSortLoadStopped, eSortLoadFailed), else by the mailbox after its
+	// notification; true: something applied
+	bool	ApplyLoadedSort();
+
+	// The views' hook (set once by the application; no view in the mail
+	// core), called on the main thread, outside any load call: a batch done
+	// (rows to redraw), the load done (the target sort to apply), stopped
+	// (the loader stopped with the mailbox open), failed (reported already),
+	// or replaced (another sort chosen: the view sorts at once)
+	enum ESortLoadEvent
+	{
+		eSortLoadBatch,
+		eSortLoadReady,
+		eSortLoadStopped,
+		eSortLoadFailed,
+		eSortLoadReplaced
+	};
+	typedef std::function<void(CMbox* mbox, ESortLoadEvent event)> SortLoadNotify;
+	static void	SetSortLoadNotify(SortLoadNotify notify);
+
 	void	ShowBy(EShowMessageBy show_by);					// Set sorting method
 	EShowMessageBy GetShowBy() const						// Get sorting method
 				{ return mOpenInfo ? mOpenInfo->mShowBy : cShowMessageAscending; }
@@ -561,6 +628,21 @@ public:
 	};
 	bool	PrepareFetch(unsigned long msg_num, unsigned long count, SFetchPlan& plan);	// false: nothing to fetch
 	void	FinishFetch(const SFetchPlan& plan, bool failed);
+
+	// A background load's batches (task C5, ASYNC-HARMONIZATION-PLAN.md
+	// 10.11), main thread: up to count messages missing their envelopes
+	// (those of the matched set in a matched view) or their References (those
+	// with an envelope), from the newest; cursor: how many were looked at
+	// from the end (0: a pass starts).  Envelopes: their caches created, as
+	// PrepareFetch does (never uncaching others); References: a header already
+	// here used at once.  False: none left in this pass
+	bool	PrepareLoadEnvelopes(unsigned long& cursor, unsigned long count, SFetchPlan& plan);
+	bool	PrepareLoadReferences(unsigned long& cursor, unsigned long count, SFetchPlan& plan);
+	unsigned long	CountMissingEnvelopes() const;
+	unsigned long	CountMissingReferences() const;
+	// After a References batch: their header (fetched for References only)
+	// copied into the envelope and dropped; failed: only for those it reached
+	void	FinishReferences(const SFetchPlan& plan, bool failed);
 
 	// The envelope loader of the open mailbox (main thread; created on first
 	// use; null when there is none: not open, not IMAP), and the connection

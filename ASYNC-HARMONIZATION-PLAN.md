@@ -907,8 +907,8 @@ are C3–C9 below, in the new order.
 | **C1c** | Found in a live test 2026-12-14: an account set to log on at start failed with "The connection to the server has been terminated..." (the network not up yet after the boot) and stayed logged off, as did another one. **Done 2026-12-14:** `Sources_Common/Mail/Control/CLogonRetry` (no GUI). A start (mail, calendar, contacts, web calendars) failing for a network reason (TCP failure or timeout, no route, refused, reset, name lookup "try again", an OAuth2 token request without network) shows no alert: the status line says it, the start is tried again after 30 s, 1, 2, then every 5 min, 30 min in all, from `CMailControl::SpendTime`; the last try shows the usual alert. A mail account's retry also does what follows a start (mailboxes opened at login, its 3-pane tabs saved at the last quit). Other failures are shown at once, as before. The retry's logon runs on the main thread, as the first one: section 9 moves it. Debug switch `MULBERRY_LOGON_RETRY_SCALE=n` divides the pauses (tests) | with the network off at start, no alert; the accounts log on by themselves when it comes back |
 | **C2** | Audit of the state a fetch changes (10.3), with section 9's B1 (was C1). **Audit done 2026-12-17 (10.7):** races existing today (R1–R17, reachable through the mail-check thread, C1's logons or the preferences dialog), the C2 items, two existing bugs; R1–R3, R8, R11–R16 done, R4 and R10 in part (2026-12-17), the other fixes to do | every item fixed or shown safe |
 | **C3** | `IFetchSink` in `CIMAPClient` (was C2): the mailbox sink (today's behaviour, unchanged) and a detached result; `UID FETCH` by UID; untagged responses kept in the result. **Analysis done 2026-12-18 (10.8):** UIDs are unknown before the fetch, and literals are read in the middle of parsing; a third design, capture on the I/O thread and replay through the unchanged parser on the main thread, recommended; the parse share measured the same day (0.5 s of 6.9 s, 0.05 s of 7.8 s). **Design C decided 2026-12-18; detailed design in 10.9; steps 1–4 done the same day** (capture and replay, the debug switch; the live check with the switch to do) | the IMAP tests and a fetch into a detached result from a recorded session give the same messages |
-| **C4** | `CMboxEnvelopeLoader` (was C3): queue, coalescing, I/O context, scope and stop, install on the main thread, broadcast. **Detailed design 2026-12-18 (10.10)**, with closing and quitting during long fetches and sorts (loaders stopped and waited for before mailboxes, connections and accounts close; a running batch left to finish so `LOGOUT` stays clean, aborted after 10 s or on Cancel). **Steps 1–5 done 2026-12-18**, with a "Shutting down..." window during the quit; the live check with `MULBERRY_ENVELOPE_LOADER=1` to do | tests without network (a fake client): order, coalescing, a mailbox closed during a fetch, an expunge arriving with a fetch |
-| **C5** | Sorting and threading in the background (was C6, first part): the fetches of `CacheAllMessages` and of local threading through the loader, with progress and Stop; the list sorted when they end | sorting or threading the 8,066-message INBOX leaves the window usable |
+| **C4** | `CMboxEnvelopeLoader` (was C3): queue, coalescing, I/O context, scope and stop, install on the main thread, broadcast. **Detailed design 2026-12-18 (10.10)**, with closing and quitting during long fetches and sorts (loaders stopped and waited for before mailboxes, connections and accounts close; a running batch left to finish so `LOGOUT` stays clean, aborted after 10 s or on Cancel). **Steps 1–5 done 2026-12-18**, with a "Shutting down..." window during the quit; **live check with `MULBERRY_ENVELOPE_LOADER=1` done 2026-12-19** (timings equal or better than the synchronous fetch; the drafts' save on close fixed on the way) | tests without network (a fake client): order, coalescing, a mailbox closed during a fetch, an expunge arriving with a fetch |
+| **C5** | Sorting and threading in the background (was C6, first part): the fetches of `CacheAllMessages` and of local threading through the loader, with progress and Stop; the list sorted when they end. **Analysis and decisions 2026-12-19 (10.11)** | sorting or threading the 8,066-message INBOX leaves the window usable |
 | **C6** | `CMailboxTable::DrawRow` (was C4): placeholders, one request per redraw, redraw on the broadcast; the synchronous `GetCacheMessage` gone from drawing | the checks of 10.5 |
 | **C7** | Main-thread users of a message not yet fetched (open, reply, flag) go through the loader (was C5) | no envelope fetch left on the main thread (C0's log) |
 | **C8** | The mailbox's `SELECT` and first load through the loader too (was C6, second part) | no fetch of the opening on the main thread |
@@ -1624,6 +1624,364 @@ closing a mailbox and quitting during a long sort, logging off.
   by the test, and in the app once the window stays usable during fetches
   (C6) and sorts (C5). The switch `MULBERRY_ENVELOPE_LOADER=1` checks the
   phases live.
+
+### 10.11 C5 analysis: sorting and threading in the background (2026-12-19)
+
+#### What freezes today (measured 2026-12-18, Gmail INBOX, 7,277 messages)
+
+- **A local sort needing every envelope**, 5–7 s: `CMailboxView::SetSortBy`
+  calls `CMbox::ValidSort`, which is not a pure check. When the messages
+  missing are no more than the sort-cache preference (`GetSortCache`), it
+  runs `CacheAllMessages` (one `FETCH` of all of them) and returns true;
+  otherwise the view asks "Full sort / Current sort / Cancel" (Full:
+  `CacheAllMessages`). Then `SortBy` → `ReSort`.
+- **Local threading**, 8 s more: `ReSort` for Thread without server
+  threading (Gmail has neither `SORT` nor `THREAD`) calls `LoadReferences`:
+  one `ReadHeaders(References)` (`FETCH … BODY.PEEK[HEADER.FIELDS
+  (References)]`) for every message without them, then copies the header
+  into the envelope and drops the header.
+- **Where it starts:** a click on a column header, and the opening, where
+  `CMailboxInfoView::SetMbox` → `ResetState` restores the saved sort
+  (`SetSortBy`, the log's "sort 9, was 12"), then `InitPos` (scroll to the
+  first message). The Mailbox menu's Cache All (`OnMailboxCacheAll`) is the
+  same fetch.
+- **Not in C5:** `ValidSort`'s other callers only choose how to scroll
+  (`InitPos`, next unseen, go to message: they could fetch too, but the sort
+  was made valid before); `LoadMessages` on new mail (`!ValidSort` →
+  `CacheAllMessages`: the new messages only, and maybe on the mail-check
+  thread); `CSMTPSender` (a local mailbox); a server `SORT` or `THREAD`
+  (Dovecot: one fast command, synchronous as today).
+
+#### Facts that shape the design
+
+1. **The connection's lock.** A batch holds it while the server answers. A
+   main-thread command on that connection (opening, flagging, moving a
+   message) waits for it in `cdmutex`, which handles only redraws and gives
+   up after 30 s with an error. A fetch of all envelopes or References may
+   last longer than that on a slow server: the job must go in **batches**,
+   the lock free between them.
+2. **One capture at a time** (10.9): the next batch is sent after the
+   previous one's replay on the main thread. A main-thread command between
+   two batches replays the waiting answer first (`INETStartSend`), so the
+   server's order is kept.
+3. **`ReadHeaders` can be captured** like the envelope fetch (an ordinary
+   command; the headers parsed at the replay into the messages).
+4. **The pre-created caches** (C2.3): `PrepareFetch` creates empty caches
+   for the messages it is about to fetch. Per message, `IsFullyCached()`
+   needs a real envelope and body, so drawing never shows such a row as
+   fetched. But the mailbox's `FullyCached()` compares counts and turns true
+   while the last batch is in flight: "sort ready" must also mean "no job
+   running".
+5. **Drawing** (`CMailboxTable::DrawRow`): a row not fetched is fetched at
+   once, synchronously, unless the connection's lock is taken (then it is
+   only redrawn later). With the main thread free during a job, scrolling
+   into rows not fetched would wait for a batch, then fetch: the window
+   would stall again.
+6. **Views** are found by mailbox when needed (`CMailboxView::FindView`,
+   `CountViews`, `ViewExists`); several views may show one mailbox (a
+   window and a 3-pane tab). A completion must look them up at that moment,
+   never keep a view pointer.
+7. **The status line** (`CStatusWindow::SetIMAPStatus2`, `SetIMAPProgress`)
+   is set from any thread (a task posted to the main thread); its strings
+   are in `Sources_Common/Resources/Status.xml`. Progress and a hint need no
+   new widget.
+8. **The window state saved** (`SaveState`) stores the mailbox's sort: during
+   a job it is still the old one.
+
+#### Design
+
+**A background load in the loader** (`CMboxEnvelopeLoader`, core, tested
+with the fake backend):
+- `StartLoad(steps, notify)`: the steps are "envelopes of every message" and
+  optionally "References of every message"; a job is a series of batches,
+  each planned when it starts (phase 1 on the main thread, so new messages
+  and expunges are seen), captured on the I/O thread, replayed and finished
+  on the main thread, as C4's.
+- **Batch size adaptive:** first 250 messages, doubled while a batch takes
+  under 0.5 s, halved over 2 s, between 100 and 2,000: the lock is free at
+  least every second or two, whatever the server.
+- **Waited requests and row requests go first** (the queue's newest-first
+  rule): a command or a visible row is served before the next batch.
+- **A pass to finish:** a job's batches go through the list once; messages
+  missed (expunges shifting numbers) are taken by a second pass, at most
+  three passes.
+- **Not sent** (another mailbox selected on the connection, lock not
+  obtained in time): the batch is tried again after a short pause, up to
+  three times, then the job ends as failed.
+- `StopLoad()`: no new batch; the running one ends normally (its answer
+  applied). `Stop()` (closing, logoff, account removed, preferences, quit)
+  ends the job as C4 ends a batch.
+
+**The mailbox** (`CMbox`):
+- `IsSortReady(sort)`: pure (number sort, server sort or threading, or every
+  envelope here and, for local threading, every References), by exact
+  counts (each message's own `IsFullyCached`), so true neither early nor
+  while a batch is in flight (changed in step 3: no "no job running"
+  condition, the sort shown can be ready while a load runs).
+- `PrepareSort(sort)` for the view: ready → sort now; missing within the
+  preference → the job started with this target sort → "loading"; else
+  "ask" (the dialog; Full starts the job too). Without the loader (switch
+  off, a local mailbox, off the main thread) it is today's `ValidSort`,
+  unchanged.
+- The target sort is kept with the job (`mPendingSort`) and applied at its
+  end by `SortBy` (the References already there, so `ReSort` fetches
+  nothing more), posted to the main thread after the last batch (not inside
+  phase 3).
+- A new sort chosen during a job: a sort ready at once is applied and the
+  job stopped; one needing the same data changes the target (the fetch goes
+  on); the References step added or dropped.
+- **Batch end:** the list re-sorted in its current sort (`FinishFetch`, as
+  today), then a notification.
+- **Notifications** go through a hook set once by the application (no view
+  in the mail core, as C4's wait function): "batch done" (counts),
+  "sorted", "stopped", "failed".
+
+**The views** (shared code, `CMailboxView`):
+- `SetSortBy`: `PrepareSort`; "loading": the status line, no sort yet.
+- On "batch done": each view showing the mailbox updates its rows (selection
+  kept, as `DrawRow` does after a fetch).
+- **The status line** (decided 2026-12-19): the status text "Sorting INBOX
+  by Thread…" (the mailbox's name, the target sort's name), no percentage
+  (the per-message cost differs between envelopes and References: no
+  accurate value). The load's batches send their commands silently (the
+  client's silent mode), so their "Fetching…" and "Idle" do not replace it;
+  another command may, and the next batch's notification sets it again. At
+  the end the usual idle text; stopped or failed: "Sorting stopped" until
+  the next command. Several loads at once: the latest one shown. The
+  loader's message counts stay for the timing log.
+- On "sorted": each view showing the mailbox resets its table: an opening
+  (no selection made since) scrolls as `InitPos` does; otherwise the
+  selection is kept and shown, as a click's sort does today.
+- `ValidSort`'s scroll callers use `IsSortReady` when the loader is in use
+  (no fetch from a scroll decision).
+- `SaveState` stores the target sort when a job is running.
+- Switching back to a 3-pane tab whose mailbox has a job for the same sort
+  starts nothing new.
+- **Drawing during a job:** a row not fetched is not fetched synchronously;
+  a non-waited request for it is queued (served before the next batch), the
+  row redrawn when its batch ends. Today's synchronous fetch stays when no
+  job runs (C6 changes that).
+- **Stop:** no explicit command (decided): choosing another sort, closing
+  the mailbox, logging off.
+
+**Switch:** under `MULBERRY_ENVELOPE_LOADER=1` like C4 until C5's live
+check, then the default (decision 4).
+
+#### Interactions checked
+
+| During a job | What happens |
+|---|---|
+| open, flag, move a message | its command waits at most one batch; the waiting answer replayed first |
+| scrolling | rows already fetched drawn; others requested first, drawn when their batch ends |
+| another sort clicked, direction button | retarget or stop (above); direction applied at once to the current sort and kept for the target |
+| search / match changed | the current sort applied to the new set; the job goes on; the last pass takes what is missing |
+| new mail | `LoadMessages` as today (a small synchronous fetch, or the check thread's); the job's next batches see the new messages |
+| another client expunges | applied in the server's order by the replay; the passes take messages missed |
+| 3-pane tab switched | the job goes on for its mailbox (still open); "sorted" resets only the views showing it |
+| mailbox closed, logoff, account removed | the loader's `Stop` (C4): the running batch left to finish (≤ about 2 s), dropped |
+| preferences OK | `StopAll(false)`: job stopped, the old sort kept, status "sorting stopped" |
+| quit | as closing; "Shutting down..." meanwhile |
+| a batch fails (server error, connection lost) | error reported once by the replay, the job ends, the old sort kept |
+
+#### Decisions (taken by the developer 2026-12-19)
+
+1. **The column header during the job:** the old sort until the job ends;
+   the status line tells what is loading (no JX change).
+2. **Stop:** no explicit Stop: another sort, closing the mailbox, logging
+   off.
+3. **Rows not fetched during the job:** requested first, drawn when their
+   batch ends (empty meanwhile; C6 adds placeholders).
+4. **The switch:** C4 and C5 become the default after C5's live check (the
+   switch then kept to turn the loader off, `MULBERRY_ENVELOPE_LOADER=0`).
+
+#### Steps
+
+1. The loader's background load (batches, adaptive size, passes, retarget
+   hooks, stop), with tests on the fake backend.
+2. `CMboxProtocol::ReadHeadersCapture`, the backend's References batches
+   (header → envelope, header dropped per message, by address).
+3. `CMbox`: `IsSortReady`, `PrepareSort`, the target sort, the notification
+   hook, the end of job (posted).
+4. The views: `SetSortBy`, notifications, the status text ("Sorting
+   <mailbox> by <sort>…", "Sorting stopped": `Status.xml`; the load's
+   commands silent), `SaveState`, scroll callers, 3-pane tab switch.
+5. Drawing during a job (`DrawRow`).
+6. Timing lines (job, batches, passes), `LIVE-TESTS.md`, this section's
+   implementation notes.
+
+#### Risks
+
+- **More batches, more round trips:** 7,277 messages in batches of up to
+  2,000 is about 6–8 batches; the extra latency is measured with the timing
+  log against the single fetch (5.1 s and 7.9 s).
+- **The list moving while it loads:** with a local current sort, rows move
+  as their envelopes arrive (as when scrolling today); with the number sort
+  (the opening) they do not.
+- **A command waiting on a batch** still waits up to about 2 s on a slow
+  server.
+
+#### Implementation, step 1 (2026-12-19)
+
+- `CMboxEnvelopeLoader`: `StartLoad(steps, notify)` (returns the job; a load
+  running takes new steps and notification, the same job), `StopLoad()`,
+  `IsLoading()`, `GetLoadJob()`; `SPlan::mKind` (`eEnvelopes`,
+  `eReferences`); the backend's `PrepareLoad(cursor, count, plan)` and
+  `CountMissing(kind)`. The batch's I/O work moved to `RunBatch` (both kinds
+  of batch), with the retry pause and the capture time measured there.
+- Batches follow the backend's own order with a cursor (the sequence
+  numbers: the sorted list moves after each batch); requests go first
+  (`StartNext` serves the queue, then the load); a pass fetching something is
+  followed by another, at most `sLoadMaxPasses` (3) per step; size adapted
+  (`sLoadBatchFirst` 250, doubled under `sLoadGrowBelow` 0.5 s, halved over
+  `sLoadShrinkAbove` 2 s, between 100 and 2,000); a batch not sent planned
+  again from its cursor after `sLoadRetryPause` (0.5 s, a stop ends it), at
+  most `sLoadMaxRetries` (3) in a row, then `eLoadFailed`.
+- Notifications always posted to the main thread (never inside the
+  loader's calls), with the job's id; none after a stop for closing
+  (`mClosed`); `Stop(false)` ends the load with `eLoadStopped`. Each batch
+  carries its job: a batch of a stopped job, ending after a new one
+  started, does not touch the new job (found in the self-review).
+- `CMboxLoaderBackend` (in `CMbox.cpp`): `PrepareLoad`/`CountMissing`
+  placeholders (nothing loaded) and References not captured yet: steps 2
+  and 3.
+- `mbox-loader-test`: 70 checks (ten new tests: batches and their size,
+  steps, requests first, stop, a stopped job's batch, retarget both ways,
+  retries and failure, passes and their limit, the loader stopped closing or
+  staying open, sizes halving); a test taking more than a second is reported
+  (a wait reaching its limit instead of its condition).
+
+#### Implementation, step 2 (2026-12-19)
+
+- `CMboxProtocol::CaptureForMbox(mbox, stop, command)`: C4's capture rules
+  in one place (the lock waited for in short tries a stop ends, 30 s at
+  most; the mailbox still selected, nothing captured before; then a stop
+  aborts the connection); `FetchItemsCapture` and the new
+  `ReadHeadersCapture(nums, mbox, hdrs, stop)` (`_ReadHeaders`) use it.
+- `CMbox::PrepareLoadEnvelopes` / `PrepareLoadReferences(cursor, count,
+  plan)`: from the newest message back, the cursor counting the messages
+  looked at from the end (new messages and expunges shift it: the next pass
+  takes what it missed). Envelopes: in a matched view only the matched
+  messages (as `FullyCached()`), their caches created as `PrepareFetch`
+  does, never uncaching others. References: as `LoadReferences`, the
+  messages with an envelope and none; a header already here (the message
+  read) used at once.
+- `CountMissingEnvelopes()`, `CountMissingReferences()` (the progress'
+  totals).
+- `FinishReferences(plan, failed)`: the batch's messages found by address
+  (an expunge may have removed some); their header, which holds only
+  References, copied into the envelope and dropped as `LoadReferences`
+  does; a failed batch only for those its replay reached, the others left
+  for the next pass (a partial header never stays, where it would pass for
+  the full one); a local thread sort re-sorted.
+- `CMboxLoaderBackend`: `PrepareLoad`, `CountMissing`, `Capture` and
+  `Finish` by kind.
+- No unit test reaches this code (no IMAP client harness; C3's framing test
+  covers literals); checked live with steps 3–4.
+- **For step 3:** `PrepareFetch` uncaches messages beyond the high tide when
+  the list is sorted by number (the opening, before the target sort): a row
+  request during a load would uncache what the load fetched. A flag "load
+  running: no uncaching" is needed (not `mCacheAll`: its tides make a row
+  request fetch everything at once).
+- **Accepted:** a message read between a References batch's planning and its
+  replay loses its full header (the replay replaces it, the finish drops
+  it); `GetHeader()` fetches it again when next needed, and windows copy the
+  header text at once (no pointer kept).
+
+#### Implementation, step 3 (2026-12-19)
+
+- `CMbox::IsSortReady(sort)` (no fetch, exact counts), `PrepareSort(sort,
+  full)` → `eSortReady` / `eSortLoading` / `eSortAsk`, `IsSortLoading()`,
+  `GetPendingSort()`, `StopSortLoad()`, the hook `SetSortLoadNotify` and
+  its events (`eSortLoadBatch`, `eSortLoadSorted`, `eSortLoadStopped`,
+  `eSortLoadFailed`, `eSortLoadReplaced`).
+- Without the loader (switch off, not IMAP, off the main thread, the loader
+  stopped or refusing): `PrepareSort` is `ValidSort`, and with `full`
+  `CacheAllMessages`, exactly as before.
+- With it: a sort ready is applied at once (a load for another sort
+  stopped); more missing than the sort-cache preference asks (unless a load
+  runs: the user accepted it); otherwise the load starts or is retargeted
+  (envelopes, plus References for a thread sort), its target kept.
+- `CMbox::SSortLoad` (mailbox, atomic job, target, closed) is created with
+  the open state in `CMbox::Open` and never replaced while open (the mail
+  check's `LoadMessages` reads the job: replacing the pointer would be a
+  data race, found in the self-review); the loader's notifications reach it
+  through a weak pointer, so a late one finds nothing whichever path deletes
+  the open state (`Close`, the destructor, a failed opening); `Close()`
+  marks it closed before stopping the loader.
+- The end of the load (posted, outside the loader's calls): for its job
+  only, the target sort applied (`SortBy`, or `ReSort` if it is already the
+  sort: References loaded for the current thread sort), then
+  `eSortLoadSorted`; an exception (reported by the protocol) gives
+  `eSortLoadFailed`. `StopSortLoad` forgets the job first (the loader's own
+  "stopped" is then ignored) and posts `eSortLoadReplaced`.
+- During a load: `PrepareFetch` never uncaches (the high tide, sorted by
+  number); `LoadMessages` (new mail) leaves the envelopes to the load.
+- Nothing calls `PrepareSort` yet (step 4): the app behaves as before.
+
+#### Implementation, step 4 (2026-12-19), with three changes agreed the same day
+
+- **The selection kept around the final sort:** the mailbox no longer
+  applies the target itself; at the load's end it posts `eSortLoadReady`
+  (`eSortLoadStopped`, `eSortLoadFailed`: the current sort to apply again)
+  and the view layer (`CMailboxView::SortLoadEvent`) records the selection
+  of every view showing the mailbox (`StMailboxTableSelection`), calls
+  `CMbox::ApplyLoadedSort()`, resets the tables, restores the selections
+  (shown); a view without selection scrolls as at its opening (`InitPos`).
+  Without the hook the mailbox applies it after the notification.
+- **No re-sort during a load:** `FinishFetch` and `FinishReferences` leave
+  the list unsorted while a load runs (rows filled where they are, the
+  selection with them); `SortBy` of the same sort re-sorts when a load left
+  something to apply; `ReSort` clears it.
+- **The status text without the silent mode** (which drops the error
+  texts): `CINETClient::StINETStatusText`, set by `CaptureForMbox` under the
+  connection's lock from the batch's `SPlan::mStatus` (composed by
+  `CMbox::GetSortLoadStatus()` on the main thread in `PrepareLoad`); its
+  commands show "Sorting INBOX by Thread..." in place of "Fetching...";
+  `CStatusWindow::SetIMAPStatusText` (posted, the status lock respected).
+  The sort's name from `UI::Titles::Mailbox` (same order as the sort enum),
+  the two `%s` replaced by hand (a name never read as a format); new strings
+  `Status::Mailbox::SortingBy`, `Status::Mailbox::SortingStopped`, with the
+  English text when the installed resources predate them.
+- `CMailboxView::SetSortBy`: `PrepareSort`; ask → the question (Full: a
+  background load, or `CacheAllMessages` without the loader); loading → the
+  status, return (the header keeps the current sort).
+- Events: batch → the rows redrawn, the status set again; ready → idle
+  status; stopped/failed → "Sorting stopped"; replaced → idle status.
+- `CMbox::UsesEnvelopeLoader()` / `CanHaveEnvelopeLoader()` (no loader
+  created), `SortReadyForDisplay(sort)` for the six scroll decisions
+  (`IsSortReady` with the loader, `ValidSort` without); the window state
+  saves `GetPendingSort()`; the hook installed in `CMulberryApp::OpenUp`.
+- Found in the self-review: a loader stopped for closing posted nothing, so
+  a mailbox kept open after its connection's logoff (a reconnect) kept its
+  job forever (no re-sort, no uncaching, new mail never fetched for the
+  sort). The loader now posts `eLoadStopped` for every stop (its notify
+  guards its target: CMbox's weak pointer); the mailbox ignores it when it
+  is itself closing (`Close()` marks it first) and puts the idle status
+  back.
+- Step 5 (drawing during a load) still to do: until then a row not fetched
+  waits for its fetch (the loader's request goes before the next batch).
+
+#### Live check of steps 1–4 (2026-12-21)
+
+- Gmail INBOX, 6,200 messages: envelopes at opening 7.1–9.1 s in 9–11
+  batches, References 7.0–9.2 s (two batches of about 2 s on Gmail's side,
+  halved then grown again); main's share per batch 10–37 ms; the final sort
+  6–73 ms; the selection kept and scrolled into view. A single fetch was
+  4.9–6.7 s: about 140 ms per command plus the serial hand-over, the price
+  of batches of at most about 1 s (tuning kept).
+- Found: the busy cursor stayed after a load, the status "Idle". A captured
+  command starts its action on the I/O thread (no busy cursor there) and
+  stops it at the replay on main, whose `StopBusyCursor()` took
+  `CWaitCursor::sBusy` (unsigned) from 0 around to its maximum: no later
+  stop reached 0 again (present since C4). Fixed: `CINETClient` counts the
+  busy cursor starts it made (`mBusyCursorStarts`, main thread only); its
+  stop, pause and resume act only on those. `StopBusyCursor()` ignores a
+  stop without its start and writes it to the error log.
+- The timing log (C0) now writes a failed command at its failure, with its
+  kind (`(failed: timeout)`, `(failed: NO answer)`, `(failed: socket error
+  N)`…, never the server's text), and a command still timed when its
+  connection is released as `(ended with the connection)`; before, a failed
+  LOGOUT at quit was never written.
 
 ## 11. Risks and open points
 

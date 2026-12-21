@@ -147,6 +147,23 @@ public:
 			{ _class = class_ID; }
 	};
 
+	// The status shown for the commands sent meanwhile, in place of each
+	// command's own ("Fetching..."): a sort's background load (task C5,
+	// ASYNC-HARMONIZATION-PLAN.md 10.11).  Unlike StINETClientSilent, errors
+	// keep their texts.  Set by the thread holding the connection's lock
+	class StINETStatusText
+	{
+	public:
+		StINETStatusText(CINETClient* client, const cdstring& text)
+			: mClient(client), mWas(client->mStatusText)
+			{ mClient->mStatusText = text; }
+		~StINETStatusText()
+			{ mClient->mStatusText = mWas; }
+	private:
+		CINETClient* mClient;
+		cdstring mWas;
+	};
+
 protected:
 	class StINETClientAction
 	{
@@ -235,6 +252,7 @@ protected:
 	LStream*			mRcvStream;						// Stream to receive data
 	costream*			mRcvOStream;					// Stream to copy data
 	bool				mSilentCommand;					// Do not display status
+	cdstring			mStatusText;					// Shown in place of the commands' status (StINETStatusText)
 	// The command being timed (task C0 of ASYNC-HARMONIZATION-PLAN.md,
 	// MULBERRY_TIMING_LOG): its status label, never its arguments
 	std::string			mTimingWhat;					// empty: none timed
@@ -251,6 +269,7 @@ protected:
 	unsigned long		mItemTotal;						// Total number of items to be read in
 	time_t				mStatusUpdateTime;				// Time since last status update
 	unsigned long		mStatusQueue;					// Pending status items
+	unsigned long		mBusyCursorStarts;				// Busy cursor starts (main thread only) awaiting their stop
 	const char*			mStatusID;						// Status string
 	const char*			mErrorID;						// Error string for general errors
 	const char*			mNoBadID;						// Error string for NO's and BAD's

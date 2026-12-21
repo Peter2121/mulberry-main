@@ -951,6 +951,9 @@ void CMulberryApp::OpenUp(bool first_time)
 	if (!CPreferences::sPrefs)
 		CPreferences::sPrefs = new CPreferences;
 
+	// A sort's background load reaches the mailbox views (task C5)
+	CMailboxView::InstallSortLoadNotify();
+
 	// Create dynamic menus
 	if (!CCopyToMenu::sMailboxMainMenu)
 	{

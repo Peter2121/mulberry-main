@@ -40,6 +40,7 @@
 
 #include <atomic>
 #include <exception>
+#include <functional>
 #include <stop_token>
 #include <time.h>
 
@@ -465,7 +466,24 @@ protected:
 			// 2: broken (the connection out of step)
 			int		FetchItemsCapture(const ulvector& nums,
 									const CMbox* mbox,
+									const cdstring& status,
 									std::stop_token stop);
+			// The same for the References header of nums (a background load,
+			// task C5, ASYNC-HARMONIZATION-PLAN.md 10.11): hdrs fetched with
+			// _ReadHeaders, the answer stored for the replay
+			int		ReadHeadersCapture(const ulvector& nums,
+									const CMbox* mbox,
+									const cdstring& hdrs,
+									const cdstring& status,
+									std::stop_token stop);
+			// Their common part: the lock waited for while not stopped (30 s
+			// at most), mbox still selected and nothing captured before, then
+			// command captured (a stop aborting the connection) and queued;
+			// status: shown for its commands in place of theirs (empty: theirs)
+			int		CaptureForMbox(const CMbox* mbox,
+									const cdstring& status,
+									std::stop_token stop,
+									const std::function<void()>& command);
 			// Main thread: the queued answers replayed (only if the lock is
 			// free, unless must); false: the lock is busy
 			bool	ReplayCaptured(bool must, std::exception_ptr& failure);

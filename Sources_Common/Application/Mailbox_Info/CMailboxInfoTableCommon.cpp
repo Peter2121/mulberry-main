@@ -317,7 +317,7 @@ void CMailboxInfoTable::SelectNextNew(bool shift)
 	{
 		unsigned long row = GetMbox()->GetMessageIndex(msg, true);
 		ScrollToRow(row - TABLE_ROW_ADJUST, true, true,
-					GetMbox()->ValidSort(GetMbox()->GetSortBy()) ? eScroll_Center : eScroll_Bottom);
+					GetMbox()->SortReadyForDisplay(GetMbox()->GetSortBy()) ? eScroll_Center : eScroll_Bottom);
 		UpdateState();
 	}
 	else if (CPreferences::sPrefs->mDoRollover.GetValue())
@@ -585,7 +585,7 @@ void CMailboxInfoTable::OnMailboxGotoMessage()
 				if (row)
 				{
 					ScrollToRow(row - TABLE_ROW_ADJUST, true, true,
-								GetMbox()->ValidSort(GetMbox()->GetSortBy()) ? eScroll_Center : eScroll_Bottom);
+								GetMbox()->SortReadyForDisplay(GetMbox()->GetSortBy()) ? eScroll_Center : eScroll_Bottom);
 					UpdateItems();
 				}
 			}
@@ -1517,10 +1517,10 @@ void CMailboxInfoTable::InitPos(void)
 	bool scroll_done = false;
 
 	// Opened at first
-	if (CPreferences::sPrefs->openAtFirst.GetValue() || !GetMbox()->ValidSort(GetMbox()->GetSortBy()))
+	if (CPreferences::sPrefs->openAtFirst.GetValue() || !GetMbox()->SortReadyForDisplay(GetMbox()->GetSortBy()))
 	{
 		// Scroll to first/last if valid normal/reverse sort
-		bool to_top = ascending_seq || !GetMbox()->ValidSort(GetMbox()->GetSortBy());
+		bool to_top = ascending_seq || !GetMbox()->SortReadyForDisplay(GetMbox()->GetSortBy());
 		ScrollToRow((to_top ? 1 : GetItemCount()) - TABLE_ROW_ADJUST, false, false, to_top ? eScroll_Top : eScroll_Bottom);
 		
 		// We've done a valid scroll
@@ -1532,7 +1532,7 @@ void CMailboxInfoTable::InitPos(void)
 	{
 		CMessage* theMsg = NULL;
 		
-		if (GetMbox()->ValidSort(GetMbox()->GetSortBy()))
+		if (GetMbox()->SortReadyForDisplay(GetMbox()->GetSortBy()))
 		{
 			// Get the first new message (not deleted) in sorted order
 			NMessage::EFlags set_flag = NMessage::eNone;

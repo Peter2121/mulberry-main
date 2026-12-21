@@ -28,6 +28,8 @@
 #include "CMailboxInfoTable.h"
 #include "CMailboxTitleTable.h"
 #include "CMailboxWindow.h"
+#include "CMailControl.h"
+#include "CStatusWindow.h"
 #include "CMboxProtocol.h"
 #include "CMbox.h"
 #include "CMboxConnector.h"
@@ -41,6 +43,7 @@
 #include "CStringResources.h"
 #endif
 #include "CStringUtils.h"
+#include "CXStringResources.h"
 #include "CTaskClasses.h"
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 #include "CWindowsMenu.h"
@@ -1203,20 +1206,25 @@ void CMailboxView::SetSortBy(int sort)
 		return;
 
 	// Task C0 (MULBERRY_TIMING_LOG): the sort asked from the window, its two
-	// steps (the envelopes it needs, the sort)
+	// steps (what it needs, the sort)
 	timinglog::Scope timing("sort", "window sort");
 	if (timinglog::Enabled())
 		timing.SetDetails("sort " + std::to_string(sort) + ", was " + std::to_string((int) mbox->GetSortBy()));
-	bool valid = false;
+
+	// What the sort needs (task C5): ready, a background load started (the
+	// sort applied at its end), or the question (more missing than the
+	// sort-cache preference).  Without the envelope loader: the fetch here, as
+	// before
+	CMbox::ESortPrepare prepare = CMbox::eSortReady;
 	{
-		timinglog::Scope timing_valid("sort", "valid sort (envelopes)");
-		valid = mbox->ValidSort((ESortMessageBy) sort);
+		timinglog::Scope timing_prepare("sort", "prepare sort");
+		prepare = mbox->PrepareSort((ESortMessageBy) sort);
 		if (timinglog::Enabled())
-			timing_valid.SetDetails(valid ? "valid" : "not valid");
+			timing_prepare.SetDetails((prepare == CMbox::eSortReady) ? "ready" :
+										((prepare == CMbox::eSortLoading) ? "loading" : "ask"));
 	}
 
-	// Check that new sort method is valid
-	if (!valid)
+	if (prepare == CMbox::eSortAsk)
 	{
 
 		// Put up alert
@@ -1228,8 +1236,9 @@ void CMailboxView::SetSortBy(int sort)
 																		"ErrorDialog::Text::CachedSort", 3);
 
 		if (result == CErrorDialog::eBtn1)
-			// Cache entire contents then allow sort
-			mbox->CacheAllMessages();
+			// Every message fetched (in the background with the envelope
+			// loader), then the sort
+			prepare = mbox->PrepareSort((ESortMessageBy) sort, true);
 		else if (result == CErrorDialog::eBtn2)
 		{
 			// Scroll window to top after sort
@@ -1244,6 +1253,15 @@ void CMailboxView::SetSortBy(int sort)
 		else if (result == CErrorDialog::eBtn3)
 			// Do nothing!
 			return;
+	}
+
+	// Loading: the sort applied at its end (SortLoadEvent); meanwhile the
+	// column header keeps the current sort and the status line tells what
+	// loads
+	if (prepare == CMbox::eSortLoading)
+	{
+		CStatusWindow::SetIMAPStatusText(mbox->GetSortLoadStatus());
+		return;
 	}
 
 	// Preserve selection
@@ -1273,6 +1291,99 @@ void CMailboxView::SetSortBy(int sort)
 		// Don't force update of existing update region before scroll
 		GetTable()->ScrollCellIntoFrame(STableCell(1, 1), false);
 		//GetTitles()->Refresh();
+}
+
+// Task C5 (ASYNC-HARMONIZATION-PLAN.md 10.11): a sort's background load
+
+void CMailboxView::InstallSortLoadNotify()
+{
+	CMbox::SetSortLoadNotify(&CMailboxView::SortLoadEvent);
+}
+
+// Main thread, outside the loader's calls (CMbox posts them)
+void CMailboxView::SortLoadEvent(CMbox* mbox, CMbox::ESortLoadEvent event)
+{
+	// The views showing the mailbox (a window, a 3-pane tab while shown)
+	std::vector<CMailboxView*> views;
+	{
+		cdmutexprotect<CMailboxViewList>::lock _lock(sMailboxViews);
+		for(CMailboxViewList::const_iterator iter = sMailboxViews->begin(); iter != sMailboxViews->end(); iter++)
+		{
+			if ((*iter)->GetMbox() == mbox)
+				views.push_back(*iter);
+		}
+	}
+
+	switch (event)
+	{
+	case CMbox::eSortLoadBatch:
+		// Rows fetched: redrawn where they are (the list is not re-sorted
+		// until the end); the status set again (another command may have
+		// replaced it)
+		for(CMailboxView* view : views)
+			FRAMEWORK_REFRESH_WINDOW(view->GetTable())
+		CStatusWindow::SetIMAPStatusText(mbox->GetSortLoadStatus());
+		break;
+
+	case CMbox::eSortLoadReady:
+	case CMbox::eSortLoadStopped:
+	case CMbox::eSortLoadFailed:
+	{
+		// The sort applied (the target, or the current one again), each view
+		// keeping its selection: rows are positions in the sorted list, so
+		// the selected messages are recorded before and selected again after
+		// (and shown).  A view closed meanwhile: its table forgotten by the
+		// selection's keeper (StTableAction), skipped here
+		std::vector<std::unique_ptr<StMailboxTableSelection> > keep;
+		std::vector<CMailboxView*> unselected;
+		for(CMailboxView* view : views)
+		{
+			if (!view->GetTable()->IsSelectionValid())
+				unselected.push_back(view);
+			keep.push_back(std::make_unique<StMailboxTableSelection>(view->GetTable()));
+		}
+		try
+		{
+			mbox->ApplyLoadedSort();
+		}
+		catch (...)
+		{
+			CLOG_LOGCATCH(...);
+		}
+		for(CMailboxView* view : views)
+		{
+			if (ViewExists(view) && (view->GetMbox() == mbox))
+			{
+				view->GetTable()->ResetTable();
+				FRAMEWORK_REFRESH_WINDOW(view->GetTitles());
+			}
+		}
+		keep.clear();
+
+		// Sorted: a view without selection scrolls as at its opening
+		if (event == CMbox::eSortLoadReady)
+		{
+			for(CMailboxView* view : unselected)
+			{
+				if (ViewExists(view) && (view->GetMbox() == mbox))
+					view->GetTable()->InitPos();
+			}
+			CMailControl::ShowIdleStatus();
+		}
+		else
+		{
+			// (the resources installed before this string: the English text)
+			const cdstring& stopped = rsrc::GetString("Status::Mailbox::SortingStopped");
+			CStatusWindow::SetIMAPStatusText(stopped.empty() ? cdstring("Sorting stopped") : stopped);
+		}
+		break;
+	}
+
+	case CMbox::eSortLoadReplaced:
+		// Another sort chosen: sorted by the view at once
+		CMailControl::ShowIdleStatus();
+		break;
+	}
 }
 
 // Get sort direction

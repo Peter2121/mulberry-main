@@ -86,6 +86,7 @@ public:
 									long num2);	// Set SMTP status string with numbers
 
 	static	void	SetIMAPStatusStr(const cdstring& str);		// Set IMAP status string
+	static	void	SetIMAPStatusText(const cdstring& str);		// The same from any thread (posted; the status lock respected)
 
 	static	void	SetIMAPStatus(const char* rsrcid);		// Set IMAP status string
 	static	void	SetIMAPStatus1(const char* rsrcid,

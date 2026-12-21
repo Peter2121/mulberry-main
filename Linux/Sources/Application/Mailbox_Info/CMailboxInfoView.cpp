@@ -799,7 +799,7 @@ void CMailboxInfoView::SaveState(void)
 														&user_bounds,
 														zoomed ? eWindowStateMax : eWindowStateNormal,
 														&mColumnInfo,
-														(ESortMessageBy) mbox->GetSortBy(),
+														(ESortMessageBy) mbox->GetPendingSort(),	// a load's target (task C5)
 														(EShowMessageBy) mbox->GetShowBy(),
 														mode,
 														&match,
@@ -841,7 +841,7 @@ void CMailboxInfoView::SaveDefaultState(void)
 								&user_bounds,
 								zoomed ? eWindowStateMax : eWindowStateNormal,
 								&mColumnInfo,
-								(ESortMessageBy) mbox->GetSortBy(),
+								(ESortMessageBy) mbox->GetPendingSort(),	// a load's target (task C5)
 								(EShowMessageBy) mbox->GetShowBy(),
 								mbox->GetAutoViewMode() ? NMbox::eViewMode_All : mbox->GetViewMode(),
 								&match,

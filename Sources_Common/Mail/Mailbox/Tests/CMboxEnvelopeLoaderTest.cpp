@@ -18,8 +18,10 @@
 // with a fake mailbox and connection: the phases and their threads, the
 // queue's order, a busy connection, stopping (a batch left to finish, an
 // abort after the delay, the answer dropped or replayed), a completion after
-// the loader is gone, re-entry from phase 3.  No network, no GUI: this
-// program's main() thread plays Mulberry's main thread.
+// the loader is gone, re-entry from phase 3; the background load (10.11,
+// task C5): its batches and their size, its steps and passes, requests going
+// first, retries, stop and retarget.  No network, no GUI: this program's
+// main() thread plays Mulberry's main thread.
 
 #include "CMboxEnvelopeLoader.h"
 
@@ -31,6 +33,7 @@
 #include <chrono>
 #include <cstdio>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -87,8 +90,20 @@ struct SFake : public CMboxEnvelopeLoader::IBackend
 	std::atomic<bool>			mCaptureOffMain{true};
 	std::atomic<bool>			mOthersOnMain{true};
 
+	// The mailbox of the background load: messages 1..mCount, what each has
+	unsigned long				mCount = 0;
+	std::vector<bool>			mHave[2];			// per kind: envelopes, References
+	std::vector<int>			mPlanned;			// times planned (both kinds)
+	std::set<unsigned long>		mLoseOnce;			// filled only by their second fetch
+	std::set<unsigned long>		mNeverFill;			// never filled
+	std::vector<unsigned long>	mLoadSizes;			// each load batch's size, in order
+
 	// Capture's behaviour
 	std::atomic<bool>			mHold{false};		// waits until released or stopped
+	std::atomic<int>			mHoldKind{-1};		// only batches of this kind held (-1: all)
+	std::atomic<unsigned long>	mHoldFrom{0};		// only batches starting from this number held
+	std::atomic<int>			mNotSentCount{0};	// captures answering eNotSent first
+	std::atomic<int>			mCaptureSleep{0};	// ms each capture lasts
 	std::atomic<bool>			mIgnoreStop{false};	// a capture deaf to stop (until aborted)
 	std::atomic<bool>			mAborted{false};
 	CMboxEnvelopeLoader::IBackend::ECapture	mResult = eComplete;
@@ -121,14 +136,74 @@ struct SFake : public CMboxEnvelopeLoader::IBackend
 		return true;
 	}
 
+	void SetCount(unsigned long count)
+	{
+		mCount = count;
+		mHave[0].assign(count + 1, false);
+		mHave[1].assign(count + 1, false);
+		mPlanned.assign(count + 1, 0);
+	}
+
+	bool HasAll(CMboxEnvelopeLoader::EKind kind) const
+	{
+		for (unsigned long i = 1; i <= mCount; i++)
+		{
+			if (!mHave[kind][i] && (mNeverFill.count(i) == 0))
+				return false;
+		}
+		return true;
+	}
+
+	// The cursor is the next number to look at, minus one
+	virtual bool PrepareLoad(unsigned long& cursor, unsigned long count, CMboxEnvelopeLoader::SPlan& plan)
+	{
+		OnMain();
+		plan.mNums.clear();
+		unsigned long num = cursor + 1;
+		for (; (num <= mCount) && (plan.mNums.size() < count); num++)
+		{
+			if (!mHave[plan.mKind][num])
+			{
+				plan.mNums.push_back(num);
+				mPlanned[num]++;
+			}
+		}
+		cursor = num - 1;
+		if (!plan.mNums.empty())
+		{
+			mLoadSizes.push_back(plan.mNums.size());
+			Note(std::string(plan.mKind == CMboxEnvelopeLoader::eReferences ? "LR" : "LE") +
+				std::to_string(plan.mNums.front()) + "x" + std::to_string(plan.mNums.size()));
+		}
+		return !plan.mNums.empty();
+	}
+
+	virtual unsigned long CountMissing(CMboxEnvelopeLoader::EKind kind)
+	{
+		OnMain();
+		unsigned long missing = 0;
+		for (unsigned long i = 1; i <= mCount; i++)
+			missing += mHave[kind][i] ? 0 : 1;
+		return missing;
+	}
+
 	virtual ECapture Capture(const CMboxEnvelopeLoader::SPlan& plan, std::stop_token stop)
 	{
 		if (std::this_thread::get_id() == mMain)
 			mCaptureOffMain = false;
+		if (mCaptureSleep.load() > 0)
+			std::this_thread::sleep_for(std::chrono::milliseconds(mCaptureSleep.load()));
+		if (mNotSentCount.load() > 0)
+		{
+			mNotSentCount--;
+			Note("N");
+			return eNotSent;
+		}
 
 		// As the real one: a stop, once the capture runs, aborts the connection
 		std::stop_callback abort(stop, [this]() { Abort(); });
-		while (mHold.load())
+		const unsigned long first = plan.mNums.empty() ? 0 : plan.mNums.front();
+		while (mHold.load() && ((mHoldKind.load() < 0) || (mHoldKind.load() == plan.mKind)) && (first >= mHoldFrom.load()))
 		{
 			if (stop.stop_requested() && !mIgnoreStop.load())
 				break;
@@ -156,6 +231,19 @@ struct SFake : public CMboxEnvelopeLoader::IBackend
 	virtual void Finish(const CMboxEnvelopeLoader::SPlan& plan, bool failed)
 	{
 		OnMain();
+
+		// The background load's messages filled (but those lost once or never)
+		if (!failed && (mCount > 0))
+		{
+			for (unsigned long num : plan.mNums)
+			{
+				if ((num > mCount) || (mNeverFill.count(num) != 0))
+					continue;
+				if ((mLoseOnce.count(num) != 0) && (mPlanned[num] < 2))
+					continue;
+				mHave[plan.mKind][num] = true;
+			}
+		}
 		Note("F" + std::to_string(plan.mNums.empty() ? 0 : plan.mNums.front()) + (failed ? "!" : ""));
 		if (mOnFinish)
 			mOnFinish();
@@ -399,22 +487,340 @@ void TestStopAll()
 	CHECK(loader1->IsStopped() && loader2->IsStopped());
 }
 
+// The background load's notifications, as the main thread receives them
+struct SEvents
+{
+	std::vector<CMboxEnvelopeLoader::ELoadEvent>	mEvents;
+	std::vector<CMboxEnvelopeLoader::SLoadProgress>	mProgress;
+	bool											mOnMain = true;
+	std::thread::id									mMain = std::this_thread::get_id();
+
+	CMboxEnvelopeLoader::LoadNotify Notify()
+	{
+		return [this](CMboxEnvelopeLoader::ELoadEvent event, const CMboxEnvelopeLoader::SLoadProgress& progress)
+		{
+			if (std::this_thread::get_id() != mMain)
+				mOnMain = false;
+			mEvents.push_back(event);
+			mProgress.push_back(progress);
+		};
+	}
+	bool Ended() const
+	{
+		return !mEvents.empty() && (mEvents.back() != CMboxEnvelopeLoader::eLoadBatch);
+	}
+	int Count(CMboxEnvelopeLoader::ELoadEvent event) const
+	{
+		int count = 0;
+		for (CMboxEnvelopeLoader::ELoadEvent e : mEvents)
+			count += (e == event) ? 1 : 0;
+		return count;
+	}
+};
+
+const std::vector<CMboxEnvelopeLoader::EKind> kEnvelopes{CMboxEnvelopeLoader::eEnvelopes};
+const std::vector<CMboxEnvelopeLoader::EKind> kBoth{CMboxEnvelopeLoader::eEnvelopes, CMboxEnvelopeLoader::eReferences};
+
+void TestLoadAll()
+{
+	// 1000 messages: batches of 250, 500 (a fast batch doubles), the rest
+	SFake fake;
+	fake.SetCount(1000);
+	SEvents events;
+	std::shared_ptr<CMboxEnvelopeLoader> loader = MakeLoader(fake);
+	const std::uint64_t job = loader->StartLoad(kEnvelopes, events.Notify());
+	CHECK(job != 0);
+	CHECK(loader->IsLoading() && (loader->GetLoadJob() == job));
+	Wait([&events]() { return events.Ended(); });
+	CHECK(fake.HasAll(CMboxEnvelopeLoader::eEnvelopes));
+	CHECK((fake.mLoadSizes.size() == 3) && (fake.mLoadSizes[0] == 250) && (fake.mLoadSizes[1] == 500) &&
+		(fake.mLoadSizes[2] == 250));
+	CHECK((events.mEvents.back() == CMboxEnvelopeLoader::eLoadDone) && (events.Count(CMboxEnvelopeLoader::eLoadBatch) == 3));
+	CHECK((events.mProgress.back().mDone == 1000) && (events.mProgress.back().mTotal == 1000) &&
+		(events.mProgress.back().mJob == job));
+	CHECK(events.mOnMain && fake.mCaptureOffMain.load() && fake.mOthersOnMain.load());
+	CHECK(!loader->IsLoading() && !loader->IsBusy());
+
+	// Nothing missing: done at once, a new job
+	SEvents again;
+	const std::uint64_t job2 = loader->StartLoad(kEnvelopes, again.Notify());
+	CHECK((job2 != 0) && (job2 != job));
+	Wait([&again]() { return again.Ended(); });
+	CHECK((again.mEvents.size() == 1) && (again.mEvents[0] == CMboxEnvelopeLoader::eLoadDone));
+	loader->Stop(true);
+}
+
+void TestLoadSteps()
+{
+	// Envelopes, then References
+	SFake fake;
+	fake.SetCount(300);
+	SEvents events;
+	std::shared_ptr<CMboxEnvelopeLoader> loader = MakeLoader(fake);
+	loader->StartLoad(kBoth, events.Notify());
+	Wait([&events]() { return events.Ended(); });
+	const std::vector<std::string> log = fake.Log();
+	CHECK(fake.HasAll(CMboxEnvelopeLoader::eEnvelopes) && fake.HasAll(CMboxEnvelopeLoader::eReferences));
+	CHECK((IndexOf(log, "LE1x250") >= 0) && (IndexOf(log, "LE251x50") > IndexOf(log, "LE1x250")) &&
+		(IndexOf(log, "LR1x300") > IndexOf(log, "LE251x50")));
+	CHECK((events.mEvents.back() == CMboxEnvelopeLoader::eLoadDone) &&
+		(events.mProgress.back().mKind == CMboxEnvelopeLoader::eReferences) && (events.mProgress.back().mStep == 1) &&
+		(events.mProgress.back().mSteps == 2));
+	loader->Stop(true);
+}
+
+void TestLoadRequestsFirst()
+{
+	// A row asked during a load batch goes before the next one
+	SFake fake;
+	fake.SetCount(1000);
+	fake.mHold = true;
+	SEvents events;
+	std::shared_ptr<CMboxEnvelopeLoader> loader = MakeLoader(fake);
+	loader->StartLoad(kEnvelopes, events.Notify());
+	PollFor(std::chrono::milliseconds(20));
+	CHECK(loader->IsBusy());
+	loader->Request(5);
+	fake.mHold = false;
+	Wait([&events]() { return events.Ended(); });
+	const std::vector<std::string> log = fake.Log();
+	CHECK((IndexOf(log, "LE1x250") < IndexOf(log, "P5")) && (IndexOf(log, "P5") < IndexOf(log, "LE251x500")));
+	CHECK(events.mEvents.back() == CMboxEnvelopeLoader::eLoadDone);
+	loader->Stop(true);
+}
+
+void TestLoadStop()
+{
+	// StopLoad: the running batch ends normally, no other one
+	SFake fake;
+	fake.SetCount(1000);
+	fake.mHold = true;
+	SEvents events;
+	std::shared_ptr<CMboxEnvelopeLoader> loader = MakeLoader(fake);
+	loader->StartLoad(kEnvelopes, events.Notify());
+	PollFor(std::chrono::milliseconds(20));
+	loader->StopLoad();
+	CHECK(!loader->IsLoading());
+	fake.mHold = false;
+	Wait([&loader]() { return !loader->IsBusy(); });
+	PollFor(std::chrono::milliseconds(30));
+	const std::vector<std::string> log = fake.Log();
+	CHECK(Contains(log, "F1") && !Contains(log, "LE251x500"));
+	CHECK((events.mEvents.size() == 1) && (events.mEvents[0] == CMboxEnvelopeLoader::eLoadStopped));
+
+	// Stopped, a new load started while the old job's second batch still
+	// runs: that batch, ending, is not counted in the new job (which then
+	// finds nothing left and reports only its end)
+	SFake fake2;
+	fake2.SetCount(600);
+	fake2.mHold = true;
+	fake2.mHoldFrom = 251;
+	std::shared_ptr<CMboxEnvelopeLoader> loader2 = MakeLoader(fake2, reinterpret_cast<const void*>(4));
+	SEvents old_events;
+	loader2->StartLoad(kEnvelopes, old_events.Notify());
+	Wait([&fake2]() { return Contains(fake2.Log(), "LE251x350"); });	// the second batch held
+	loader2->StopLoad();
+	SEvents new_events;
+	const std::uint64_t new_job = loader2->StartLoad(kEnvelopes, new_events.Notify());
+	fake2.mHold = false;
+	Wait([&new_events]() { return new_events.Ended(); });
+	CHECK(fake2.HasAll(CMboxEnvelopeLoader::eEnvelopes));
+	CHECK((new_events.mEvents.size() == 1) && (new_events.mEvents[0] == CMboxEnvelopeLoader::eLoadDone) &&
+		(new_events.mProgress[0].mDone == 0) && (new_events.mProgress[0].mJob == new_job));
+	CHECK((old_events.mEvents.size() == 2) && (old_events.mEvents[1] == CMboxEnvelopeLoader::eLoadStopped));
+	loader2->Stop(true);
+	loader->Stop(true);
+}
+
+void TestLoadRetarget()
+{
+	// The References step added while the envelopes load: the same job
+	SFake fake;
+	fake.SetCount(600);
+	fake.mHold = true;
+	SEvents events;
+	std::shared_ptr<CMboxEnvelopeLoader> loader = MakeLoader(fake);
+	const std::uint64_t job = loader->StartLoad(kEnvelopes, events.Notify());
+	PollFor(std::chrono::milliseconds(20));
+	SEvents events2;
+	CHECK(loader->StartLoad(kBoth, events2.Notify()) == job);
+	fake.mHold = false;
+	Wait([&events2]() { return events2.Ended(); });
+	CHECK(fake.HasAll(CMboxEnvelopeLoader::eReferences) && (events2.mEvents.back() == CMboxEnvelopeLoader::eLoadDone));
+
+	// The References step dropped while it runs: done
+	SFake fake2;
+	fake2.SetCount(600);
+	fake2.mHold = true;
+	fake2.mHoldKind = CMboxEnvelopeLoader::eReferences;
+	SEvents events3;
+	std::shared_ptr<CMboxEnvelopeLoader> loader2 = MakeLoader(fake2, reinterpret_cast<const void*>(3));
+	const std::uint64_t job2 = loader2->StartLoad(kBoth, events3.Notify());
+	Wait([&fake2]() { return Contains(fake2.Log(), "LR1x250") || Contains(fake2.Log(), "LR1x500") ||
+		Contains(fake2.Log(), "LR1x600"); });
+	SEvents events4;
+	CHECK(loader2->StartLoad(kEnvelopes, events4.Notify()) == job2);
+	CHECK(!loader2->IsLoading());
+	PollFor(std::chrono::milliseconds(20));
+	CHECK((events4.mEvents.size() == 1) && (events4.mEvents[0] == CMboxEnvelopeLoader::eLoadDone));
+	fake2.mHold = false;
+	Wait([&loader2]() { return !loader2->IsBusy(); });
+	loader->Stop(true);
+	loader2->Stop(true);
+}
+
+void TestLoadRetries()
+{
+	// Not sent twice: tried again after the pause, then done
+	CMboxEnvelopeLoader::sLoadRetryPause = std::chrono::milliseconds(10);
+	SFake fake;
+	fake.SetCount(200);
+	fake.mNotSentCount = 2;
+	SEvents events;
+	std::shared_ptr<CMboxEnvelopeLoader> loader = MakeLoader(fake);
+	loader->StartLoad(kEnvelopes, events.Notify());
+	Wait([&events]() { return events.Ended(); });
+	CHECK(fake.HasAll(CMboxEnvelopeLoader::eEnvelopes) && (events.mEvents.back() == CMboxEnvelopeLoader::eLoadDone));
+
+	// Never sent: failed after the retries
+	SFake fake2;
+	fake2.SetCount(200);
+	fake2.mNotSentCount = 100;
+	SEvents events2;
+	std::shared_ptr<CMboxEnvelopeLoader> loader2 = MakeLoader(fake2);
+	loader2->StartLoad(kEnvelopes, events2.Notify());
+	Wait([&events2]() { return events2.Ended(); });
+	CHECK(events2.mEvents.back() == CMboxEnvelopeLoader::eLoadFailed);
+	int not_sent = 0;
+	for (const std::string& e : fake2.Log())
+		not_sent += (e == "N") ? 1 : 0;
+	CHECK(not_sent == static_cast<int>(CMboxEnvelopeLoader::sLoadMaxRetries) + 1);
+	CMboxEnvelopeLoader::sLoadRetryPause = std::chrono::milliseconds(500);
+	loader->Stop(true);
+	loader2->Stop(true);
+}
+
+void TestLoadPasses()
+{
+	// Missed once: taken by the second pass; never filled: within the limit
+	SFake fake;
+	fake.SetCount(400);
+	fake.mLoseOnce = {10, 20};
+	fake.mNeverFill = {30};
+	SEvents events;
+	std::shared_ptr<CMboxEnvelopeLoader> loader = MakeLoader(fake);
+	loader->StartLoad(kEnvelopes, events.Notify());
+	Wait([&events]() { return events.Ended(); });
+	CHECK(fake.mHave[0][10] && fake.mHave[0][20] && !fake.mHave[0][30]);
+	CHECK(fake.mPlanned[30] == static_cast<int>(CMboxEnvelopeLoader::sLoadMaxPasses));
+	CHECK(events.mEvents.back() == CMboxEnvelopeLoader::eLoadDone);
+	loader->Stop(true);
+}
+
+void TestLoadLoaderStopped()
+{
+	// Closing during a load: stopped, notified (the owner checks its target)
+	SFake fake;
+	fake.SetCount(1000);
+	fake.mHold = true;
+	SEvents events;
+	std::shared_ptr<CMboxEnvelopeLoader> loader = MakeLoader(fake);
+	loader->StartLoad(kEnvelopes, events.Notify());
+	PollFor(std::chrono::milliseconds(20));
+	std::thread releaser1([&fake]()				// the batch left to finish (C4)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(30));
+		fake.mHold = false;
+	});
+	loader->Stop(true);
+	releaser1.join();
+	PollFor(std::chrono::milliseconds(30));
+	CHECK((events.mEvents.size() == 1) && (events.mEvents[0] == CMboxEnvelopeLoader::eLoadStopped) && !loader->IsLoading());
+	CHECK(!Contains(fake.Log(), "F1"));			// closing: its answer dropped
+	CHECK(loader->StartLoad(kEnvelopes, events.Notify()) == 0);
+
+	// Staying open (the preferences): stopped, notified
+	SFake fake2;
+	fake2.SetCount(1000);
+	fake2.mHold = true;
+	SEvents events2;
+	std::shared_ptr<CMboxEnvelopeLoader> loader2 = MakeLoader(fake2);
+	loader2->StartLoad(kEnvelopes, events2.Notify());
+	PollFor(std::chrono::milliseconds(20));
+	std::thread releaser([&fake2]()
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(30));
+		fake2.mHold = false;
+	});
+	loader2->Stop(false);
+	releaser.join();
+	PollFor(std::chrono::milliseconds(30));
+	CHECK((events2.mEvents.size() == 1) && (events2.mEvents[0] == CMboxEnvelopeLoader::eLoadStopped));
+	CHECK(Contains(fake2.Log(), "F1"));		// the running batch's answer applied
+	loader2->Stop(true);
+}
+
+void TestLoadAdaptive()
+{
+	// Slow batches halve the size down to the minimum
+	const unsigned long first = CMboxEnvelopeLoader::sLoadBatchFirst;
+	const std::chrono::milliseconds grow = CMboxEnvelopeLoader::sLoadGrowBelow;
+	const std::chrono::milliseconds shrink = CMboxEnvelopeLoader::sLoadShrinkAbove;
+	CMboxEnvelopeLoader::sLoadBatchFirst = 400;
+	CMboxEnvelopeLoader::sLoadGrowBelow = std::chrono::milliseconds(2);
+	CMboxEnvelopeLoader::sLoadShrinkAbove = std::chrono::milliseconds(10);
+	SFake fake;
+	fake.SetCount(900);
+	fake.mCaptureSleep = 25;
+	SEvents events;
+	std::shared_ptr<CMboxEnvelopeLoader> loader = MakeLoader(fake);
+	loader->StartLoad(kEnvelopes, events.Notify());
+	Wait([&events]() { return events.Ended(); });
+	CHECK((fake.mLoadSizes.size() >= 4) && (fake.mLoadSizes[0] == 400) && (fake.mLoadSizes[1] == 200) &&
+		(fake.mLoadSizes[2] == 100) && (fake.mLoadSizes[3] == 100));
+	CHECK(fake.HasAll(CMboxEnvelopeLoader::eEnvelopes));
+	CMboxEnvelopeLoader::sLoadBatchFirst = first;
+	CMboxEnvelopeLoader::sLoadGrowBelow = grow;
+	CMboxEnvelopeLoader::sLoadShrinkAbove = shrink;
+	loader->Stop(true);
+}
+
+// A test run, reported when slow (a wait reaching its limit instead of its
+// condition shows here)
+void Run(void (*test)(), const char* name)
+{
+	const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+	test();
+	const long long took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+	if (took > 1000)
+		std::fprintf(stderr, "slow: %s took %lld ms\n", name, took);
+}
+
 } // namespace
 
 int main()
 {
 	async::Main().AttachToThisThread();
 
-	TestPhases();
-	TestQueueOrder();
-	TestBusyReplay();
-	TestNotSent();
-	TestStopLetsBatchFinish();
-	TestStopAbortsAfterDelay();
-	TestStopStayingOpenReplays();
-	TestCompletionAfterDestruction();
-	TestReentry();
-	TestStopAll();
+	Run(TestPhases, "TestPhases");
+	Run(TestQueueOrder, "TestQueueOrder");
+	Run(TestBusyReplay, "TestBusyReplay");
+	Run(TestNotSent, "TestNotSent");
+	Run(TestStopLetsBatchFinish, "TestStopLetsBatchFinish");
+	Run(TestStopAbortsAfterDelay, "TestStopAbortsAfterDelay");
+	Run(TestStopStayingOpenReplays, "TestStopStayingOpenReplays");
+	Run(TestCompletionAfterDestruction, "TestCompletionAfterDestruction");
+	Run(TestReentry, "TestReentry");
+	Run(TestStopAll, "TestStopAll");
+	Run(TestLoadAll, "TestLoadAll");
+	Run(TestLoadSteps, "TestLoadSteps");
+	Run(TestLoadRequestsFirst, "TestLoadRequestsFirst");
+	Run(TestLoadStop, "TestLoadStop");
+	Run(TestLoadRetarget, "TestLoadRetarget");
+	Run(TestLoadRetries, "TestLoadRetries");
+	Run(TestLoadPasses, "TestLoadPasses");
+	Run(TestLoadLoaderStopped, "TestLoadLoaderStopped");
+	Run(TestLoadAdaptive, "TestLoadAdaptive");
 
 	async::Shutdown();
 

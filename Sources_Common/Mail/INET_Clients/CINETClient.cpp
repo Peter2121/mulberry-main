@@ -95,6 +95,73 @@ extern const char* cSpace;
 
 #define FORCE_LOGIN 1
 
+namespace
+{
+
+// A failed command's outcome in the timing log (task C0): the failure's kind
+// from the exception's class and code, never its text (a server's answer can
+// name the user)
+std::string TimingFailure(std::exception& ex)
+{
+	std::string kind;
+	if (dynamic_cast<CTCPTimeoutException*>(&ex) != NULL)
+		kind = "timeout";
+	else if (CTCPException* tcp = dynamic_cast<CTCPException*>(&ex))
+	{
+		switch (tcp->error())
+		{
+		case CTCPException::err_TCPAbort:
+			kind = "aborted";
+			break;
+		case CTCPException::err_TCPFailed:
+			kind = "connection failed";
+			break;
+		case CTCPException::err_TCPNoSSLPlugin:
+		case CTCPException::err_TCPSSLError:
+		case CTCPException::err_TCPSSLCertError:
+		case CTCPException::err_TCPSSLCertNoAccept:
+		case CTCPException::err_TCPSSLClientCertLoad:
+			kind = "TLS error";
+			break;
+		default:
+			// The socket's errno
+			kind = "socket error " + std::to_string(tcp->error());
+			break;
+		}
+	}
+	else if (CINETClient::CINETException* inet = dynamic_cast<CINETClient::CINETException*>(&ex))
+	{
+		switch (inet->error())
+		{
+		case CINETClient::CINETException::err_NoResponse:
+			kind = "NO answer";
+			break;
+		case CINETClient::CINETException::err_BadResponse:
+			kind = "BAD answer";
+			break;
+		case CINETClient::CINETException::err_BadParse:
+			kind = "answer not understood";
+			break;
+		case CINETClient::CINETException::err_NoSTARTTLS:
+			kind = "no STARTTLS";
+			break;
+		case CINETClient::CINETException::err_TryCreateRetry:
+			kind = "TRYCREATE answer";
+			break;
+		default:
+			kind = "protocol error";
+			break;
+		}
+	}
+	else if (CNetworkException* net = dynamic_cast<CNetworkException*>(&ex))
+		kind = "network error " + std::to_string(net->error());
+	else
+		kind = "exception";
+	return "(failed: " + kind + ")";
+}
+
+} // namespace
+
 #pragma mark ____________________________CINETClientResponse
 
 CINETClient::CINETClientResponse::CINETClientResponse()
@@ -315,6 +382,7 @@ void CINETClient::InitINETClient()
 	mStatusUpdateTime = 0;
 
 	mStatusQueue = 0;
+	mBusyCursorStarts = 0;
 	mStatusID = NULL;
 	mErrorID = NULL;
 	mNoBadID = NULL;
@@ -598,6 +666,10 @@ void CINETClient::Close()
 	// Stored answers belong to the session they came from, and their replay
 	// needs the line buffer (task C3)
 	INETDropPendingAnswers();
+
+	// A command still timed (a captured one whose answer was just dropped)
+	// is written now: at quit no next command would write it (task C0)
+	TimingStop("(ended with the connection)");
 
 	// Delete buffers
 	delete[] mLineData;
@@ -2083,8 +2155,12 @@ void CINETClient::INETStartAction(const char* status_id, const char* err_id, con
 		// Cache the error context for later use
 		mErrContext  = err_context;
 
-		// Set status
-		CStatusWindow::SetIMAPStatus(status_id);
+		// Set status: a text given for the commands of a moment in its place
+		// (a sort's background load, task C5)
+		if (!mStatusText.empty())
+			CStatusWindow::SetIMAPStatusText(mStatusText);
+		else
+			CStatusWindow::SetIMAPStatus(status_id);
 
 		// Start busy cursor
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
@@ -2092,13 +2168,19 @@ void CINETClient::INETStartAction(const char* status_id, const char* err_id, con
 		//if (LThread::InMainThread())
 		//	::BeginResSpinning(crsr_StdSpin);
 #elif __dest_os == __win32_os
-		// Only do in main thread
+		// Only do in main thread, counted for its stop (mBusyCursorStarts)
 		if (CTaskQueue::sTaskQueue.InMainThread())
+		{
 			CMulberryApp::sApp->BeginWaitCursor();
+			mBusyCursorStarts++;
+		}
 #elif __dest_os == __linux_os
-		// Only do in main thread
+		// Only do in main thread, counted for its stop (mBusyCursorStarts)
 		if (CTaskQueue::sTaskQueue.InMainThread())
+		{
 			CWaitCursor::StartBusyCursor();
+			mBusyCursorStarts++;
+		}
 #else
 #error __dest_os
 #endif
@@ -2136,12 +2218,12 @@ bool CINETClient::INETPauseAction(bool pause)
 		//if (LThread::InMainThread())
 		//	::StopSpinning();
 #elif __dest_os == __win32_os
-		// Only do in main thread
-		if (CTaskQueue::sTaskQueue.InMainThread())
+		// Only do in main thread, for a busy cursor this client started
+		if (CTaskQueue::sTaskQueue.InMainThread() && (mBusyCursorStarts > 0))
 			CMulberryApp::sApp->EndWaitCursor();
 #elif __dest_os == __linux_os
-		// Only do in main thread
-		if (CTaskQueue::sTaskQueue.InMainThread())
+		// Only do in main thread, for a busy cursor this client started
+		if (CTaskQueue::sTaskQueue.InMainThread() && (mBusyCursorStarts > 0))
 			CWaitCursor::StopBusyCursor();
 #else
 #error __dest_os
@@ -2156,12 +2238,12 @@ bool CINETClient::INETPauseAction(bool pause)
 		//if (LThread::InMainThread())
 		//	::BeginResSpinning(crsr_StdSpin);
 #elif __dest_os == __win32_os
-		// Only do in main thread
-		if (CTaskQueue::sTaskQueue.InMainThread())
+		// Only do in main thread, for a busy cursor this client started
+		if (CTaskQueue::sTaskQueue.InMainThread() && (mBusyCursorStarts > 0))
 			CMulberryApp::sApp->BeginWaitCursor();
 #elif __dest_os == __linux_os
-		// Only do in main thread
-		if (CTaskQueue::sTaskQueue.InMainThread())
+		// Only do in main thread, for a busy cursor this client started
+		if (CTaskQueue::sTaskQueue.InMainThread() && (mBusyCursorStarts > 0))
 			CWaitCursor::StartBusyCursor();
 #else
 #error __dest_os
@@ -2187,13 +2269,23 @@ void CINETClient::INETStopAction()
 		//if (LThread::InMainThread())
 		//	::StopSpinning();
 #elif __dest_os == __win32_os
-		// Only do in main thread
-		if (CTaskQueue::sTaskQueue.InMainThread())
+		// Only do in main thread, for a busy cursor this client started: a
+		// captured command started on its I/O thread, without one, and stops
+		// at its replay on main (tasks C3-C5)
+		if (CTaskQueue::sTaskQueue.InMainThread() && (mBusyCursorStarts > 0))
+		{
 			CMulberryApp::sApp->EndWaitCursor();
+			mBusyCursorStarts--;
+		}
 #elif __dest_os == __linux_os
-		// Only do in main thread
-		if (CTaskQueue::sTaskQueue.InMainThread())
+		// Only do in main thread, for a busy cursor this client started: a
+		// captured command started on its I/O thread, without one, and stops
+		// at its replay on main (tasks C3-C5)
+		if (CTaskQueue::sTaskQueue.InMainThread() && (mBusyCursorStarts > 0))
+		{
 			CWaitCursor::StopBusyCursor();
+			mBusyCursorStarts--;
+		}
 #else
 #error __dest_os
 #endif
@@ -2578,6 +2670,7 @@ std::exception_ptr CINETClient::INETReplayAnswer(SCapturedAnswer& answer)
 		{
 			try
 			{
+				TimingStop(TimingFailure(ex).c_str());
 				INETStopAction();
 				INETHandleError(ex, err_id, nobad_id);
 			}
@@ -2599,6 +2692,7 @@ std::exception_ptr CINETClient::INETReplayAnswer(SCapturedAnswer& answer)
 		{
 			try
 			{
+				TimingStop("(failed: unknown exception)");
 				INETStopAction();
 				CINETException iex(CINETException::err_INETUnknown);
 				INETHandleError(iex, err_id, nobad_id);
@@ -2720,7 +2814,8 @@ void CINETClient::INETSendString(const char* str, int flags, bool handle_throw)
 		const char* err_id = mErrorID;
 		const char* nobad_id = mNoBadID;
 
-		// Stop UI action on failure
+		// Stop timing and UI action on failure
+		TimingStop(TimingFailure(ex).c_str());
 		INETStopAction();
 
 		// Handle error
@@ -2750,7 +2845,8 @@ void CINETClient::INETSendString(const char* str, int flags, bool handle_throw)
 		const char* err_id = mErrorID;
 		const char* nobad_id = mNoBadID;
 
-		// Stop UI action on failure
+		// Stop timing and UI action on failure
+		TimingStop("(failed: unknown exception)");
 		INETStopAction();
 
 		// Handle error
@@ -2784,8 +2880,9 @@ void CINETClient::INETFinishSend(bool handle_throw)
 }
 
 // Task C0 (MULBERRY_TIMING_LOG): a command's time from its sending to its
-// answer processed; one that ended without reaching INETFinishSend (an
-// error) is written when the next one starts
+// answer processed.  A failure writes it at once (INETSendString's catch, or
+// the replay's); one still timed when the next starts, or when the connection
+// is released, ended without either
 void CINETClient::TimingStart(const char* status_id)
 {
 	if (!timinglog::Enabled())

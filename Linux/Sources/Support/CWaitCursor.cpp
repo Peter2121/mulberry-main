@@ -16,6 +16,7 @@
 
 #include "CWaitCursor.h"
 #include "CMulberryApp.h"
+#include "CLog.h"
 
 #include <JXCursor.h>
 #include <JXDisplay.h>
@@ -33,6 +34,14 @@ void CWaitCursor::StartBusyCursor()
 
 void CWaitCursor::StopBusyCursor()
 {
+	// A stop without its start is a caller's bug: logged, never counted (the
+	// count would wrap around and no later stop would reset the cursor)
+	if (sBusy == 0)
+	{
+		CLOG_LOGERROR("CWaitCursor::StopBusyCursor: no busy cursor to stop");
+		return;
+	}
+
 	// Bump down reference count
 	if (!--sBusy)
 	{

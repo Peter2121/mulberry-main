@@ -26,6 +26,14 @@
 //    Finish (CMbox::FinishFetch); then the next batch.
 // At most one batch at a time; requests are queued newest first.
 //
+// A background load (section 10.11, task C5): every message's envelopes,
+// then optionally their References, fetched in batches by the same three
+// phases, the connection's lock free between them; requests go before its
+// next batch.  Its batches follow the sequence numbers (the sorted list moves
+// as they arrive), their size adapts to the server (a batch lasting about a
+// second), messages missed (an expunge shifting the numbers) are taken by a
+// further pass.  Its progress and end are posted to the main thread.
+//
 // Stopping (closing the mailbox, logging off, quitting, the preferences
 // replaced): no new batch; a batch fetching is left to finish so that the
 // connection stays in step with the server (its LOGOUT is then clean), the
@@ -59,12 +67,40 @@ class IoContext;
 class CMboxEnvelopeLoader : public std::enable_shared_from_this<CMboxEnvelopeLoader>
 {
 public:
+	// What a batch fetches
+	enum EKind
+	{
+		eEnvelopes,			// the summary (CMbox::PrepareFetch)
+		eReferences			// the References header (local threading)
+	};
+
 	// What a batch fetches (CMbox::SFetchPlan's content)
 	struct SPlan
 	{
+		EKind						mKind = eEnvelopes;
 		std::vector<unsigned long>	mNums;		// sequence numbers
 		std::vector<std::uintptr_t>	mMsgs;		// the messages by address (never followed)
+		std::string					mStatus;	// the status shown for its commands (empty: theirs)
 	};
+
+	// A background load's state, given with its notifications
+	enum ELoadEvent
+	{
+		eLoadBatch,			// a batch done (its answer applied)
+		eLoadDone,			// every step done
+		eLoadStopped,		// stopped (StopLoad, the loader stopped with its mailbox open)
+		eLoadFailed			// a batch failed (already reported), or never sent
+	};
+	struct SLoadProgress
+	{
+		std::uint64_t	mJob = 0;			// StartLoad's job: a replaced job's events can be told apart
+		EKind			mKind = eEnvelopes;	// the step running (the last one at the end)
+		std::size_t		mStep = 0;			// its index, of mSteps
+		std::size_t		mSteps = 0;
+		unsigned long	mDone = 0;			// messages fetched by this step
+		unsigned long	mTotal = 0;			// missing when the step started, plus what came since
+	};
+	typedef std::function<void(ELoadEvent event, const SLoadProgress& progress)> LoadNotify;
 
 	enum EReplay
 	{
@@ -89,6 +125,14 @@ public:
 
 		// Main thread: what to fetch; false: nothing
 		virtual bool		Prepare(unsigned long msg_num, unsigned long count, SPlan& plan) = 0;
+
+		// Main thread, a background load: up to count messages missing
+		// plan.mKind's data, from cursor on (0: a pass starts; the backend's
+		// own order), cursor moved past them; false: none left in this pass
+		virtual bool		PrepareLoad(unsigned long& cursor, unsigned long count, SPlan& plan) = 0;
+
+		// Main thread: how many messages miss kind's data
+		virtual unsigned long	CountMissing(EKind kind) = 0;
 
 		// I/O thread: the fetch captured and queued on the connection, under
 		// its lock (waited for while stop is not requested; once held, a stop
@@ -149,6 +193,34 @@ public:
 	bool		IsBusy() const
 		{ return mBusy.load(); }
 
+	// Main thread: a background load of steps (in order; eEnvelopes first),
+	// notify called (posted, on the main thread) after each batch and at the
+	// end, also after a stop for closing (eLoadStopped): notify must check
+	// that its target still exists (CMbox: a weak pointer); returns its job.  A load running takes the new steps and notify
+	// (the step running kept if it is one of them, the job done if it is
+	// past them): the job is the same.  Not while stopped (0)
+	std::uint64_t	StartLoad(const std::vector<EKind>& steps, LoadNotify notify);
+
+	// Main thread: no new batch of the load (the running one ends normally),
+	// eLoadStopped notified
+	void		StopLoad();
+
+	// Main thread: a background load running, and its job (0: none)
+	bool		IsLoading() const
+		{ return static_cast<bool>(mLoad); }
+	std::uint64_t	GetLoadJob() const
+		{ return mLoad ? mLoad->mProgress.mJob : 0; }
+
+	// The background load's tuning (tests shorten the times)
+	static unsigned long				sLoadBatchFirst;		// 250 messages
+	static unsigned long				sLoadBatchMin;			// 100
+	static unsigned long				sLoadBatchMax;			// 2000
+	static std::chrono::milliseconds	sLoadGrowBelow;			// 500 ms: a faster batch doubles the size
+	static std::chrono::milliseconds	sLoadShrinkAbove;		// 2 s: a slower one halves it
+	static std::chrono::milliseconds	sLoadRetryPause;		// 500 ms before a batch not sent is tried again
+	static unsigned int					sLoadMaxRetries;		// 3
+	static unsigned int					sLoadMaxPasses;			// 3 passes fetching something, per step
+
 	// Every loader, main thread
 	static void	StopAll(bool closing);
 	static void	StopAccount(const void* account, bool closing);
@@ -187,6 +259,24 @@ private:
 		std::stop_source	mStop;						// stops the capture
 		bool				mAborted = false;			// main thread
 		std::chrono::steady_clock::time_point	mCaptured;	// when the I/O work ended (trace)
+		std::chrono::steady_clock::duration		mCaptureTook{};	// set by the I/O work
+		bool				mForLoad = false;			// a background load's batch
+		bool				mDelay = false;				// the I/O work waits sLoadRetryPause first
+		unsigned long		mCursorBefore = 0;			// the load's cursor before it (planned again)
+		std::uint64_t		mLoadJob = 0;				// the load's job (a later job ignores it)
+	};
+
+	struct SLoad
+	{
+		std::vector<EKind>	mSteps;
+		LoadNotify			mNotify;
+		SLoadProgress		mProgress;
+		unsigned long		mCursor = 0;
+		unsigned int		mPasses = 0;				// passes of this step that fetched something
+		bool				mPassFetched = false;
+		unsigned long		mBatchSize = 0;
+		unsigned int		mRetries = 0;				// batches not sent in a row
+		bool				mDelayNext = false;
 	};
 
 	enum EState
@@ -209,11 +299,19 @@ private:
 	std::atomic<bool>					mBusy{false};
 	std::uint64_t						mNextId = 0;
 	std::vector<SDone>					mDone;			// waited requests done
+	std::unique_ptr<SLoad>				mLoad;			// the background load
+	std::uint64_t						mNextJob = 0;
 
 	void		StartNext();
 	void		Completed(std::uint64_t batch);
 	void		TryReplay();
 	void		EndBatch(EResult result, std::exception_ptr failure);
+	bool		StartLoadBatch();
+	void		EndLoadBatch(const SBatch& batch, EResult result);
+	void		StartStep(std::size_t step);
+	void		EndLoad(ELoadEvent event);
+	void		PostLoadEvent(ELoadEvent event);
+	void		RunBatch(const std::shared_ptr<SBatch>& batch);
 	void		Register();
 	void		Unregister();
 
