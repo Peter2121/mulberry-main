@@ -86,6 +86,7 @@
 
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <thread>
@@ -115,6 +116,10 @@ std::string TimingFailure(std::exception& ex)
 			break;
 		case CTCPException::err_TCPFailed:
 			kind = "connection failed";
+			break;
+		case ENETRESET:
+			// Also the connection check's abort (CTCPSocket::SetNetworkAbort)
+			kind = "network reset";
 			break;
 		case CTCPException::err_TCPNoSSLPlugin:
 		case CTCPException::err_TCPSSLError:
@@ -1204,6 +1209,9 @@ void CINETClient::LogonOnce()
 		CLOG_LOGTHROW(CINETException, CINETException::err_BadResponse);
 		throw CINETException(CINETException::err_BadResponse);
 	}
+
+	// Logged on: the network answers; starts waiting for it tried at once
+	CLogonRetry::NetworkBack();
 }
 
 // Get default port
@@ -3319,9 +3327,15 @@ void CINETClient::INETDisplayError(CINETException& ex, const char* err_id, const
 void CINETClient::INETDisplayError(CTCPException& ex, const char* err_id, const char* nobad_id)
 {
 	// An account's start without network: tried again later, not shown
-	// (CLogonRetry)
+	// (CLogonRetry); which failure, for the timing log (its kind, no text)
 	if (CLogonRetry::QuietNetworkError(ex))
+	{
+		if (timinglog::Enabled())
+			timinglog::Write("net", "logon failed (network)", std::chrono::steady_clock::duration::zero(),
+				std::string("account \"") + ((GetAccount() != NULL) ? GetAccount()->GetName().c_str() : "") + "\" " +
+				TimingFailure(ex));
 		return;
+	}
 
 	// Get Error context
 	cdstring err_context;
@@ -3333,6 +3347,7 @@ void CINETClient::INETDisplayError(CTCPException& ex, const char* err_id, const 
 	{
 	case CTCPException::err_TCPAbort:
 	case CTCPException::err_TCPFailed:
+	case ENETRESET:		// also the connection check's abort (the computer's addresses changed)
 		mapped_errid = "Error::INET::ConnectionAborted";
 		break;
 	case CTCPException::err_TCPNoSSLPlugin:

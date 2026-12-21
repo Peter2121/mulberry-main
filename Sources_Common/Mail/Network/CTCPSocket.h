@@ -128,6 +128,14 @@ public:
 
 	virtual void SetAbort()
 		{ mAbort = true; }
+
+	// The connection check's abort (CheckConnections: the computer's
+	// addresses changed): the command running, or the next one, fails with
+	// a network error (ENETRESET), as for a network failure, not as a
+	// user's or the program's abort (err_TCPAbort): an account's start is
+	// then tried again quietly (CLogonRetry)
+	void SetNetworkAbort()
+		{ mNetworkAbort = true; mAbort = true; }
 	virtual void TCPHandleError(int err);
 
 	virtual void TCPNameToIP(const cdstring& name, ip_addr* ip, const cdstring& cname);
@@ -214,6 +222,7 @@ protected:
 	TCPState					mTCPState;			// Status
 	bool						mCancel;			// User cancel flag
 	bool						mAbort;				// Program abort flag
+	std::atomic<bool>			mNetworkAbort{false};	// mAbort set by the connection check (SetNetworkAbort)
 	time_t						mLastClock;			// Last value of clock after call
 
 	CBusyContext				mBusy;				// Busy details
@@ -270,7 +279,7 @@ protected:
 			void TCPSelectYield(bool read, unsigned long secs = -1);
 
 			// Errors
-			void TCPForceAbort();
+			void TCPForceAbort(bool network = false);
 };
 
 #endif

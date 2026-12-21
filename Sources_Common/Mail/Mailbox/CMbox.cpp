@@ -69,15 +69,17 @@ bool CaptureReplaySwitch()
 	return sOn;
 }
 
-// Debug switch MULBERRY_ENVELOPE_LOADER ("1", or anything but "0"): the
-// mailbox list's envelope fetches go through the envelope loader, the caller
-// waiting for them (ASYNC-HARMONIZATION-PLAN.md 10.10, task C4); read once
+// The envelope loader (ASYNC-HARMONIZATION-PLAN.md 10.10 and 10.11, tasks C4
+// and C5): the mailbox list's envelope fetches and the sorts' loads run on
+// the account's I/O thread.  On by default since 2026-12-21; the switch
+// MULBERRY_ENVELOPE_LOADER=0 turns it off (the fetches on the main thread, as
+// before), for a problem to tell apart; read once
 bool EnvelopeLoaderSwitch()
 {
 	static const bool sOn = []()
 	{
 		const char* value = std::getenv("MULBERRY_ENVELOPE_LOADER");
-		return (value != NULL) && (*value != 0) && (std::strcmp(value, "0") != 0);
+		return (value == NULL) || (std::strcmp(value, "0") != 0);
 	}();
 	return sOn;
 }
@@ -117,6 +119,9 @@ struct CMbox::SSortLoad
 	std::atomic<std::uint64_t>	mJob{0};			// the loader's job; 0: no load
 	ESortMessageBy				mTarget = cSortMessageNumber;
 	bool						mClosed = false;	// Close() started: nothing more
+
+	// The step of the batch planned last (the progress's counts), main thread
+	CMboxEnvelopeLoader::EKind	mKind = CMboxEnvelopeLoader::eEnvelopes;
 
 	// What the end of a load leaves to apply (ApplyLoadedSort)
 	enum EApply
@@ -218,8 +223,9 @@ public:
 		plan.mMsgs = fetch.mMsgs;
 
 		// Its commands show the sort's status ("Sorting INBOX by Thread..."),
-		// composed here on the main thread
-		plan.mStatus = mMbox->IsSortLoading() ? mMbox->GetSortLoadStatus().c_str() : "";
+		// composed here on the main thread.  Only the mailbox's own load plans
+		// here: its target recorded before the load started (PrepareSort)
+		plan.mStatus = mMbox->GetSortLoadStatus().c_str();
 		return found;
 	}
 	virtual unsigned long CountMissing(CMboxEnvelopeLoader::EKind kind)
@@ -1376,14 +1382,18 @@ void CMbox::Close(bool grab_proto, bool no_check, bool force, bool allow_punt, C
 	timinglog::Scope timing("close", timinglog::Enabled() ? std::string("mailbox \"") + GetName().c_str() + "\"" : std::string());
 
 	// A sort's background load: nothing more delivered (task C5); its
-	// status replaced (the close may send no command that would do it)
+	// status and progress replaced (the close may send no command that would
+	// do it)
 	if (mOpenInfo->mSortLoad)
 	{
 		const bool loading = (mOpenInfo->mSortLoad->mJob.load() != 0);
 		mOpenInfo->mSortLoad->mClosed = true;
 		mOpenInfo->mSortLoad->mJob = 0;
 		if (loading)
+		{
 			CMailControl::ShowIdleStatus();
+			CStatusWindow::SetIMAPProgress(-1);
+		}
 	}
 
 	// Its envelope loader stopped first, and waited for (task C4): a batch
@@ -2317,6 +2327,16 @@ CMbox::ESortPrepare CMbox::PrepareSort(ESortMessageBy sort_by, bool full)
 	// Created with the open state (CMbox::Open)
 	if (!mOpenInfo->mSortLoad)
 		return ValidSort(sort_by) ? eSortReady : eSortAsk;
+
+	// The target and the step recorded first: StartLoad may plan the first
+	// batch at once, whose status names the target (restored if refused)
+	SSortLoad& load = *mOpenInfo->mSortLoad;
+	const ESortMessageBy previous_target = load.mTarget;
+	const CMboxEnvelopeLoader::EKind previous_kind = load.mKind;
+	load.mTarget = sort_by;
+	if (!IsSortLoading())
+		load.mKind = (CountMissingEnvelopes() > 0) ? CMboxEnvelopeLoader::eEnvelopes : CMboxEnvelopeLoader::eReferences;
+
 	std::weak_ptr<SSortLoad> weak = mOpenInfo->mSortLoad;
 	const std::uint64_t job = loader->StartLoad(steps,
 		[weak](CMboxEnvelopeLoader::ELoadEvent event, const CMboxEnvelopeLoader::SLoadProgress& progress)
@@ -2326,6 +2346,8 @@ CMbox::ESortPrepare CMbox::PrepareSort(ESortMessageBy sort_by, bool full)
 	// Refused (the loader stopped meanwhile): as without it
 	if (job == 0)
 	{
+		load.mTarget = previous_target;
+		load.mKind = previous_kind;
 		if (full)
 		{
 			CacheAllMessages();
@@ -2334,8 +2356,7 @@ CMbox::ESortPrepare CMbox::PrepareSort(ESortMessageBy sort_by, bool full)
 		return ValidSort(sort_by) ? eSortReady : eSortAsk;
 	}
 
-	mOpenInfo->mSortLoad->mTarget = sort_by;
-	mOpenInfo->mSortLoad->mJob = job;
+	load.mJob = job;
 	return eSortLoading;
 }
 
@@ -2388,8 +2409,11 @@ bool CMbox::SortReadyForDisplay(ESortMessageBy sort_by)
 
 cdstring CMbox::GetSortLoadStatus() const
 {
+	// The load's own target (recorded before it starts: the first batch's
+	// status is composed while StartLoad plans it), else the sort
+	const ESortMessageBy sort_by = (IsFullOpen() && mOpenInfo->mSortLoad) ? mOpenInfo->mSortLoad->mTarget : GetSortBy();
+
 	// The sort's name: the column titles, in the sort's order (0-based)
-	const ESortMessageBy sort_by = GetPendingSort();
 	unsigned long index = 0;
 	if (sort_by == cSortMessageDisplayFrom)
 		index = cSortMessageFrom - 1;
@@ -2420,6 +2444,42 @@ cdstring CMbox::GetSortLoadStatus() const
 	}
 	result += text.substr(start);
 	return cdstring(result.c_str());
+}
+
+long CMbox::GetSortLoadProgress() const
+{
+	if (!IsSortLoading())
+		return -1;
+
+	// The step's counts, from the mailbox itself (exact: rows fetched by a
+	// row request, a preview or new mail counted too): the messages concerned
+	// (envelopes: the matched ones in a matched view, as the load counts
+	// them; References: all), and those that have it already
+	unsigned long concerned = 0;
+	unsigned long missing = 0;
+	if (mOpenInfo->mSortLoad->mKind == CMboxEnvelopeLoader::eReferences)
+	{
+		concerned = mOpenInfo->mMessages->size();
+		missing = CountMissingReferences();
+	}
+	else
+	{
+		if (GetViewMode() == eViewMode_ShowMatch)
+		{
+			for(CMessageList::const_iterator iter = mOpenInfo->mSortedMessages->begin(); iter != mOpenInfo->mSortedMessages->end(); iter++)
+			{
+				if (!(*iter)->IsFake())
+					concerned++;
+			}
+		}
+		else
+			concerned = mOpenInfo->mMessages->size();
+		missing = CountMissingEnvelopes();
+	}
+	if (concerned == 0)
+		return 100;
+	const unsigned long have = (concerned > missing) ? concerned - missing : 0;
+	return static_cast<long>((static_cast<unsigned long long>(have) * 100) / concerned);
 }
 
 bool CMbox::ApplyLoadedSort()
@@ -3211,8 +3271,8 @@ void CMbox::CacheMessage(unsigned long msg_num,	unsigned long count)
 	if (!IsFullOpen())
 		return;
 
-	// Debug switch MULBERRY_ENVELOPE_LOADER (task C4): the fetch run by the
-	// loader on the account's I/O thread, waited for here.  Not from the
+	// The envelope loader (task C4; off with MULBERRY_ENVELOPE_LOADER=0): the
+	// fetch run by the loader on the account's I/O thread, waited for here.  Not from the
 	// loader's own replay or off the main thread, nor while this thread holds
 	// the connection's lock (an opening loading its messages: the capture
 	// would wait for it): fetched below, as before
@@ -3488,6 +3548,10 @@ bool CMbox::PrepareLoadEnvelopes(unsigned long& cursor, unsigned long count, SFe
 	if (!IsFullOpen() || (count == 0))
 		return false;
 
+	// The step the progress counts (GetSortLoadProgress)
+	if (mOpenInfo->mSortLoad)
+		mOpenInfo->mSortLoad->mKind = CMboxEnvelopeLoader::eEnvelopes;
+
 	const bool matched = (GetViewMode() == eViewMode_ShowMatch);
 	std::vector<std::uintptr_t> shown;
 	if (matched)
@@ -3521,6 +3585,10 @@ bool CMbox::PrepareLoadReferences(unsigned long& cursor, unsigned long count, SF
 	plan.mMsgs.clear();
 	if (!IsFullOpen() || (count == 0))
 		return false;
+
+	// The step the progress counts (GetSortLoadProgress)
+	if (mOpenInfo->mSortLoad)
+		mOpenInfo->mSortLoad->mKind = CMboxEnvelopeLoader::eReferences;
 
 	// As LoadReferences: the messages with an envelope and no References,
 	// from the newest back

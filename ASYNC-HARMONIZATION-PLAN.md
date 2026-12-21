@@ -907,8 +907,8 @@ are C3–C9 below, in the new order.
 | **C1c** | Found in a live test 2026-12-14: an account set to log on at start failed with "The connection to the server has been terminated..." (the network not up yet after the boot) and stayed logged off, as did another one. **Done 2026-12-14:** `Sources_Common/Mail/Control/CLogonRetry` (no GUI). A start (mail, calendar, contacts, web calendars) failing for a network reason (TCP failure or timeout, no route, refused, reset, name lookup "try again", an OAuth2 token request without network) shows no alert: the status line says it, the start is tried again after 30 s, 1, 2, then every 5 min, 30 min in all, from `CMailControl::SpendTime`; the last try shows the usual alert. A mail account's retry also does what follows a start (mailboxes opened at login, its 3-pane tabs saved at the last quit). Other failures are shown at once, as before. The retry's logon runs on the main thread, as the first one: section 9 moves it. Debug switch `MULBERRY_LOGON_RETRY_SCALE=n` divides the pauses (tests) | with the network off at start, no alert; the accounts log on by themselves when it comes back |
 | **C2** | Audit of the state a fetch changes (10.3), with section 9's B1 (was C1). **Audit done 2026-12-17 (10.7):** races existing today (R1–R17, reachable through the mail-check thread, C1's logons or the preferences dialog), the C2 items, two existing bugs; R1–R3, R8, R11–R16 done, R4 and R10 in part (2026-12-17), the other fixes to do | every item fixed or shown safe |
 | **C3** | `IFetchSink` in `CIMAPClient` (was C2): the mailbox sink (today's behaviour, unchanged) and a detached result; `UID FETCH` by UID; untagged responses kept in the result. **Analysis done 2026-12-18 (10.8):** UIDs are unknown before the fetch, and literals are read in the middle of parsing; a third design, capture on the I/O thread and replay through the unchanged parser on the main thread, recommended; the parse share measured the same day (0.5 s of 6.9 s, 0.05 s of 7.8 s). **Design C decided 2026-12-18; detailed design in 10.9; steps 1–4 done the same day** (capture and replay, the debug switch; the live check with the switch to do) | the IMAP tests and a fetch into a detached result from a recorded session give the same messages |
-| **C4** | `CMboxEnvelopeLoader` (was C3): queue, coalescing, I/O context, scope and stop, install on the main thread, broadcast. **Detailed design 2026-12-18 (10.10)**, with closing and quitting during long fetches and sorts (loaders stopped and waited for before mailboxes, connections and accounts close; a running batch left to finish so `LOGOUT` stays clean, aborted after 10 s or on Cancel). **Steps 1–5 done 2026-12-18**, with a "Shutting down..." window during the quit; **live check with `MULBERRY_ENVELOPE_LOADER=1` done 2026-12-19** (timings equal or better than the synchronous fetch; the drafts' save on close fixed on the way) | tests without network (a fake client): order, coalescing, a mailbox closed during a fetch, an expunge arriving with a fetch |
-| **C5** | Sorting and threading in the background (was C6, first part): the fetches of `CacheAllMessages` and of local threading through the loader, with progress and Stop; the list sorted when they end. **Analysis and decisions 2026-12-19 (10.11)** | sorting or threading the 8,066-message INBOX leaves the window usable |
+| **C4** | `CMboxEnvelopeLoader` (was C3): queue, coalescing, I/O context, scope and stop, install on the main thread, broadcast. **Detailed design 2026-12-18 (10.10)**, with closing and quitting during long fetches and sorts (loaders stopped and waited for before mailboxes, connections and accounts close; a running batch left to finish so `LOGOUT` stays clean, aborted after 10 s or on Cancel). **Steps 1–5 done 2026-12-18**, with a "Shutting down..." window during the quit; **live check with `MULBERRY_ENVELOPE_LOADER=1` done 2026-12-19** (timings equal or better than the synchronous fetch; the drafts' save on close fixed on the way); **the default since 2026-12-21** (`MULBERRY_ENVELOPE_LOADER=0` turns it off) | tests without network (a fake client): order, coalescing, a mailbox closed during a fetch, an expunge arriving with a fetch |
+| **C5** | Sorting and threading in the background (was C6, first part): the fetches of `CacheAllMessages` and of local threading through the loader, with progress and Stop; the list sorted when they end. **Analysis and decisions 2026-12-19 (10.11); steps 1–6 done 2026-12-19 to 2026-12-21; live checks done 2026-12-21 (`tmp/LIVE-TESTS.md` Z); the default since 2026-12-21 with C4 (`MULBERRY_ENVELOPE_LOADER=0` turns it off); everyday use goes on** | sorting or threading the 8,066-message INBOX leaves the window usable |
 | **C6** | `CMailboxTable::DrawRow` (was C4): placeholders, one request per redraw, redraw on the broadcast; the synchronous `GetCacheMessage` gone from drawing | the checks of 10.5 |
 | **C7** | Main-thread users of a message not yet fetched (open, reply, flag) go through the loader (was C5) | no envelope fetch left on the main thread (C0's log) |
 | **C8** | The mailbox's `SELECT` and first load through the loader too (was C6, second part) | no fetch of the opening on the main thread |
@@ -1698,7 +1698,7 @@ with the fake backend):
   and expunges are seen), captured on the I/O thread, replayed and finished
   on the main thread, as C4's.
 - **Batch size adaptive:** first 250 messages, doubled while a batch takes
-  under 0.5 s, halved over 2 s, between 100 and 2,000: the lock is free at
+  under 0.7 s (0.5 s until 2026-12-21, see step 6), halved over 2 s, between 100 and 2,000: the lock is free at
   least every second or two, whatever the server.
 - **Waited requests and row requests go first** (the queue's newest-first
   rule): a command or a visible row is served before the next batch.
@@ -1793,6 +1793,8 @@ check, then the default (decision 4).
    batch ends (empty meanwhile; C6 adds placeholders).
 4. **The switch:** C4 and C5 become the default after C5's live check (the
    switch then kept to turn the loader off, `MULBERRY_ENVELOPE_LOADER=0`).
+   Done 2026-12-21 (`EnvelopeLoaderSwitch()`: on unless the variable is
+   "0").
 
 #### Steps
 
@@ -1835,7 +1837,8 @@ check, then the default (decision 4).
   numbers: the sorted list moves after each batch); requests go first
   (`StartNext` serves the queue, then the load); a pass fetching something is
   followed by another, at most `sLoadMaxPasses` (3) per step; size adapted
-  (`sLoadBatchFirst` 250, doubled under `sLoadGrowBelow` 0.5 s, halved over
+  (`sLoadBatchFirst` 250, doubled under `sLoadGrowBelow` 0.5 s (0.7 s since
+  step 6), halved over
   `sLoadShrinkAbove` 2 s, between 100 and 2,000); a batch not sent planned
   again from its cursor after `sLoadRetryPause` (0.5 s, a stop ends it), at
   most `sLoadMaxRetries` (3) in a row, then `eLoadFailed`.
@@ -2017,6 +2020,108 @@ check, then the default (decision 4).
   later: the queued requests merged into one batch, a request sized for a
   screen during a load. Left as is for now (decided 2026-12-21: more
   real-life tests first).
+
+#### Implementation, step 6 (2026-12-21)
+
+- **Batch size threshold** (decided 2026-12-21): `sLoadGrowBelow` 0.5 s →
+  0.7 s. Measured on Gmail the same day (77 batches): envelopes about 0.9 ms
+  per message plus 0.1 s per command, a 500-message batch 0.55 s median
+  (0.45–0.74), so the size mostly stayed at 500 (half the design's batch of
+  about a second; about 12 batches for 6,000 messages, about 2 s of
+  overhead). With 0.7 s, 500 grows to 1,000 (about 1 s) and stays. A
+  size aimed at a target time (the next size proportional to the target
+  over the time taken) is kept for later: `NICETOHAVE.md`, N2.
+- **The step's progress** (decided 2026-12-21): first tried as counts in
+  the status text ("Sorting INBOX by Thread... (envelopes 3000 of 6083)"),
+  cut after "(envelopes": the status field is 240 px in both the 3-pane
+  window's bottom line and the separate status window (a longer text wraps
+  onto a hidden second line; a long mailbox name was already cut the same
+  way). Chosen instead: the status text unchanged ("Sorting INBOX by
+  Thread..."), and the step's percentage in the progress field next to it
+  (where Mulberry shows "47%" elsewhere): `CMbox::GetSortLoadProgress()`,
+  exact within a step (in messages), restarting at 0 for the References
+  step. Counted from the mailbox when asked, not the loader's tally (which
+  misses rows fetched by row requests, a preview or new mail): the
+  messages concerned (envelopes: the matched ones in a matched view;
+  References: all) and those having it. The step: the one of the batch
+  planned last (`PrepareLoadEnvelopes` / `PrepareLoadReferences` record
+  it); at the start, envelopes if any is missing. Set when the sort is
+  clicked and after each batch (about once a second); cleared at every end
+  (done, stopped, failed, replaced) and when the mailbox closes during a
+  load. Another command's progress (a download) may replace it until the
+  next batch.
+- Found while doing it: `PrepareSort` recorded the target and the job only
+  after `StartLoad`, which may plan the first batch at once; that batch got
+  no status text ("Fetching message information..." until its end). The
+  target and step are now recorded before `StartLoad` (restored if it is
+  refused), and the status reads the target from the load's state.
+- **Timing lines** (the loader's trace, `loader ...` in the timing log):
+  `load start` (job, steps), `load retarget` (new steps; "past them: done"),
+  `load step` (its start, messages missing), `load pass` (a pass after the
+  first), `load step end` (its time, fetched of missing, batches, passes),
+  `load end` (the job's time, done / stopped / failed, messages, batches,
+  row requests served meanwhile). `SLoad` keeps the figures; `mPasses`
+  now counts the passes started after the first (same behaviour). Test
+  `TestLoadTrace` (83 checks).
+- `tmp/LIVE-TESTS.md`, section Z: the C5 checks (those done 2026-12-21
+  marked), a sample of the timing lines.
+- Found in the live check (Z7): a click on the current sort's column during
+  a load reversed its direction instead of choosing it again
+  (`CTitleTableView::HandleMouseDown` compares the column with
+  `GetSortBy()`, the current sort, which the titles keep during a load:
+  decision 1). Fixed: `CTableView::GetSortTarget()` (default `GetSortBy()`),
+  overridden by `CMailboxView` with `CMbox::GetPendingSort()`; the left
+  click compares with it. Clicking the current sort during a load now asks
+  for it again: ready (the load stopped) or a retarget; clicking the sort
+  loading reverses the direction (kept for the target). The arrow and the
+  right-click menu stay on the current sort.
+- Found in the live check, not C5 (2026-12-21): at a start, GMail's
+  AUTHENTICATE waited about 6 s; the connection check
+  (`CTCPSocket::CheckConnections`, run after 5 s of waiting) aborted GMail's
+  and Flytrace's sockets (presumably the laptop's addresses changed:
+  wifi/VPN). Two defects followed. (1) The connection check's abort was the
+  same error as a user's Cancel (`err_TCPAbort`), so `CLogonRetry` did not
+  retry GMail's start: the modal "You must login again" instead, and no tab
+  restore. (2) During that modal alert the periodic check started IDLE on
+  Flytrace's aborted connection, which then waited to reconnect (logged
+  off); the tab restore, run once after the starts, keeps only accounts
+  logged on, so Flytrace's tab (and open-at-login mailboxes) were skipped,
+  and its reconnect later restored nothing. Fixed: (1) `SetNetworkAbort()`:
+  the connection check's abort fails the command with `ENETRESET` (a user's
+  Cancel or the program's abort keep `err_TCPAbort`); `CLogonRetry` counts
+  it as a network failure; its message, if shown, stays "connection
+  terminated" (`INETDisplayError`, `CSMTPSender`). (2) `CMailAccountManager`
+  records the accounts whose last start steps were missed while waiting to
+  reconnect (open-at-login in `SyncAccounts`, tabs in the tab restore:
+  `MarkMissedTabs`) and does them once when logged on again
+  (`ReconnectedAccount`, posted by `CMailControl::MboxServerReconnect`; or
+  `StartedProtocol`). Side fix: a tab skipped because its account went
+  offline during the restore gave back no kept connection (`FindTabMbox`
+  is null when logged off): released by name now (`FindEntryMbox`), to the
+  account's cache like its other connections. The connection check also
+  writes a timing-log line (`net connection check`: the connections
+  aborted, their local address, the interface addresses).
+- Second live check (network cut while the tabs opened): Microsoft's
+  opening failed ("connection reset" after 28 s), the connection was
+  recovered at once (the account stayed logged on), but the tab restore
+  treated the failed opening as final (`catch (...)`) and dropped the tab.
+  Fixed in `AdvanceTabRestore`: an opening failing with a network error
+  (`CTCPException`) is tried once more when the account is still logged on;
+  when it waits to reconnect, the tab is marked missed (restored when it is
+  back); other failures as before. Also: the loop kept a reference to the
+  entry across the opening, which runs events that may add tabs to the same
+  restore (reallocating its list): a copy now. Not addressed: the main
+  thread blocked during such an opening (28 s, then 10 s): the synchronous
+  opening, task C6.
+- Third live check (network cut at the start, before Microsoft's logon):
+  its start retry (`CLogonRetry`) waited 30 s, then failed again in 2 ms
+  as "no network" without a DNS lookup or connection (not explained by the
+  log), next try after 59 s: the tab not back a minute after the network.
+  Added: `CLogonRetry::NetworkBack()`, called by every successful logon
+  (`CINETClient::LogonOnce`, any thread; posted to the main thread when
+  starts wait): the starts waiting are tried at once, each once per pause
+  (an unreachable server keeps its schedule). Diagnostics: a start's
+  network failure writes `net logon failed (network)` with its kind.
 
 ## 11. Risks and open points
 

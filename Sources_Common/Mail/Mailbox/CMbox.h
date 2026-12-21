@@ -498,8 +498,13 @@ public:
 	// loader (no fetch from a scroll), ValidSort without it (as before)
 	bool	SortReadyForDisplay(ESortMessageBy sort_by);
 
-	// The status text of the running load: "Sorting INBOX by Thread..."
+	// The status text of the running load: "Sorting INBOX by Thread...",
+	// and its step's progress for the status line's progress field (main
+	// thread): the percentage of the messages concerned that already have
+	// what the step loads (envelopes, then References), counted from the
+	// mailbox itself; -1 without a load
 	cdstring	GetSortLoadStatus() const;
+	long		GetSortLoadProgress() const;
 
 	// While a load runs the list is not re-sorted (its rows, and the
 	// selection with them, keep their place); at its end: the target sort to

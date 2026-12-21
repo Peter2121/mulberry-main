@@ -201,6 +201,13 @@ int CTableView::GetSortBy(void)
 	return 0;
 }
 
+// The sort a click on the titles changes (its column clicked again: the
+// direction toggled): the sort shown, unless a window has one still to apply
+int CTableView::GetSortTarget()
+{
+	return GetSortBy();
+}
+
 // Force change of sort
 void CTableView::SetSortBy(int sort)
 {

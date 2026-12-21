@@ -826,6 +826,57 @@ void TestLoadAdaptive()
 	loader->Stop(true);
 }
 
+// The trace's lines ("what|details"), from any thread; set once in main
+std::mutex sTraceLock;
+std::vector<std::string> sTrace;
+
+std::vector<std::string> TraceLines(const std::string& prefix)
+{
+	std::lock_guard<std::mutex> lock(sTraceLock);
+	std::vector<std::string> lines;
+	for (const std::string& line : sTrace)
+	{
+		if (line.compare(0, prefix.size(), prefix) == 0)
+			lines.push_back(line);
+	}
+	return lines;
+}
+
+bool Has(const std::string& line, const std::string& part)
+{
+	return line.find(part) != std::string::npos;
+}
+
+void TestLoadTrace()
+{
+	// The timing log's lines of a load (task C5 step 6): its start, each
+	// step's start and end (a second pass checks the first), its end
+	{
+		std::lock_guard<std::mutex> lock(sTraceLock);
+		sTrace.clear();
+	}
+	SFake fake;
+	fake.SetCount(600);
+	SEvents events;
+	std::shared_ptr<CMboxEnvelopeLoader> loader = MakeLoader(fake);
+	const std::uint64_t job = loader->StartLoad(kBoth, events.Notify());
+	Wait([&events]() { return events.Ended(); });
+	const std::string tag = "job " + std::to_string(job) + ": ";
+
+	const std::vector<std::string> start = TraceLines("load start|");
+	CHECK((start.size() == 1) && Has(start[0], tag + "envelopes, References"));
+	const std::vector<std::string> steps = TraceLines("load step|");
+	CHECK((steps.size() == 2) && Has(steps[0], tag + "envelopes, 600 missing") && Has(steps[1], tag + "References, 600 missing"));
+	const std::vector<std::string> passes = TraceLines("load pass|");
+	CHECK((passes.size() == 2) && Has(passes[0], "envelopes, pass 2") && Has(passes[1], "References, pass 2"));
+	const std::vector<std::string> ends = TraceLines("load step end|");
+	CHECK((ends.size() == 2) && Has(ends[0], tag + "envelopes, 600 of 600 fetched in ") && Has(ends[0], ", 2 passes") &&
+		Has(ends[1], tag + "References, 600 of 600 fetched in "));
+	const std::vector<std::string> end = TraceLines("load end|");
+	CHECK((end.size() == 1) && Has(end[0], "done, " + tag + "1200 messages in ") && Has(end[0], ", 0 row requests"));
+	loader->Stop(true);
+}
+
 // A test run, reported when slow (a wait reaching its limit instead of its
 // condition shows here)
 void Run(void (*test)(), const char* name)
@@ -842,6 +893,13 @@ void Run(void (*test)(), const char* name)
 int main()
 {
 	async::Main().AttachToThisThread();
+
+	// Before any loader (the hook is set once)
+	CMboxEnvelopeLoader::SetTrace([](const std::string& what, std::chrono::steady_clock::duration, const std::string& details)
+	{
+		std::lock_guard<std::mutex> lock(sTraceLock);
+		sTrace.push_back(what + "|" + details);
+	});
 
 	Run(TestPhases, "TestPhases");
 	Run(TestQueueOrder, "TestQueueOrder");
@@ -863,6 +921,7 @@ int main()
 	Run(TestLoadPasses, "TestLoadPasses");
 	Run(TestLoadLoaderStopped, "TestLoadLoaderStopped");
 	Run(TestLoadAdaptive, "TestLoadAdaptive");
+	Run(TestLoadTrace, "TestLoadTrace");
 
 	async::Shutdown();
 

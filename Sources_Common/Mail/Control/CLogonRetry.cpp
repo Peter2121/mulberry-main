@@ -24,6 +24,7 @@
 #include "CTimingLog.h"
 #include "MainThread.h"
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -43,9 +44,33 @@ struct SRetry
 	unsigned long			mTries;			// tries made after the first start
 	Clock::time_point		mFirst;			// the first start's failure
 	Clock::time_point		mNext;
+	bool					mEarly = false;	// brought forward (NetworkBack) since its last failure
 };
 
 std::list<SRetry>		sRetries;
+std::atomic<size_t>		sWaiting{0};			// sRetries' size, for NetworkBack off the main thread
+
+// After each change of sRetries (main thread)
+void Counted()
+{
+	sWaiting = sRetries.size();
+}
+
+// The network answers: each start waiting tried at the next Poll, once per
+// pause (main thread)
+void BringForward()
+{
+	const Clock::time_point now = Clock::now();
+	for (SRetry& retry : sRetries)
+	{
+		if (retry.mEarly || (now >= retry.mNext))
+			continue;
+		retry.mEarly = true;
+		retry.mNext = now;
+		timinglog::Write("net", "logon retry", Clock::duration::zero(),
+			std::string(retry.mName.c_str()) + ": a logon succeeded elsewhere, tried now");
+	}
+}
 CLogonRetry::StAttempt*	sAttempt = NULL;		// main thread only
 bool					sPolling = false;
 
@@ -116,6 +141,7 @@ bool CLogonRetry::IsNetworkError(const std::exception& ex)
 	case ECONNREFUSED:
 	case ECONNRESET:
 	case ECONNABORTED:
+	case ENETRESET:		// also the connection check's abort (the computer's addresses changed)
 	case EADDRNOTAVAIL:
 	case ENOTCONN:
 	case EPIPE:
@@ -158,6 +184,7 @@ void CLogonRetry::Schedule(CINETProtocol* proto, const cdstring& name, std::func
 	retry.mFirst = Clock::now();
 	retry.mNext = retry.mFirst + Pause(0);
 	sRetries.push_back(retry);
+	Counted();
 	ShowRetry(sRetries.back(), false);
 }
 
@@ -170,6 +197,7 @@ void CLogonRetry::Cancel(CINETProtocol* proto)
 		else
 			++it;
 	}
+	Counted();
 }
 
 void CLogonRetry::Poll()
@@ -186,6 +214,7 @@ void CLogonRetry::Poll()
 		if (it->mProto->IsLoggedOn())
 		{
 			it = sRetries.erase(it);
+			Counted();
 			continue;
 		}
 		if (now < it->mNext)
@@ -198,6 +227,7 @@ void CLogonRetry::Poll()
 		const bool last = (now - it->mFirst + Pause(it->mTries + 1) > total);
 		SRetry retry = *it;
 		it = sRetries.erase(it);
+		Counted();
 		bool network_failed = false;
 		try
 		{
@@ -229,14 +259,25 @@ void CLogonRetry::Poll()
 		if (last || !network_failed)
 			break;
 
-		// Again later (the list may have changed during the start)
+		// Again later (the list may have changed during the start); may be
+		// brought forward again
 		retry.mTries++;
+		retry.mEarly = false;
 		retry.mNext = Clock::now() + Pause(retry.mTries);
 		const bool next_last = (retry.mNext - retry.mFirst + Pause(retry.mTries + 1) > total);
 		ShowRetry(retry, next_last);
 		sRetries.push_back(retry);
+		Counted();
 		break;
 	}
 
 	sPolling = false;
+}
+
+void CLogonRetry::NetworkBack()
+{
+	// Nothing waiting: nothing posted (most logons)
+	if (sWaiting.load() == 0)
+		return;
+	mulberry::async::PostToMain([]() { BringForward(); });
 }

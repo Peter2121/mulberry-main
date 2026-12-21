@@ -1359,6 +1359,7 @@ void CSMTPSender::SMTPHandleTCPException(CTCPException& ex)
 	{
 	case CTCPException::err_TCPAbort:
 	case CTCPException::err_TCPFailed:
+	case ENETRESET:		// also the connection check's abort (the computer's addresses changed)
 		mapped_errid = "Error::INET::ConnectionAborted";
 		break;
 	case CTCPException::err_TCPNoSSLPlugin:

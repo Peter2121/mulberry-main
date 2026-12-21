@@ -172,3 +172,56 @@ not run unchecked. Two choices:
 M (1–2 days): the core function and its tests half a day, storage and the
 manager a day, the panel and the live checks half a day. (Estimated S in
 `OAUTH2-PLAN.md` before the storage question was raised.)
+
+---
+
+## N2. Background load batches sized for a target time
+
+*From `ASYNC-HARMONIZATION-PLAN.md`, task C5 step 6; set aside on
+2026-12-21 for the simpler threshold (doubled under 0.7 s).*
+
+The background load of a sort (C5) fetches envelopes and References in
+batches; a command or a row request waits for the batch running. Today the
+size doubles when a batch takes under 0.7 s and halves over 2 s
+(`CMboxEnvelopeLoader::sLoadGrowBelow`, `sLoadShrinkAbove`). The threshold
+fits today's Gmail timings; a slightly slower server stalls at a smaller
+size again (as at 500 with the former 0.5 s).
+
+### Behaviour
+
+- The next size is the current size × (target ÷ time the batch took),
+  limited to at most double and at least half, between 100 and 2,000
+  (`sLoadBatchMin`, `sLoadBatchMax`). The first batch stays at 250
+  (`sLoadBatchFirst`: it competes with the mailbox's opening).
+- One tuning value, `sLoadTarget` (1 s), replaces `sLoadGrowBelow` and
+  `sLoadShrinkAbove`.
+- Measured on Gmail 2026-12-21: 500 envelopes in 0.55 s give about 900,
+  1,000 in 1.03 s about 970; References (faster) settle near 1,300; a
+  server spike (1,000 in 4.3 s) halves the size, the next normal batch
+  grows it back.
+
+### The trade-off (Gmail, 2026-12-21)
+
+| Target | Share spent fetching | 6,000 envelopes | A click waits, average / worst |
+|---|---|---|---|
+| 0.5 s | about 75 % | about 7.5 s | 0.25 s / 0.5–0.7 s |
+| 1 s | about 85 % | about 6.5 s | 0.5 s / about 1 s |
+| 2 s | about 92 % | about 6.0 s | 1 s / about 2 s |
+
+Each batch costs about 0.1 s of command time plus 0.05–0.1 s of hand-over
+on the main thread, while the connection is idle.
+
+### Implementation
+
+- `CMboxEnvelopeLoader::EndLoadBatch`: the size computed from
+  `batch.mCaptureTook` as above (a time of zero counted as the minimum
+  measurable, so no division by zero).
+- `TestLoadAdaptive` rewritten (`mbox-loader-test`, fake backend with
+  `mCaptureSleep`): slow batches shrink by at most half down to the
+  minimum; fast ones grow by at most double up to the maximum; a batch at
+  the target keeps its size.
+- Live: the timing log's batch sizes on Gmail, a large and a small mailbox.
+
+### Effort
+
+S (half a day with the tests and the live check).

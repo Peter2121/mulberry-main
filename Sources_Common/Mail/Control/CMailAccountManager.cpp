@@ -212,6 +212,13 @@ void CMailAccountManager::ChangedProtocolWDs(CMboxProtocol* proto)
 // Remove a mail protocol
 void CMailAccountManager::RemoveProtocol(CMboxProtocol* proto, bool full)
 {
+	// Its missed start steps forgotten
+	if (!proto->IsCloned())
+	{
+		mMissedOpenAtLogin.erase(proto->GetAccountName());
+		mMissedTabs.erase(proto->GetAccountName());
+	}
+
 	// Its mailbox logons in the background ended here, while it is whole: the
 	// wait for their threads runs the task queue (CMboxConnector), which must
 	// not happen inside its destructor (whose own Stop then finds nothing)
@@ -520,9 +527,14 @@ void CMailAccountManager::SyncAccounts(const CMailAccountList& accts)
 		}
 	}
 
-	// Now try post-processing those proto that were opened
+	// Now try post-processing those proto that were opened; one that lost its
+	// connection meanwhile (waiting to reconnect) gets it when logged on again
 	for(CMboxProtocolList::reverse_iterator riter = started.rbegin(); riter != started.rend(); riter++)
+	{
+		if (!(*riter)->IsLoggedOn() && (*riter)->NeedsReconnect())
+			mMissedOpenAtLogin.insert((*riter)->GetAccountName());
 		StartedProtocol(*riter);
+	}
 
 	// Make sure 3-pane is told to re-instate previously open mailboxes
 	if (C3PaneWindow::s3PaneWindow)
@@ -670,6 +682,9 @@ void CMailAccountManager::StartedProtocol(CMboxProtocol* proto)
 	if (!proto->IsLoggedOn())
 		return;
 
+	// Done now, if it was missed (see MarkMissedTabs)
+	mMissedOpenAtLogin.erase(proto->GetAccountName());
+
 	try
 	{
 		// Now open after login mailboxes in reverse (if not 3-pane in use)
@@ -730,6 +745,32 @@ void CMailAccountManager::StartedProtocol(CMboxProtocol* proto)
 	{
 		CLOG_LOGCATCH(...);
 	}
+
+	// Its saved tabs, skipped by the tab restore while it was waiting to
+	// reconnect
+	if (mMissedTabs.erase(proto->GetAccountName()) != 0)
+		RestoreTabsOf(proto);
+}
+
+void CMailAccountManager::MarkMissedTabs(const cdstring& account)
+{
+	mMissedTabs.insert(account);
+}
+
+void CMailAccountManager::ReconnectedAccount(const cdstring& account)
+{
+	// Nothing missed (the usual reconnect), or gone, or lost again meanwhile
+	if ((mMissedOpenAtLogin.count(account) == 0) && (mMissedTabs.count(account) == 0))
+		return;
+	CMboxProtocol* proto = GetProtocol(account);
+	if ((proto == NULL) || !proto->IsLoggedOn())
+		return;
+
+	// The start's last steps (StartedProtocol does the tabs too)
+	if (mMissedOpenAtLogin.count(account) != 0)
+		StartedProtocol(proto);
+	else if (mMissedTabs.erase(account) != 0)
+		RestoreTabsOf(proto);
 }
 
 // Stop remote protocol

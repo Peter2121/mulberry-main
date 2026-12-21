@@ -66,6 +66,20 @@ void Trace(const std::string& what, std::chrono::steady_clock::duration took, co
 		(*trace)(what, took, details);
 }
 
+// A background load's steps, for the timing log
+std::string StepName(CMboxEnvelopeLoader::EKind kind)
+{
+	return (kind == CMboxEnvelopeLoader::eReferences) ? "References" : "envelopes";
+}
+
+std::string StepsName(const std::vector<CMboxEnvelopeLoader::EKind>& steps)
+{
+	std::string names;
+	for (CMboxEnvelopeLoader::EKind kind : steps)
+		names += (names.empty() ? "" : ", ") + StepName(kind);
+	return names;
+}
+
 std::string ResultName(CMboxEnvelopeLoader::EResult result)
 {
 	switch (result)
@@ -470,7 +484,10 @@ void CMboxEnvelopeLoader::EndBatch(EResult result, std::exception_ptr failure)
 	// fetched: a batch not sent would be asked again by the redraw, and fail
 	// again, without end
 	else if (!batch->mForLoad && mLoad && (result == eDone))
+	{
+		mLoad->mRequests++;
 		PostLoadEvent(eLoadBatch);
+	}
 
 	StartNext();
 }
@@ -480,7 +497,7 @@ void CMboxEnvelopeLoader::EndBatch(EResult result, std::exception_ptr failure)
 unsigned long CMboxEnvelopeLoader::sLoadBatchFirst = 250;
 unsigned long CMboxEnvelopeLoader::sLoadBatchMin = 100;
 unsigned long CMboxEnvelopeLoader::sLoadBatchMax = 2000;
-std::chrono::milliseconds CMboxEnvelopeLoader::sLoadGrowBelow(500);
+std::chrono::milliseconds CMboxEnvelopeLoader::sLoadGrowBelow(700);
 std::chrono::milliseconds CMboxEnvelopeLoader::sLoadShrinkAbove(2000);
 std::chrono::milliseconds CMboxEnvelopeLoader::sLoadRetryPause(500);
 unsigned int CMboxEnvelopeLoader::sLoadMaxRetries = 3;
@@ -500,6 +517,8 @@ std::uint64_t CMboxEnvelopeLoader::StartLoad(const std::vector<EKind>& steps, Lo
 		mLoad->mNotify = std::move(notify);
 		mLoad->mProgress.mSteps = steps.size();
 		std::vector<EKind>::const_iterator found = std::find(steps.begin(), steps.end(), current);
+		Trace("load retarget", std::chrono::steady_clock::duration::zero(), "job " + std::to_string(job) + ": " +
+			StepsName(steps) + ((found != steps.end()) ? "" : " (past them: done)"));
 		if (found != steps.end())
 		{
 			mLoad->mProgress.mStep = static_cast<std::size_t>(found - steps.begin());
@@ -517,7 +536,9 @@ std::uint64_t CMboxEnvelopeLoader::StartLoad(const std::vector<EKind>& steps, Lo
 	mLoad->mProgress.mJob = ++mNextJob;
 	mLoad->mProgress.mSteps = steps.size();
 	mLoad->mBatchSize = std::min(std::max(sLoadBatchFirst, sLoadBatchMin), sLoadBatchMax);
+	mLoad->mStart = std::chrono::steady_clock::now();
 	const std::uint64_t job = mLoad->mProgress.mJob;
+	Trace("load start", std::chrono::steady_clock::duration::zero(), "job " + std::to_string(job) + ": " + StepsName(steps));
 	StartStep(0);
 
 	// Nothing to fetch: done at once (posted)
@@ -549,6 +570,22 @@ void CMboxEnvelopeLoader::StartStep(std::size_t step)
 	{
 		load.mProgress.mTotal = 0;
 	}
+	load.mStepStart = std::chrono::steady_clock::now();
+	load.mStepMissing = load.mProgress.mTotal;
+	load.mStepBatches = 0;
+	Trace("load step", std::chrono::steady_clock::duration::zero(), "job " + std::to_string(load.mProgress.mJob) + ": " +
+		StepName(load.mProgress.mKind) + ", " + std::to_string(load.mStepMissing) + " missing");
+}
+
+// The step running, ended (the next one starts, or the load ends)
+void CMboxEnvelopeLoader::TraceStepEnd()
+{
+	const SLoad& load = *mLoad;
+	Trace("load step end", std::chrono::steady_clock::now() - load.mStepStart, "job " +
+		std::to_string(load.mProgress.mJob) + ": " + StepName(load.mProgress.mKind) + ", " +
+		std::to_string(load.mProgress.mDone) + " of " + std::to_string(load.mStepMissing) + " fetched in " +
+		std::to_string(load.mStepBatches) + " batches, " + std::to_string(load.mPasses + 1) +
+		((load.mPasses == 0) ? " pass" : " passes"));
 }
 
 // Main thread, idle (no batch, nothing asked): the load's next batch, or its
@@ -590,16 +627,20 @@ bool CMboxEnvelopeLoader::StartLoadBatch()
 
 		// The pass is over: another one if it fetched something (messages
 		// missed: an expunge shifted the numbers), within the limit
-		if (load.mPassFetched && (++load.mPasses < sLoadMaxPasses))
+		if (load.mPassFetched && (load.mPasses + 1 < sLoadMaxPasses))
 		{
+			load.mPasses++;
 			load.mCursor = 0;
 			load.mPassFetched = false;
+			Trace("load pass", std::chrono::steady_clock::duration::zero(), "job " + std::to_string(load.mProgress.mJob) +
+				": " + StepName(load.mProgress.mKind) + ", pass " + std::to_string(load.mPasses + 1));
 			continue;
 		}
 
 		// The step is over: the next one, or the end
 		if (load.mProgress.mStep + 1 < load.mSteps.size())
 		{
+			TraceStepEnd();
 			StartStep(load.mProgress.mStep + 1);
 			continue;
 		}
@@ -635,9 +676,13 @@ void CMboxEnvelopeLoader::EndLoadBatch(const SBatch& batch, EResult result)
 		return;
 	}
 
-	// Counted for the step it belongs to (the steps may have changed)
+	// Counted for the job, and for the step it belongs to (the steps may
+	// have changed)
+	load.mBatches++;
+	load.mFetched += batch.mPlan.mNums.size();
 	if (batch.mPlan.mKind == load.mProgress.mKind)
 	{
+		load.mStepBatches++;
 		load.mProgress.mDone += batch.mPlan.mNums.size();
 		if (load.mProgress.mDone > load.mProgress.mTotal)
 			load.mProgress.mTotal = load.mProgress.mDone;
@@ -656,9 +701,11 @@ void CMboxEnvelopeLoader::EndLoad(ELoadEvent event)
 {
 	if (!mLoad)
 		return;
-	Trace("load end", std::chrono::steady_clock::duration::zero(),
+	TraceStepEnd();
+	Trace("load end", std::chrono::steady_clock::now() - mLoad->mStart,
 		std::string((event == eLoadDone) ? "done" : ((event == eLoadStopped) ? "stopped" : "failed")) + ", job " +
-		std::to_string(mLoad->mProgress.mJob));
+		std::to_string(mLoad->mProgress.mJob) + ": " + std::to_string(mLoad->mFetched) + " messages in " +
+		std::to_string(mLoad->mBatches) + " batches, " + std::to_string(mLoad->mRequests) + " row requests");
 	PostLoadEvent(event);
 	mLoad.reset();
 }

@@ -125,7 +125,19 @@ void CMailControl::MboxServerReconnect(CMboxProtocol* server)
 
 	// Clean up UI items - a clone's mailbox does this itself if it has to reload its messages
 	if (!server->IsCloned())
+	{
 		CleanUpServerDisconnect(server, true);
+
+		// An account logged on again: the start's steps it missed while it
+		// waited (CMailAccountManager::ReconnectedAccount), on the main
+		// thread once this reconnect is over; by name (the account may go)
+		const cdstring account = server->GetAccountName();
+		mulberry::async::PostToMain([account]()
+		{
+			if (CMailAccountManager::sMailAccountManager != NULL)
+				CMailAccountManager::sMailAccountManager->ReconnectedAccount(account);
+		});
+	}
 
 	// Recover policy:
 	// Uncloned -> do nothing: each mbox has its own (still open) connection

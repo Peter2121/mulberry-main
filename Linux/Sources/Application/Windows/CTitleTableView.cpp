@@ -181,7 +181,9 @@ void CTitleTableView::HandleMouseDown(const JPoint& pt, const JXMouseButton butt
 	STableCell cell;
 	if (!InDragRegion(pt, cell) && mCanSort && (clickCount == 1) && button == kJXLeftButton)
 	{
-		int sort = mTableView->GetSortBy();
+		// The sort a click changes: during a mailbox's sort load the one
+		// loading (task C5)
+		int sort = mTableView->GetSortTarget();
 		bool sort_col = (sort == GetColumns()[cell.col - 1].column_type);
 
 		if (!sort_col)

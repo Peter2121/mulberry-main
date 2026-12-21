@@ -217,7 +217,7 @@ public:
 	static unsigned long				sLoadBatchFirst;		// 250 messages
 	static unsigned long				sLoadBatchMin;			// 100
 	static unsigned long				sLoadBatchMax;			// 2000
-	static std::chrono::milliseconds	sLoadGrowBelow;			// 500 ms: a faster batch doubles the size
+	static std::chrono::milliseconds	sLoadGrowBelow;			// 700 ms: a faster batch doubles the size
 	static std::chrono::milliseconds	sLoadShrinkAbove;		// 2 s: a slower one halves it
 	static std::chrono::milliseconds	sLoadRetryPause;		// 500 ms before a batch not sent is tried again
 	static unsigned int					sLoadMaxRetries;		// 3
@@ -274,11 +274,20 @@ private:
 		LoadNotify			mNotify;
 		SLoadProgress		mProgress;
 		unsigned long		mCursor = 0;
-		unsigned int		mPasses = 0;				// passes of this step that fetched something
+		unsigned int		mPasses = 0;				// passes of this step started after its first
 		bool				mPassFetched = false;
 		unsigned long		mBatchSize = 0;
 		unsigned int		mRetries = 0;				// batches not sent in a row
 		bool				mDelayNext = false;
+
+		// For the timing log (the trace): the job's and the step's figures
+		std::chrono::steady_clock::time_point	mStart;
+		std::chrono::steady_clock::time_point	mStepStart;
+		unsigned long		mStepMissing = 0;			// missing when the step started
+		unsigned long		mStepBatches = 0;			// the step's batches fetched
+		unsigned long		mBatches = 0;				// the job's batches fetched, every step
+		unsigned long		mFetched = 0;				// their messages
+		unsigned long		mRequests = 0;				// row requests' batches fetched meanwhile
 	};
 
 	enum EState
@@ -311,6 +320,7 @@ private:
 	bool		StartLoadBatch();
 	void		EndLoadBatch(const SBatch& batch, EResult result);
 	void		StartStep(std::size_t step);
+	void		TraceStepEnd();
 	void		EndLoad(ELoadEvent event);
 	void		PostLoadEvent(ELoadEvent event);
 	void		RunBatch(const std::shared_ptr<SBatch>& batch);

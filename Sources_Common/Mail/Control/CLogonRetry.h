@@ -83,6 +83,11 @@ public:
 	// Idle time, main thread (CMailControl::SpendTime)
 	static void Poll();
 
+	// A logon succeeded (any thread): the network answers again, so the
+	// starts waiting are tried at once instead of after their pause; each
+	// once per pause (a server still unreachable keeps its schedule)
+	static void NetworkBack();
+
 	// The pauses before each try (seconds) and the time tried in all; the
 	// debug switch MULBERRY_LOGON_RETRY_SCALE divides them (tests)
 	static const unsigned long cTotalSeconds = 30 * 60;

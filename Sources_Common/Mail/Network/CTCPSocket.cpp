@@ -22,6 +22,7 @@
 #include "CLog.h"
 #include "CMailControl.h"
 #include "CTCPException.h"
+#include "CTimingLog.h"
 
 #if defined(_mac_winsock)
 #include "COpenTransport.h"
@@ -426,32 +427,54 @@ bool CTCPSocket::CheckConnections(bool check_only)
 	if (!GetInterfaceIPs(good_addrs))
 		return true;
 
+	// The connections aborted, for the timing log (MULBERRY_TIMING_LOG):
+	// written after the sockets' lock is released
+	std::string aborted;
+
 	// Look at each registered socket
-	cdmutex::lock_cdmutex _lock(sLock);
-	for(CTCPSocketList::iterator iter = sSockets.begin(); iter != sSockets.end(); iter++)
 	{
-		// Check whether its supposed to be connected
-		if ((*iter)->TCPGetState() == TCPConnected)
+		cdmutex::lock_cdmutex _lock(sLock);
+		for(CTCPSocketList::iterator iter = sSockets.begin(); iter != sSockets.end(); iter++)
 		{
-			// Get local IP address
-			ip_addr local_ip = (*iter)->TCPGetLocalConnectedIP();
-			
-			// Ignore if 0 or 127.0.0.1 (localhost)
-			if ((local_ip == 0) || (ntohl(local_ip) == 0x7F000001))
-				continue;
-			
-			// Check whether its in the good list
-			CTCPAddrList::const_iterator found = std::find(good_addrs.begin(), good_addrs.end(), local_ip);
-			if (found != good_addrs.end())
-				continue;
-			
-			// Must force abort on this socket if required - this should cause an INETClient reconnect attempt
-			if (!check_only)
-				(*iter)->SetAbort();
-			result = false;
+			// Check whether its supposed to be connected
+			if ((*iter)->TCPGetState() == TCPConnected)
+			{
+				// Get local IP address
+				ip_addr local_ip = (*iter)->TCPGetLocalConnectedIP();
+				
+				// Ignore if 0 or 127.0.0.1 (localhost)
+				if ((local_ip == 0) || (ntohl(local_ip) == 0x7F000001))
+					continue;
+				
+				// Check whether its in the good list
+				CTCPAddrList::const_iterator found = std::find(good_addrs.begin(), good_addrs.end(), local_ip);
+				if (found != good_addrs.end())
+					continue;
+				
+				// Must force abort on this socket if required - this should cause an INETClient reconnect attempt
+				if (!check_only)
+				{
+					(*iter)->SetNetworkAbort();
+					if (timinglog::Enabled())
+						aborted += (aborted.empty() ? "" : ", ") + std::string((*iter)->mRemoteName.c_str()) +
+									" (local " + std::string(IPv4Text(local_ip).c_str()) + ")";
+				}
+				result = false;
+			}
 		}
 	}
-	
+
+	// Which connections, and the addresses they were compared with: a
+	// network change, or a check gone wrong, can be told apart afterwards
+	if (!aborted.empty())
+	{
+		std::string interfaces;
+		for (ip_addr addr : good_addrs)
+			interfaces += (interfaces.empty() ? "" : ", ") + std::string(IPv4Text(addr).c_str());
+		timinglog::Write("net", "connection check", std::chrono::steady_clock::duration::zero(),
+			"aborted " + aborted + "; interface addresses: " + (interfaces.empty() ? std::string("none") : interfaces));
+	}
+
 	return result;
 }
 
@@ -627,6 +650,7 @@ void CTCPSocket::TCPClose()
 		mTCPState = TCPNotOpen;
 		mCancel = false;
 		mAbort = false;
+		mNetworkAbort = false;
 	}
 }
 
@@ -1147,9 +1171,16 @@ void CTCPSocket::TCPCreateSocket()
 #pragma mark ________________________________background tasks
 
 // Allow other tasks to function
-void CTCPSocket::TCPForceAbort()
+void CTCPSocket::TCPForceAbort(bool network)
 {
 	TCPAbort(true);
+
+	// The connection check's abort: a network error (see SetNetworkAbort)
+	if (network)
+	{
+		CLOG_LOGTHROW(CTCPException, ENETRESET);
+		throw CTCPException(ENETRESET);
+	}
 
 	CLOG_LOGTHROW(CTCPException, CTCPException::err_TCPAbort);
 	throw CTCPException(CTCPException::err_TCPAbort);
@@ -1250,11 +1281,14 @@ void CTCPSocket::TCPYield()
 	// Allow app time
 	mCancel = CMailControl::ProcessBusy(&mBusy);
 
-	// Check for user/program requested abort
+	// Check for user/program requested abort; the connection check's is a
+	// network error, unless the user cancelled too (read before the abort
+	// closes the socket, which clears the flags)
 	if (mCancel || mAbort)
 	{
+		const bool network = !mCancel && mNetworkAbort.load();
 		mCancel = false;
-		TCPForceAbort();
+		TCPForceAbort(network);
 	}
 }
 

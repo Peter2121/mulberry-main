@@ -262,6 +262,7 @@ public:
 	virtual void	InitColumns();							// Init columns and text
 	
 	virtual int		GetSortBy();							// Get sort
+	virtual int		GetSortTarget();						// The sort loading, else the sort (task C5)
 	virtual void	SetSortBy(int sort);					// Force change of sort
 
 	virtual int		GetShowBy();							// Get sort direction

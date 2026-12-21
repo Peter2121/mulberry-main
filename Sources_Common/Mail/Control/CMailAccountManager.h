@@ -171,6 +171,16 @@ public:
 	void StartProtocol(CMboxProtocol* proto, bool silent = true);			// Start protocol
 	void StartedProtocol(CMboxProtocol* proto);			// Started protocol
 	void RestoreTabsOf(CMboxProtocol* proto);			// Its 3-pane tabs, after a start tried again
+
+	// An account that lost its connection during the start (a network
+	// change: it waits to reconnect, logged off) misses the start's last
+	// steps: its mailboxes to open at login (StartedProtocol) and its saved
+	// 3-pane tabs (skipped by the tab restore: MarkMissedTabs).  They are done
+	// once, when it is logged on again: after a reconnect (ReconnectedAccount,
+	// posted by CMailControl::MboxServerReconnect) or a start of it
+	// (StartedProtocol).  Main thread
+	void MarkMissedTabs(const cdstring& account);
+	void ReconnectedAccount(const cdstring& account);
 	void StopProtocol(CMboxProtocol* proto);			// Stop protocol
 
 	void MoveProtocol(long old_index, long new_index);	// Move protocol
@@ -273,6 +283,8 @@ public:
 private:
 	CMboxProtocolList			mProtos;
 	unsigned long				mProtoCount;
+	cdstrset					mMissedOpenAtLogin;	// accounts whose mailboxes to open at login were missed (main thread)
+	cdstrset					mMissedTabs;		// accounts whose saved tabs were skipped (main thread)
 	CFavourites					mFavourites;
 	CMboxRefList				mMRUCopyTo;
 	CMboxRefList				mMRUAppendTo;

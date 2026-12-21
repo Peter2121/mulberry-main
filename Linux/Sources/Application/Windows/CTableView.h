@@ -92,6 +92,7 @@ public:
 									short col_width);		// Set width of column
 	
 	virtual int		GetSortBy(void);						// Get sort
+	virtual int		GetSortTarget();						// The sort a title click changes (GetSortBy)
 	virtual void	SetSortBy(int sort)	;					// Force change of sort
 
 	virtual int		GetShowBy(void);						// Get sort direction

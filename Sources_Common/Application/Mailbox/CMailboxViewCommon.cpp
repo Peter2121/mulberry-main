@@ -30,6 +30,7 @@
 #include "CMailboxWindow.h"
 #include "CMailControl.h"
 #include "CStatusWindow.h"
+#include "CTCPException.h"
 #include "CMboxProtocol.h"
 #include "CMbox.h"
 #include "CMboxConnector.h"
@@ -800,10 +801,25 @@ struct STabRestore
 // The restore running in each view (a new one ends the previous)
 std::map<const CMailboxView*, std::shared_ptr<STabRestore> > sTabRestores;
 
+// The tab's mailbox, logged on or not (its kept connection given back)
+CMbox* FindEntryMbox(const STabRestore::SEntry& entry)
+{
+	return CMailAccountManager::sMailAccountManager->FindMboxAccount(entry.mAccountName);
+}
+
 CMbox* FindTabMbox(const STabRestore::SEntry& entry)
 {
-	CMbox* mbox = CMailAccountManager::sMailAccountManager->FindMboxAccount(entry.mAccountName);
+	CMbox* mbox = FindEntryMbox(entry);
 	return (mbox && mbox->GetProtocol()->IsLoggedOn()) ? mbox : NULL;
+}
+
+// A tab skipped: if its account only waits to reconnect (its connection lost,
+// e.g. a network change), restored when it is logged on again
+void MissTab(const STabRestore::SEntry& entry)
+{
+	CMbox* mbox = FindEntryMbox(entry);
+	if (mbox && mbox->GetProtocol()->NeedsReconnect())
+		CMailAccountManager::sMailAccountManager->MarkMissedTabs(mbox->GetProtocol()->GetAccountName());
 }
 
 // Ended: the connections still kept for its tabs given back
@@ -815,7 +831,7 @@ void EndTabRestore(const std::shared_ptr<STabRestore>& restore)
 	for(size_t i = restore->mNext; i < restore->mEntries.size(); i++)
 	{
 		if (restore->mEntries[i].mState == STabRestore::eReady)
-			CMboxConnector::Release(FindTabMbox(restore->mEntries[i]));
+			CMboxConnector::Release(FindEntryMbox(restore->mEntries[i]));
 	}
 	std::map<const CMailboxView*, std::shared_ptr<STabRestore> >::iterator found = sTabRestores.find(restore->mView);
 	if ((found != sTabRestores.end()) && (found->second == restore))
@@ -837,30 +853,64 @@ void AdvanceTabRestore(const std::shared_ptr<STabRestore>& restore)
 	while ((restore->mNext < restore->mEntries.size()) &&
 			(restore->mEntries[restore->mNext].mState != STabRestore::eWaiting))
 	{
-		const STabRestore::SEntry& entry = restore->mEntries[restore->mNext++];
+		// A copy: the opening runs events, which may add tabs to this restore
+		// (an account logged on again: RestoreTabsOf), reallocating the list
+		const STabRestore::SEntry entry = restore->mEntries[restore->mNext++];
 		if (entry.mState != STabRestore::eReady)
 			continue;
 
+		// Its account no longer logged on (a connection lost meanwhile): the
+		// connection kept for it given back, the tab restored later if the
+		// account only waits to reconnect
 		CMbox* mbox = FindTabMbox(entry);
 		if (!mbox)
+		{
+			CMboxConnector::Release(FindEntryMbox(entry));
+			MissTab(entry);
 			continue;
-		try
-		{
-			// Do subsititution (may already be present so ignore duplicate)
-			if (!view->IsSubstitute(mbox))
-				view->Substitute(mbox, false);
-
-			// Handle lock state (change it on existing item if different)
-			if (entry.mLocked ^ view->IsSubstituteLocked(view->GetSubstituteIndex(mbox)))
-				view->LockSubstitute(view->GetSubstituteIndex(mbox));
-
-			// Handle dynamic state (change it on existing item if different)
-			if (entry.mDynamic ^ view->IsSubstituteDynamic(view->GetSubstituteIndex(mbox)))
-				view->DynamicSubstitute(view->GetSubstituteIndex(mbox));
 		}
-		catch(...)
+		// An opening that met a lost connection (a network error) is tried once
+		// more if its account is still logged on (the connection recovered);
+		// if it waits to reconnect, the tab is restored when it is back
+		bool may_retry = true;
+		while (true)
 		{
-			CLOG_LOGCATCH(...);
+			try
+			{
+				// Do subsititution (may already be present so ignore duplicate)
+				if (!view->IsSubstitute(mbox))
+					view->Substitute(mbox, false);
+
+				// Handle lock state (change it on existing item if different)
+				if (entry.mLocked ^ view->IsSubstituteLocked(view->GetSubstituteIndex(mbox)))
+					view->LockSubstitute(view->GetSubstituteIndex(mbox));
+
+				// Handle dynamic state (change it on existing item if different)
+				if (entry.mDynamic ^ view->IsSubstituteDynamic(view->GetSubstituteIndex(mbox)))
+					view->DynamicSubstitute(view->GetSubstituteIndex(mbox));
+			}
+			catch(CNetworkException& ex)
+			{
+				CLOG_LOGCATCH(CNetworkException&);
+
+				if (ex.type() == CTCPException::class_ID)
+				{
+					CMbox* again = FindTabMbox(entry);
+					if (may_retry && (again != NULL) && !restore->mEnded && CMailboxView::ViewExists(view))
+					{
+						may_retry = false;
+						mbox = again;
+						continue;
+					}
+					if (again == NULL)
+						MissTab(entry);
+				}
+			}
+			catch(...)
+			{
+				CLOG_LOGCATCH(...);
+			}
+			break;
 		}
 
 		// Its connection not taken (the opening failed): given back
@@ -896,9 +946,13 @@ void AppendTabEntries(const std::shared_ptr<STabRestore>& restore, const cdstrve
 		entry.mState = STabRestore::eWaiting;
 
 		// Add as substitute if it exists (do not select it)
-		// Only do this if the protocol is already logged in (i.e. login at startup is on)
+		// Only do this if the protocol is already logged in (i.e. login at startup is on);
+		// one that only waits to reconnect gets its tabs when logged on again
 		if (!FindTabMbox(entry))
+		{
+			MissTab(entry);
 			continue;
+		}
 		bool duplicate = false;
 		for(size_t i = 0; !duplicate && (i < restore->mEntries.size()); i++)
 			duplicate = (restore->mEntries[i].mAccountName == entry.mAccountName);
@@ -1197,6 +1251,19 @@ int CMailboxView::GetSortBy()
 	return mbox->GetSortBy();
 }
 
+// The sort a title click changes (task C5): during a sort's background load
+// the one loading (the titles still show the current one), so a click on
+// the current one's column asks for it again (the load stopped or
+// retargeted) instead of toggling its direction
+int CMailboxView::GetSortTarget()
+{
+	CMbox* mbox = GetMbox();
+	if (!mbox)
+		return cSortMessageNumber;
+
+	return mbox->GetPendingSort();
+}
+
 // Force change of sort
 void CMailboxView::SetSortBy(int sort)
 {
@@ -1261,6 +1328,7 @@ void CMailboxView::SetSortBy(int sort)
 	if (prepare == CMbox::eSortLoading)
 	{
 		CStatusWindow::SetIMAPStatusText(mbox->GetSortLoadStatus());
+		CStatusWindow::SetIMAPProgress(mbox->GetSortLoadProgress());
 		return;
 	}
 
@@ -1323,6 +1391,7 @@ void CMailboxView::SortLoadEvent(CMbox* mbox, CMbox::ESortLoadEvent event)
 		for(CMailboxView* view : views)
 			FRAMEWORK_REFRESH_WINDOW(view->GetTable())
 		CStatusWindow::SetIMAPStatusText(mbox->GetSortLoadStatus());
+		CStatusWindow::SetIMAPProgress(mbox->GetSortLoadProgress());
 		break;
 
 	case CMbox::eSortLoadReady:
@@ -1360,6 +1429,9 @@ void CMailboxView::SortLoadEvent(CMbox* mbox, CMbox::ESortLoadEvent event)
 		}
 		keep.clear();
 
+		// The load's progress gone, whatever its end
+		CStatusWindow::SetIMAPProgress(-1);
+
 		// Sorted: a view without selection scrolls as at its opening
 		if (event == CMbox::eSortLoadReady)
 		{
@@ -1382,6 +1454,7 @@ void CMailboxView::SortLoadEvent(CMbox* mbox, CMbox::ESortLoadEvent event)
 	case CMbox::eSortLoadReplaced:
 		// Another sort chosen: sorted by the view at once
 		CMailControl::ShowIdleStatus();
+		CStatusWindow::SetIMAPProgress(-1);
 		break;
 	}
 }
