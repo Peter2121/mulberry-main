@@ -681,6 +681,13 @@ public:
 	CMessage*	GetCacheMessage(unsigned long msg_num,
 							bool sorted = false);			// Get the specified message and force into cache
 
+	// Main thread, while a sort's background load runs (task C5): the
+	// message's envelope asked from the loader, not waited for (served before
+	// the load's next batch; the load's batch notification then redraws the
+	// views).  False: no load running, the caller fetches as before
+	bool		RequestCacheMessage(unsigned long msg_num,
+							bool sorted = false);
+
 	unsigned long 	CountFlags(NMessage::EFlags set,			// Get number of messages with matching flags
 								NMessage::EFlags not_set = NMessage::eNone) const
 		{ return (IsFullOpen() ? mOpenInfo->mMessages->CountFlags(set, not_set) : 0); }

@@ -4176,6 +4176,23 @@ CMessage* CMbox::GetMessageLocalUID(unsigned long uid)
 		return NULL;
 }
 
+bool CMbox::RequestCacheMessage(unsigned long msg_num, bool sorted)
+{
+	if (!IsFullOpen() || !IsSortLoading() || !mOpenInfo->mLoader)
+		return false;
+
+	// Nothing to ask: no such row, its envelope here, or a thread's
+	// placeholder (no message number)
+	CMessage* msg = GetMessage(msg_num, sorted);
+	if ((msg == NULL) || msg->IsFullyCached() || (msg->GetMessageNumber() == 0))
+		return true;
+
+	// The rows around it, as CacheMessage plans them (a request already
+	// queued for it moved to the front)
+	mOpenInfo->mLoader->Request(msg->GetMessageNumber());
+	return true;
+}
+
 // Get the requested message and force into cache
 CMessage* CMbox::GetCacheMessage(unsigned long msg_num, bool sorted)
 {

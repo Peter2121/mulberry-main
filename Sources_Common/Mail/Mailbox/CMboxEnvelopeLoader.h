@@ -194,11 +194,13 @@ public:
 		{ return mBusy.load(); }
 
 	// Main thread: a background load of steps (in order; eEnvelopes first),
-	// notify called (posted, on the main thread) after each batch and at the
-	// end, also after a stop for closing (eLoadStopped): notify must check
-	// that its target still exists (CMbox: a weak pointer); returns its job.  A load running takes the new steps and notify
-	// (the step running kept if it is one of them, the job done if it is
-	// past them): the job is the same.  Not while stopped (0)
+	// notify called (posted, on the main thread) after each batch (eLoadBatch:
+	// the load's own, and a Request's fetched meanwhile) and at the end, also
+	// after a stop for closing (eLoadStopped): notify must check that its
+	// target still exists (CMbox: a weak pointer); returns its job.  A load
+	// running takes the new steps and notify (the step running kept if it is
+	// one of them, the job done if it is past them): the job is the same.
+	// Not while stopped (0)
 	std::uint64_t	StartLoad(const std::vector<EKind>& steps, LoadNotify notify);
 
 	// Main thread: no new batch of the load (the running one ends normally),

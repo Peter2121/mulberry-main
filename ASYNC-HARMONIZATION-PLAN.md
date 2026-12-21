@@ -1807,7 +1807,10 @@ check, then the default (decision 4).
    commands silent), `SaveState`, scroll callers, 3-pane tab switch.
 5. Drawing during a job (`DrawRow`).
 6. Timing lines (job, batches, passes), `LIVE-TESTS.md`, this section's
-   implementation notes.
+   implementation notes; the status with the step's exact counts (decided
+   2026-12-21): "Sorting INBOX by Thread… (envelopes 3,000 of 6,200)", then
+   "(references …)", updated at each batch event (no percentage, no count
+   inside a batch: a batch lasts about a second).
 
 #### Risks
 
@@ -1982,6 +1985,38 @@ check, then the default (decision 4).
   N)`…, never the server's text), and a command still timed when its
   connection is released as `(ended with the connection)`; before, a failed
   LOGOUT at quit was never written.
+
+#### Implementation, step 5 (2026-12-21)
+
+- Before: `CMailboxTable::DrawRow`, for a row not fetched, fetched it
+  synchronously when the connection's lock was free (through
+  `RequestAndWait`: drawing waited about one batch), and otherwise called
+  `RefreshRow` and returned, which redrew the row at every pass of the event
+  loop while the lock was held (a redraw loop, older than the loader).
+- `CMbox::RequestCacheMessage(row, sorted)`: while a load runs, the
+  message's envelope asked from the loader with `Request` (not waited; an
+  identical request moved to the front; neighbours already covered planned
+  as nothing to fetch); false without a load (the caller as before).
+- `DrawRow` during a load: the request, then only the row's selection drawn
+  (decision 3: empty meanwhile); no wait, no `RefreshRow`. The preview of a
+  selected message and the opening scroll still wait (they need the
+  message); without a load nothing changes (C6).
+- The loader's `EndBatch`: a request's batch ending during a load posts
+  `eLoadBatch` (the views redraw at once, as after the load's own batches);
+  only when fetched (a batch not sent would be asked again by the redraw,
+  and fail again, without end).
+- Planning a request inside the paint (the loader idle) only creates the
+  empty caches of the messages to fetch (uncaching is off during a load):
+  no row added or removed, nothing broadcast.
+- Test `TestLoadRequestRedraw`: one `eLoadBatch` more for a fetched request,
+  none for one not sent (78 checks).
+- Live check (2026-12-21, Gmail INBOX, jump to the top during the load): it
+  works, but scrolling gave 34 requests of 8–15 messages (the cache
+  increment around one row), about 100 ms each, a screen filled in 3–4
+  steps, the load paused meanwhile (12.3 s instead of about 8). Possible
+  later: the queued requests merged into one batch, a request sized for a
+  screen during a load. Left as is for now (decided 2026-12-21: more
+  real-life tests first).
 
 ## 11. Risks and open points
 

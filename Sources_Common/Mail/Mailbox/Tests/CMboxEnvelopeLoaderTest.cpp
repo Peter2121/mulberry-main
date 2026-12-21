@@ -589,6 +589,47 @@ void TestLoadRequestsFirst()
 	loader->Stop(true);
 }
 
+void TestLoadRequestRedraw()
+{
+	// A row asked during a load (drawn without waiting, task C5 step 5): its
+	// batch, fetched, notified as the load's own (one eLoadBatch more)
+	SFake fake;
+	fake.SetCount(1000);
+	fake.mHold = true;
+	SEvents events;
+	std::shared_ptr<CMboxEnvelopeLoader> loader = MakeLoader(fake);
+	loader->StartLoad(kEnvelopes, events.Notify());
+	PollFor(std::chrono::milliseconds(20));
+	CHECK(loader->IsBusy());
+	loader->Request(5);
+	fake.mHold = false;
+	Wait([&events]() { return events.Ended(); });
+	CHECK(Contains(fake.Log(), "F5"));
+	CHECK(events.Count(CMboxEnvelopeLoader::eLoadBatch) == static_cast<int>(fake.mLoadSizes.size()) + 1);
+	CHECK(events.mEvents.back() == CMboxEnvelopeLoader::eLoadDone);
+	loader->Stop(true);
+
+	// Its batch not sent: no notification (the redraw would ask again, and
+	// fail again, without end)
+	SFake fake2;
+	fake2.SetCount(1000);
+	fake2.mHold = true;
+	SEvents events2;
+	std::shared_ptr<CMboxEnvelopeLoader> loader2 = MakeLoader(fake2, reinterpret_cast<const void*>(5));
+	loader2->StartLoad(kEnvelopes, events2.Notify());
+	PollFor(std::chrono::milliseconds(20));
+	CHECK(loader2->IsBusy());
+	loader2->Request(5);
+	fake2.mNotSentCount = 1;		// the held load batch is past its check: the request's capture
+	fake2.mHold = false;
+	Wait([&events2]() { return events2.Ended(); });
+	const std::vector<std::string> log2 = fake2.Log();
+	CHECK(Contains(log2, "P5") && Contains(log2, "N") && !Contains(log2, "F5"));
+	CHECK(events2.Count(CMboxEnvelopeLoader::eLoadBatch) == static_cast<int>(fake2.mLoadSizes.size()));
+	CHECK(events2.mEvents.back() == CMboxEnvelopeLoader::eLoadDone);
+	loader2->Stop(true);
+}
+
 void TestLoadStop()
 {
 	// StopLoad: the running batch ends normally, no other one
@@ -815,6 +856,7 @@ int main()
 	Run(TestLoadAll, "TestLoadAll");
 	Run(TestLoadSteps, "TestLoadSteps");
 	Run(TestLoadRequestsFirst, "TestLoadRequestsFirst");
+	Run(TestLoadRequestRedraw, "TestLoadRequestRedraw");
 	Run(TestLoadStop, "TestLoadStop");
 	Run(TestLoadRetarget, "TestLoadRetarget");
 	Run(TestLoadRetries, "TestLoadRetries");

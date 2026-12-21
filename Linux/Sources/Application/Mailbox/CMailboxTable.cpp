@@ -316,6 +316,16 @@ void CMailboxTable::DrawRow(JPainter* pDC, TableIndexT row, TableIndexT start_co
 	// Check whether already cached
 	if (!theMsg->IsFullyCached())
 	{
+		// A sort's background load running (task C5): the row asked for, not
+		// waited for; drawn when its batch ends (the load's notification
+		// redraws the table), meanwhile only its selection
+		if (GetMbox()->RequestCacheMessage(row, true))
+		{
+			for(TableIndexT col = start_col; col <= stop_col; col++)
+				DrawCellSelection(pDC, STableCell(row, col));
+			return;
+		}
+
 		// do not allow caching while processing another network command
 		if (GetMbox()->GetMsgProtocol() && !GetMbox()->GetMsgProtocol()->_get_mutex().is_locked())
 		{

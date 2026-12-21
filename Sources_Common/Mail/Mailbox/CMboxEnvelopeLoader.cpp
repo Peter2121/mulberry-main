@@ -465,6 +465,13 @@ void CMboxEnvelopeLoader::EndBatch(EResult result, std::exception_ptr failure)
 	if (batch->mForLoad && mLoad && (batch->mLoadJob == mLoad->mProgress.mJob))
 		EndLoadBatch(*batch, result);
 
+	// Rows asked during a load (its views draw them without waiting, task
+	// C5): redrawn at once, as after the load's own batches.  Only when
+	// fetched: a batch not sent would be asked again by the redraw, and fail
+	// again, without end
+	else if (!batch->mForLoad && mLoad && (result == eDone))
+		PostLoadEvent(eLoadBatch);
+
 	StartNext();
 }
 
