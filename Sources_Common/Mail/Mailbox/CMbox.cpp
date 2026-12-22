@@ -84,17 +84,17 @@ bool EnvelopeLoaderSwitch()
 	return sOn;
 }
 
-// The views' hook for a sort's background load (task C5); never destroyed,
-// set once before any load
-CMbox::SortLoadNotify*& SortLoadNotifySlot()
+// The views' hook for the envelope loader's events (tasks C5, C6); never
+// destroyed, set once before any loader
+CMbox::LoaderNotify*& LoaderNotifySlot()
 {
-	static CMbox::SortLoadNotify* sNotify = NULL;
+	static CMbox::LoaderNotify* sNotify = NULL;
 	return sNotify;
 }
 
-void NotifySortLoad(CMbox* mbox, CMbox::ESortLoadEvent event)
+void NotifyViews(CMbox* mbox, CMbox::ELoaderEvent event)
 {
-	CMbox::SortLoadNotify* notify = SortLoadNotifySlot();
+	CMbox::LoaderNotify* notify = LoaderNotifySlot();
 	if ((notify == NULL) || !*notify)
 		return;
 	try
@@ -123,6 +123,10 @@ struct CMbox::SSortLoad
 	// The step of the batch planned last (the progress's counts), main thread
 	CMboxEnvelopeLoader::EKind	mKind = CMboxEnvelopeLoader::eEnvelopes;
 
+	// A request's batch nobody waited for (task C6) left its re-sort to the
+	// views (ApplyDeferredSort); cleared by any full sort (ReSort)
+	bool						mSortDeferred = false;
+
 	// What the end of a load leaves to apply (ApplyLoadedSort)
 	enum EApply
 	{
@@ -138,9 +142,9 @@ namespace
 
 // The end of a load: the views told (they apply the sort, the selection kept
 // around it), else applied here
-void EndSortLoad(CMbox* mbox, CMbox::ESortLoadEvent event)
+void EndSortLoad(CMbox* mbox, CMbox::ELoaderEvent event)
 {
-	NotifySortLoad(mbox, event);
+	NotifyViews(mbox, event);
 	if (!mbox->IsFullOpen())
 		return;
 	try
@@ -167,7 +171,7 @@ void OnSortLoadEvent(const std::weak_ptr<CMbox::SSortLoad>& weak, CMboxEnvelopeL
 	switch (event)
 	{
 	case CMboxEnvelopeLoader::eLoadBatch:
-		NotifySortLoad(mbox, CMbox::eSortLoadBatch);
+		NotifyViews(mbox, CMbox::eSortLoadBatch);
 		break;
 
 	case CMboxEnvelopeLoader::eLoadDone:
@@ -188,6 +192,22 @@ void OnSortLoadEvent(const std::weak_ptr<CMbox::SSortLoad>& weak, CMboxEnvelopeL
 		EndSortLoad(mbox, CMbox::eSortLoadFailed);
 		break;
 	}
+}
+
+// Rows fetched by a request nobody waited for (task C6, posted by the
+// loader): the views redraw them and apply the re-sort they need, the
+// selection kept; no view did it: the mailbox sorts itself
+void OnRowsFetched(const std::weak_ptr<CMbox::SSortLoad>& weak)
+{
+	std::shared_ptr<CMbox::SSortLoad> load = weak.lock();
+	if (!load || load->mClosed)
+		return;
+	CMbox* mbox = load->mMbox;
+	if (!mbox->IsFullOpen())
+		return;
+	NotifyViews(mbox, CMbox::eRowsFetched);
+	if (mbox->IsFullOpen())
+		mbox->ApplyDeferredSort();
 }
 
 } // namespace
@@ -263,6 +283,7 @@ public:
 		CMbox::SFetchPlan fetch;
 		fetch.mNums.assign(plan.mNums.begin(), plan.mNums.end());
 		fetch.mMsgs = plan.mMsgs;
+		fetch.mDeferSort = plan.mBackground;
 		if (plan.mKind == CMboxEnvelopeLoader::eReferences)
 			mMbox->FinishReferences(fetch, failed);
 		else
@@ -2387,7 +2408,7 @@ void CMbox::StopSortLoad()
 	{
 		std::shared_ptr<SSortLoad> load = weak.lock();
 		if (load && !load->mClosed && load->mMbox->IsFullOpen())
-			NotifySortLoad(load->mMbox, eSortLoadReplaced);
+			NotifyViews(load->mMbox, eSortLoadReplaced);
 	});
 }
 
@@ -2505,11 +2526,41 @@ bool CMbox::ApplyLoadedSort()
 	return true;
 }
 
-void CMbox::SetSortLoadNotify(SortLoadNotify notify)
+bool CMbox::RequestCacheRows(const void* requester, unsigned long first_row, unsigned long last_row)
 {
-	SortLoadNotify*& slot = SortLoadNotifySlot();
+	if (!UsesEnvelopeLoader())
+		return false;
+	std::shared_ptr<CMboxEnvelopeLoader> loader = GetEnvelopeLoader();
+	if (!loader)
+		return false;
+
+	// Nothing to ask (no such row, a thread's placeholder); the loader stopped
+	// (the preferences replaced): ignored, the table redraws after
+	if ((first_row == 0) || (last_row < first_row))
+		return true;
+	CMessage* msg = GetMessage(first_row, true);
+	if ((msg == NULL) || (msg->GetMessageNumber() == 0))
+		return true;
+
+	// The rows from the first one shown without envelope (PrepareFetch skips
+	// those already here)
+	loader->RequestDraw(requester, msg->GetMessageNumber(), last_row - first_row + 1);
+	return true;
+}
+
+bool CMbox::ApplyDeferredSort()
+{
+	if (!IsFullOpen() || !mOpenInfo->mSortLoad || !mOpenInfo->mSortLoad->mSortDeferred || IsSortLoading())
+		return false;
+	SortMessages();
+	return true;
+}
+
+void CMbox::SetLoaderNotify(LoaderNotify notify)
+{
+	LoaderNotify*& slot = LoaderNotifySlot();
 	if (slot == NULL)
-		slot = new SortLoadNotify(std::move(notify));
+		slot = new LoaderNotify(std::move(notify));
 	else
 		*slot = std::move(notify);
 }
@@ -2536,9 +2587,13 @@ bool CMbox::ReSort()
 	if (!OpenIfOpen())
 		return false;
 
-	// A full sort: nothing left to apply after a load (task C5)
+	// A full sort: nothing left to apply after a load (task C5), nor after a
+	// request's batch (task C6)
 	if (mOpenInfo->mSortLoad)
+	{
 		mOpenInfo->mSortLoad->mApply = SSortLoad::eApplyNone;
+		mOpenInfo->mSortLoad->mSortDeferred = false;
+	}
 
 	// Task C0 (MULBERRY_TIMING_LOG)
 	timinglog::Scope timing("sort", timinglog::Enabled() ? std::string("mailbox \"") + GetName().c_str() + "\"" : std::string());
@@ -3256,6 +3311,12 @@ std::shared_ptr<CMboxEnvelopeLoader> CMbox::GetEnvelopeLoader()
 		mOpenInfo->mLoader = std::make_shared<CMboxEnvelopeLoader>(mOpenInfo->mLoaderBackend.get(), mMailer,
 			mMailer->GetAccountName().c_str(),
 			[](const std::function<bool()>& done) { CMailControl::WaitRunningTasks(done); });
+
+		// Rows fetched by a request nobody waits for (task C6): the views
+		// told; by the open state's load object (created by Open, gone with
+		// the open state)
+		std::weak_ptr<SSortLoad> weak = mOpenInfo->mSortLoad;
+		mOpenInfo->mLoader->SetFetchedNotify([weak]() { OnRowsFetched(weak); });
 	}
 	return mOpenInfo->mLoader;
 }
@@ -3519,9 +3580,17 @@ void CMbox::FinishFetch(const SFetchPlan& plan, bool failed)
 	mOpenInfo->mSortedMessages->SortDirty();
 
 	// Resort if local sorting; not while a sort's background load runs (task
-	// C5): rows keep their place, the selection with them, until its end
+	// C5): rows keep their place, the selection with them, until its end.  A
+	// request nobody waited for (task C6): its batch ends outside any view's
+	// keeping of the selection, so the re-sort is left to the views
+	// (eRowsFetched, ApplyDeferredSort)
 	if (!IsExternalSort() && !IsSortLoading())
-		SortMessages();
+	{
+		if (plan.mDeferSort && mOpenInfo->mSortLoad)
+			mOpenInfo->mSortLoad->mSortDeferred = true;
+		else
+			SortMessages();
+	}
 }
 
 // A background load (task C5): the messages it loads envelopes for, in a
@@ -4242,23 +4311,6 @@ CMessage* CMbox::GetMessageLocalUID(unsigned long uid)
 		return GetMessage(msg_index);
 	else
 		return NULL;
-}
-
-bool CMbox::RequestCacheMessage(unsigned long msg_num, bool sorted)
-{
-	if (!IsFullOpen() || !IsSortLoading() || !mOpenInfo->mLoader)
-		return false;
-
-	// Nothing to ask: no such row, its envelope here, or a thread's
-	// placeholder (no message number)
-	CMessage* msg = GetMessage(msg_num, sorted);
-	if ((msg == NULL) || msg->IsFullyCached() || (msg->GetMessageNumber() == 0))
-		return true;
-
-	// The rows around it, as CacheMessage plans them (a request already
-	// queued for it moved to the front)
-	mOpenInfo->mLoader->Request(msg->GetMessageNumber());
-	return true;
 }
 
 // Get the requested message and force into cache

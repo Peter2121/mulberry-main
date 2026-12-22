@@ -26,6 +26,14 @@
 //    Finish (CMbox::FinishFetch); then the next batch.
 // At most one batch at a time; requests are queued newest first.
 //
+// Drawing requests (section 10.12, task C6): a table asks for the rows it
+// shows without their envelope, without waiting.  One request per table (the
+// requester) waits at a time, replaced by its latest; it is sent at once when
+// the table is calm (none from it in the last sDrawDelay), else held and sent
+// once the table has been calm for sDrawDelay (TickAll), so that a fast
+// scroll fetches only the screen it stops on.  After every background
+// request batch fetched, a notification is posted (the rows redrawn).
+//
 // A background load (section 10.11, task C5): every message's envelopes,
 // then optionally their References, fetched in batches by the same three
 // phases, the connection's lock free between them; requests go before its
@@ -81,6 +89,8 @@ public:
 		std::vector<unsigned long>	mNums;		// sequence numbers
 		std::vector<std::uintptr_t>	mMsgs;		// the messages by address (never followed)
 		std::string					mStatus;	// the status shown for its commands (empty: theirs)
+		bool						mBackground = false;	// a request nobody waits for (Request, RequestDraw):
+														// its re-sort left to the owner (CMbox: the views)
 	};
 
 	// A background load's state, given with its notifications
@@ -175,6 +185,21 @@ public:
 	// queued newest first
 	void		Request(unsigned long msg_num, unsigned long count = 0);
 
+	// Main thread: a drawing request (see the header's comment): count rows
+	// from msg_num, for requester (a table: only its identity is used), its
+	// request still waiting replaced
+	void		RequestDraw(const void* requester, unsigned long msg_num, unsigned long count);
+
+	// Main thread: a requester gone (a table destroyed, or showing another
+	// mailbox): its held and queued requests dropped
+	void		ForgetRequester(const void* requester);
+
+	// Main thread: posted after each batch of Request or RequestDraw fetched
+	// (not a waited one's, nor a background load's), load or not: the rows
+	// it brought redrawn; the notify must check that its target still exists
+	typedef std::function<void()> FetchedNotify;
+	void		SetFetchedNotify(FetchedNotify notify);
+
 	// Main thread: the same, then waited for (the switch of 10.10).  eNotHere
 	// when it cannot be done here: not the main thread, stopped, or called
 	// from the loader's own phase 3 (a replay's _PostProcess fetching, a sort
@@ -194,8 +219,8 @@ public:
 		{ return mBusy.load(); }
 
 	// Main thread: a background load of steps (in order; eEnvelopes first),
-	// notify called (posted, on the main thread) after each batch (eLoadBatch:
-	// the load's own, and a Request's fetched meanwhile) and at the end, also
+	// notify called (posted, on the main thread) after each of its batches
+	// (eLoadBatch; a Request's: SetFetchedNotify) and at the end, also
 	// after a stop for closing (eLoadStopped): notify must check that its
 	// target still exists (CMbox: a weak pointer); returns its job.  A load
 	// running takes the new steps and notify (the step running kept if it is
@@ -223,8 +248,13 @@ public:
 	static unsigned int					sLoadMaxRetries;		// 3
 	static unsigned int					sLoadMaxPasses;			// 3 passes fetching something, per step
 
+	// Drawing requests: how long a table must be calm for its request to be
+	// sent (tests shorten it)
+	static std::chrono::milliseconds	sDrawDelay;				// 200 ms
+
 	// Every loader, main thread
 	static void	StopAll(bool closing);
+	static void	TickAll();									// regularly: the held drawing requests due sent
 	static void	StopAccount(const void* account, bool closing);
 	static void	ResumeAll();
 
@@ -242,6 +272,16 @@ private:
 		unsigned long	mCount;
 		std::uint64_t	mId;
 		bool			mWaited;					// RequestAndWait's: its result kept
+		const void*		mRequester = nullptr;		// RequestDraw's table
+	};
+
+	// A drawing request held until its table is calm
+	struct SHeld
+	{
+		const void*		mRequester;
+		unsigned long	mMsgNum;
+		unsigned long	mCount;
+		std::chrono::steady_clock::time_point	mDue;
 	};
 
 	struct SDone
@@ -312,6 +352,9 @@ private:
 	std::vector<SDone>					mDone;			// waited requests done
 	std::unique_ptr<SLoad>				mLoad;			// the background load
 	std::uint64_t						mNextJob = 0;
+	std::vector<SHeld>					mHeld;			// drawing requests held, one per requester
+	std::vector<std::pair<const void*, std::chrono::steady_clock::time_point> >	mLastDraw;	// each requester's last drawing request
+	FetchedNotify						mFetchedNotify;
 
 	void		StartNext();
 	void		Completed(std::uint64_t batch);
@@ -323,6 +366,9 @@ private:
 	void		TraceStepEnd();
 	void		EndLoad(ELoadEvent event);
 	void		PostLoadEvent(ELoadEvent event);
+	void		PostFetched();
+	void		DropQueued(const void* requester);
+	void		Tick(std::chrono::steady_clock::time_point now);
 	void		RunBatch(const std::shared_ptr<SBatch>& batch);
 	void		Register();
 	void		Unregister();

@@ -909,7 +909,7 @@ are C3–C9 below, in the new order.
 | **C3** | `IFetchSink` in `CIMAPClient` (was C2): the mailbox sink (today's behaviour, unchanged) and a detached result; `UID FETCH` by UID; untagged responses kept in the result. **Analysis done 2026-12-18 (10.8):** UIDs are unknown before the fetch, and literals are read in the middle of parsing; a third design, capture on the I/O thread and replay through the unchanged parser on the main thread, recommended; the parse share measured the same day (0.5 s of 6.9 s, 0.05 s of 7.8 s). **Design C decided 2026-12-18; detailed design in 10.9; steps 1–4 done the same day** (capture and replay, the debug switch; the live check with the switch to do) | the IMAP tests and a fetch into a detached result from a recorded session give the same messages |
 | **C4** | `CMboxEnvelopeLoader` (was C3): queue, coalescing, I/O context, scope and stop, install on the main thread, broadcast. **Detailed design 2026-12-18 (10.10)**, with closing and quitting during long fetches and sorts (loaders stopped and waited for before mailboxes, connections and accounts close; a running batch left to finish so `LOGOUT` stays clean, aborted after 10 s or on Cancel). **Steps 1–5 done 2026-12-18**, with a "Shutting down..." window during the quit; **live check with `MULBERRY_ENVELOPE_LOADER=1` done 2026-12-19** (timings equal or better than the synchronous fetch; the drafts' save on close fixed on the way); **the default since 2026-12-21** (`MULBERRY_ENVELOPE_LOADER=0` turns it off) | tests without network (a fake client): order, coalescing, a mailbox closed during a fetch, an expunge arriving with a fetch |
 | **C5** | Sorting and threading in the background (was C6, first part): the fetches of `CacheAllMessages` and of local threading through the loader, with progress and Stop; the list sorted when they end. **Analysis and decisions 2026-12-19 (10.11); steps 1–6 done 2026-12-19 to 2026-12-21; live checks done 2026-12-21 (`tmp/LIVE-TESTS.md` Z); the default since 2026-12-21 with C4 (`MULBERRY_ENVELOPE_LOADER=0` turns it off); everyday use goes on** | sorting or threading the 8,066-message INBOX leaves the window usable |
-| **C6** | `CMailboxTable::DrawRow` (was C4): placeholders, one request per redraw, redraw on the broadcast; the synchronous `GetCacheMessage` gone from drawing | the checks of 10.5 |
+| **C6** | `CMailboxTable::DrawRow` (was C4): placeholders, one request per redraw, redraw on the broadcast; the synchronous `GetCacheMessage` gone from drawing. **Analysis and decisions 2026-12-22 (10.12); steps 1–5 done 2026-12-22 (step 4 with step 2); live check done 2026-12-22 (`tmp/LIVE-TESTS.md` AB); everyday use goes on** | the checks of 10.5 |
 | **C7** | Main-thread users of a message not yet fetched (open, reply, flag) go through the loader (was C5) | no envelope fetch left on the main thread (C0's log) |
 | **C8** | The mailbox's `SELECT` and first load through the loader too (was C6, second part) | no fetch of the opening on the main thread |
 | **C9** | Tests (R8); CODING-NOTES.md (was C7) | `gmake check` passes |
@@ -2112,7 +2112,7 @@ check, then the default (decision 4).
   entry across the opening, which runs events that may add tabs to the same
   restore (reallocating its list): a copy now. Not addressed: the main
   thread blocked during such an opening (28 s, then 10 s): the synchronous
-  opening, task C6.
+  opening, task C8 (first written "C6" by mistake, corrected 2026-12-22).
 - Third live check (network cut at the start, before Microsoft's logon):
   its start retry (`CLogonRetry`) waited 30 s, then failed again in 2 ms
   as "no network" without a DNS lookup or connection (not explained by the
@@ -2122,6 +2122,195 @@ check, then the default (decision 4).
   starts wait): the starts waiting are tried at once, each once per pause
   (an unreachable server keeps its schedule). Diagnostics: a start's
   network failure writes `net logon failed (network)` with its kind.
+
+### 10.12 C6 analysis: drawing the message list without waiting (2026-12-22)
+
+#### Scope
+
+C6 is the drawing of the message list: a row whose message has no envelope
+yet is drawn as a placeholder, requested in the background and redrawn when
+it arrives; drawing never waits. Not C6: previewing, opening, replying to or
+flagging such a message (C7: they need it and wait), and the mailbox's
+opening, SELECT and first load (C8: the 28 s freeze of the network test of
+2026-12-21).
+
+Where it matters since C5 (sorts load everything in the background): rows
+without envelope appear when scrolling a large mailbox sorted by arrival or
+by the server (SORT, e.g. Flytrace), after the high-tide uncaching (sort by
+number only), and with the "current sort" answer to the sort question.
+
+#### Drawing today (after C5)
+
+`CMailboxTable::DrawRow`, per visible row without envelope:
+- during a sort's load: a background request, the row drawn empty (C5
+  step 5);
+- otherwise, the connection free: `GetCacheMessage` → `CacheMessage` →
+  the loader's `RequestAndWait`: drawing waits (0.1–0.5 s on Gmail per
+  screen), inside `StMailboxTableSelection` (a re-sort keeps the
+  selection), then `UpdateItems` and `Refresh`;
+- otherwise, the connection busy: `RefreshRow` and return, which redraws the
+  row at every pass of the event loop until the connection is free (a
+  redraw loop older than the loader).
+
+The table sets the cache increment to its visible rows
+(`CMailboxInfoTable::UpdateCacheIncrement`); `PrepareFetch(msg_num, count)`
+plans `count` sorted rows from the message's position (cached ones
+skipped), or the increment around it.
+
+#### Design (decided 2026-12-22)
+
+1. **Drawing never waits** for a mailbox using the loader (IMAP, loader on):
+   a row without envelope is drawn as a placeholder and requested in the
+   background; the busy-connection loop goes. Local mailboxes and
+   `MULBERRY_ENVELOPE_LOADER=0`: as today.
+2. **One request per redraw, for the visible area:** JX redraws only the
+   changed part (one row when scrolling by a line), so after a redraw the
+   table scans its visible rows (20–40) and requests the span from the first
+   missing row to the last (`PrepareFetch` skips those in between already
+   here).
+3. **One waiting drawing request per table, replaced by the latest:** a
+   fast scroll from screen 1 to 20 fetches screen 1 (already started) then
+   screen 20, never 2–19; scrolled back to, they are requested again then.
+4. **At once when calm, held while it moves:** a drawing request is sent at
+   once if none was made in the last 0.2 s (a single Page Down fills as fast
+   as today); while redraws keep coming it is held, each redraw replacing it
+   and pushing its time back, and sent once the view has been stable for
+   0.2 s. In the loader (core, tested), a tuning value (`sDrawDelay`,
+   200 ms; tests shorten it); the held request is sent by a main-thread
+   tick, the periodic idle call `CMailControl::SpendTime` (about every
+   100 ms, as `CLogonRetry::Poll`): 0.2–0.3 s in effect.
+5. **A notification when rows arrive, load or not:** the loader notifies
+   after every background request batch (today only during a sort's load);
+   the views redraw the rows and update their toolbar (`UpdateItems`). The
+   loader → mailbox → views hook gets a "rows fetched" event; its names,
+   which say "sort load", become neutral.
+6. **Re-sort with the selection kept** (decided): with a local sort, rows
+   that arrive may change places. A background batch ends outside any
+   `StMailboxTableSelection`, so its re-sort moves to the views' handler
+   (selection kept, as at the end of a sort's load: `SortLoadEvent`); no
+   view: the mailbox re-sorts itself (as `EndSortLoad`'s fallback). Waited
+   fetches (C7's callers) keep re-sorting inside, their callers keeping the
+   selection.
+7. **The placeholder** (decided): "Loading..." in grey in the subject (or
+   thread) column, the message number in the `#` column, the other columns
+   empty; its selection drawn. A new string, the English text when the
+   installed resources predate it.
+
+#### Interactions checked
+
+| Case | What happens |
+|---|---|
+| Preferences > OK (the loader stopped) | requests made meanwhile ignored; the table redraws after the stop, which requests again |
+| mailbox closed, logoff, quit | the loader's `Stop`: the queue, held request included, dropped (C4) |
+| a sort's load running | drawing requests go before its batches (as step 5); the held request too |
+| new mail | unchanged (`LoadMessages`' small fetch) |
+| mail check | unchanged |
+| a selected row still a placeholder | its preview waits (C7) |
+| high-tide uncaching (sort by number) | rows far from the screen lose their envelope, placeholders again when scrolled back to, requested then |
+| two tables on one mailbox | one waiting request each (the requester is the table) |
+
+#### Steps
+
+1. The loader: drawing requests (one per requester, replaced; sent at once
+   or held, `sDrawDelay`; the tick), the notification after every background
+   request batch; tests on the fake backend.
+2. `CMbox`: the request for a span of rows from a table; the "rows fetched"
+   event through the hook (names made neutral); a background batch's
+   re-sort left to the views (fallback without views).
+3. The table: the placeholder; after a redraw, the visible span requested;
+   the busy loop and the synchronous fetch gone from drawing (kept without
+   the loader).
+4. The views: the "rows fetched" handler (re-sort with the selection kept,
+   redraw, `UpdateItems`) (done with step 2).
+5. Timing lines, `LIVE-TESTS.md`, implementation notes (done).
+
+Effort: about 2–3 days with the tests.
+
+#### Implementation, step 1 (2026-12-22)
+
+- `CMboxEnvelopeLoader::RequestDraw(requester, msg_num, count)`: the
+  requester (a table) is only an identity; its request still waiting, held
+  or queued and not started, is replaced. Calm (none from it in the last
+  `sDrawDelay`, 200 ms): queued at once, newest first; otherwise held
+  (`mHeld`, one per requester) with a due time pushed back by each call.
+  `TickAll()` (every loader still registered, kept alive during its tick)
+  queues the held requests due. `ForgetRequester()` drops a table's held
+  and queued requests and its calm time. `Stop()` drops the held ones.
+- `SetFetchedNotify()`: posted after every batch of `Request` or
+  `RequestDraw` fetched (no waited request in it, not a load's), load or
+  not; never for a batch not sent (the redraw would ask again, and fail
+  again, without end). It replaces step 5's `eLoadBatch` for a request
+  batch during a load (the load's trace still counts it as a row request).
+  Until step 2 connects it, rows fetched by a request during a load are
+  redrawn at the load's next batch.
+- Trace: `draw request ... at once` / `after the view was calm`.
+- Tests: `TestDrawRequests` (at once when calm; a burst, only its last
+  sent once calm; a queued request replaced; two tables; a table
+  forgotten; stopped), `TestFetchedNotify` (a request's batch, not a
+  waited one's, not a load's, not one not sent); `TestLoadRequestRedraw`
+  updated (99 checks).
+
+#### Implementation, step 2 (with step 4) (2026-12-22)
+
+- `CMbox::RequestCacheRows(requester, first_row, last_row)`: with the
+  loader in use, `RequestDraw` from the first row's message for the span
+  (false without the loader: the caller fetches as before; true and
+  nothing asked for a placeholder of a thread or the loader stopped);
+  `ForgetCacheRequester()`.
+- The loader's fetched notification set when the loader is created, by
+  the open state's load object (a weak pointer: gone with the open state):
+  `OnRowsFetched` → the views' hook with `eRowsFetched`, then
+  `ApplyDeferredSort()` as the fallback when no view applied it.
+- The deferred re-sort: the loader marks a plan nobody waits for
+  (`SPlan::mBackground`), the backend passes it (`SFetchPlan::mDeferSort`),
+  `FinishFetch` then sets `SSortLoad::mSortDeferred` instead of sorting
+  (not during a load: nothing is sorted then); `ApplyDeferredSort()` sorts
+  if set (not during a load); `ReSort` clears it.
+- The hook's names made neutral: `ELoaderEvent`, `LoaderNotify`,
+  `SetLoaderNotify`, the views' `InstallLoaderNotify` / `LoaderEvent` (the
+  load's events keep their names).
+- The views (step 4, done here: without it the fallback would re-sort
+  without keeping the selection): `eRowsFetched` keeps each view's
+  selection without scrolling, applies the deferred sort, then resets the
+  table if sorted (else redraws it) and updates the toolbar.
+- `CMailControl::SpendTime` runs `CMboxEnvelopeLoader::TickAll()` each time
+  (it returns at once for a stopped loader or while a batch runs).
+- During a sort's load, a request's batch now gives `eRowsFetched` (a redraw;
+  the status is set again by the load's own next batch).
+
+#### Implementation, step 3 (2026-12-22)
+
+- `CMailboxTable::DrawRow`: a row without envelope in a mailbox using the
+  loader is drawn by `DrawPlaceholder` ("Loading..." in grey in the subject
+  or thread column, the number in the `#` column, its selection; the string
+  `UI::Mailbox::Loading`, the English text when the installed resources
+  predate it) and noted (`mDrawMissing`); it never waits. Without the
+  loader: the synchronous fetch and the busy loop as before.
+- `Draw`: after its rows, if one was a placeholder, `RequestMissingRows()`
+  scans the rows in view (the aperture, not only those redrawn) and asks
+  `CMbox::RequestCacheRows(this, first, last)` once.
+- The table keeps the loader it asked as a weak pointer (`mDrawLoader`):
+  `SetMbox` (another mailbox or none) and the destructor make it forget the
+  table's requests. Not through the old mailbox: the view closes it before
+  `SetMbox(NULL)`, and a close may delete it.
+- `CMbox::RequestCacheMessage` (step 5 of C5) and `ForgetCacheRequester`
+  (step 2) removed: no caller left.
+- Known: a batch not sent clears its empty caches and notifies nothing (no
+  loop): its rows stay placeholders until the next redraw asks again.
+
+#### Step 5 and live check (2026-12-22)
+
+- Timing lines: those of steps 1–3 (`loader draw request ... at once` /
+  `... after the view was calm`, then the request's `loader capture`); no
+  more needed.
+- `tmp/LIVE-TESTS.md`, section AB (11 checks): done by the developer
+  2026-12-22, all as expected (fast scroll, Page Down, the selection, a
+  server-sorted mailbox, the "current sort" answer, tabs, preferences, a
+  sort's load, without the loader, a local mailbox); the timing log was not
+  on, so no figures. Everyday use goes on.
+- Left for C7: previewing, opening, replying to or flagging a message whose
+  row is still a placeholder waits for it (`CMailboxTableCommon.cpp`'s
+  preview path, the commands). Left for C8: the mailbox's opening.
 
 ## 11. Risks and open points
 

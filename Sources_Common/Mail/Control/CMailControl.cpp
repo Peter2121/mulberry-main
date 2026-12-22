@@ -46,6 +46,7 @@
 #include "CMailAccountManager.h"
 #include "CMailboxInfoWindow.h"
 #include "CMbox.h"
+#include "CMboxEnvelopeLoader.h"
 #include "CMboxProtocol.h"
 #include "CMboxRef.h"
 #include "CMessage.h"
@@ -888,6 +889,10 @@ void CMailControl::SpendTime(bool force_tickle, bool do_checks)
 				CancelForceoff(*iter);
 		}
 	}
+
+	// The message lists' drawing requests held while they scrolled, sent once
+	// they are calm (task C6)
+	CMboxEnvelopeLoader::TickAll();
 
 	// Accounts started without network, tried again
 	if (!force_tickle && do_checks)

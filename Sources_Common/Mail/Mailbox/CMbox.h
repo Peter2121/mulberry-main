@@ -514,21 +514,38 @@ public:
 	// notification; true: something applied
 	bool	ApplyLoadedSort();
 
-	// The views' hook (set once by the application; no view in the mail
-	// core), called on the main thread, outside any load call: a batch done
-	// (rows to redraw), the load done (the target sort to apply), stopped
-	// (the loader stopped with the mailbox open), failed (reported already),
-	// or replaced (another sort chosen: the view sorts at once)
-	enum ESortLoadEvent
+	// The views' hook for the envelope loader's events (set once by the
+	// application; no view in the mail core), called on the main thread,
+	// outside any loader call.  A sort's load: a batch done (rows to redraw),
+	// the load done (the target sort to apply), stopped (the loader stopped
+	// with the mailbox open), failed (reported already), or replaced (another
+	// sort chosen: the view sorts at once).  Rows fetched by a request nobody
+	// waits for (task C6, a table's drawing): to redraw, the re-sort they
+	// need applied with the selection kept (ApplyDeferredSort)
+	enum ELoaderEvent
 	{
 		eSortLoadBatch,
 		eSortLoadReady,
 		eSortLoadStopped,
 		eSortLoadFailed,
-		eSortLoadReplaced
+		eSortLoadReplaced,
+		eRowsFetched
 	};
-	typedef std::function<void(CMbox* mbox, ESortLoadEvent event)> SortLoadNotify;
-	static void	SetSortLoadNotify(SortLoadNotify notify);
+	typedef std::function<void(CMbox* mbox, ELoaderEvent event)> LoaderNotify;
+	static void	SetLoaderNotify(LoaderNotify notify);
+
+	// A table's drawing (task C6, ASYNC-HARMONIZATION-PLAN.md 10.12), main
+	// thread: the sorted rows first_row to last_row it shows without their
+	// envelope asked from the loader, not waited for (requester: the table,
+	// only its identity; its earlier request still waiting replaced; held
+	// while the table keeps redrawing); eRowsFetched follows.  False: no
+	// loader for this mailbox, the caller fetches as before
+	bool	RequestCacheRows(const void* requester, unsigned long first_row, unsigned long last_row);
+
+	// After eRowsFetched: the re-sort the rows need (a local sort), left by
+	// their batch to the views (the selection kept around it), else done by
+	// the mailbox after the event; true: sorted
+	bool	ApplyDeferredSort();
 
 	void	ShowBy(EShowMessageBy show_by);					// Set sorting method
 	EShowMessageBy GetShowBy() const						// Get sorting method
@@ -630,6 +647,8 @@ public:
 	{
 		ulvector					mNums;		// the sequence numbers to fetch
 		std::vector<std::uintptr_t>	mMsgs;		// the same messages by address (recovery; never followed)
+		bool						mDeferSort = false;	// a request nobody waits for: its re-sort
+														// left to the views (ApplyDeferredSort)
 	};
 	bool	PrepareFetch(unsigned long msg_num, unsigned long count, SFetchPlan& plan);	// false: nothing to fetch
 	void	FinishFetch(const SFetchPlan& plan, bool failed);
@@ -685,13 +704,6 @@ public:
 	CMessage*	GetMessageLocalUID(unsigned long uid);		// Get the specified message
 	CMessage*	GetCacheMessage(unsigned long msg_num,
 							bool sorted = false);			// Get the specified message and force into cache
-
-	// Main thread, while a sort's background load runs (task C5): the
-	// message's envelope asked from the loader, not waited for (served before
-	// the load's next batch; the load's batch notification then redraws the
-	// views).  False: no load running, the caller fetches as before
-	bool		RequestCacheMessage(unsigned long msg_num,
-							bool sorted = false);
 
 	unsigned long 	CountFlags(NMessage::EFlags set,			// Get number of messages with matching flags
 								NMessage::EFlags not_set = NMessage::eNone) const

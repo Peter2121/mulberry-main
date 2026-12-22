@@ -144,8 +144,8 @@ public:
 	// its notifications handled here (CMbox's hook, installed once by the
 	// application): the rows redrawn, the sort applied with each view's
 	// selection kept, the status line
-	static void	InstallSortLoadNotify();
-	static void	SortLoadEvent(CMbox* mbox, CMbox::ESortLoadEvent event);
+	static void	InstallLoaderNotify();
+	static void	LoaderEvent(CMbox* mbox, CMbox::ELoaderEvent event);
 
 	virtual void	ListenTo_Message(long msg, void* param);
 

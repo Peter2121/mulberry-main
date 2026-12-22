@@ -110,6 +110,7 @@
 
 <!-- Mailbox Window -->
 	<string id="UI::Mailbox::ReadOnlyMailbox">   (Read-Only)</string>
+	<string id="UI::Mailbox::Loading">Loading...</string>
 
 	<string id="UI::MailboxTips::FAKE">This item represents the parent of\na message thread that is not\ncurrently available in this mailbox.\nAs such it is not a real message, so\nyou cannot open it or change flags etc.</string>
 	<string id="UI::MailboxTips::SENTTO">Sent to: </string>

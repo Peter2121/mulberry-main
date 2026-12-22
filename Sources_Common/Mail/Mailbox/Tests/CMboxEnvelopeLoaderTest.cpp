@@ -591,21 +591,26 @@ void TestLoadRequestsFirst()
 
 void TestLoadRequestRedraw()
 {
-	// A row asked during a load (drawn without waiting, task C5 step 5): its
-	// batch, fetched, notified as the load's own (one eLoadBatch more)
+	// A row asked during a load (drawn without waiting, tasks C5, C6): its
+	// batch, fetched, notified by the fetched notification (not as a load
+	// batch)
 	SFake fake;
 	fake.SetCount(1000);
 	fake.mHold = true;
 	SEvents events;
+	int fetched = 0;
 	std::shared_ptr<CMboxEnvelopeLoader> loader = MakeLoader(fake);
+	loader->SetFetchedNotify([&fetched]() { fetched++; });
 	loader->StartLoad(kEnvelopes, events.Notify());
 	PollFor(std::chrono::milliseconds(20));
 	CHECK(loader->IsBusy());
 	loader->Request(5);
 	fake.mHold = false;
 	Wait([&events]() { return events.Ended(); });
+	PollFor(std::chrono::milliseconds(10));
 	CHECK(Contains(fake.Log(), "F5"));
-	CHECK(events.Count(CMboxEnvelopeLoader::eLoadBatch) == static_cast<int>(fake.mLoadSizes.size()) + 1);
+	CHECK(events.Count(CMboxEnvelopeLoader::eLoadBatch) == static_cast<int>(fake.mLoadSizes.size()));
+	CHECK(fetched == 1);
 	CHECK(events.mEvents.back() == CMboxEnvelopeLoader::eLoadDone);
 	loader->Stop(true);
 
@@ -615,7 +620,9 @@ void TestLoadRequestRedraw()
 	fake2.SetCount(1000);
 	fake2.mHold = true;
 	SEvents events2;
+	int fetched2 = 0;
 	std::shared_ptr<CMboxEnvelopeLoader> loader2 = MakeLoader(fake2, reinterpret_cast<const void*>(5));
+	loader2->SetFetchedNotify([&fetched2]() { fetched2++; });
 	loader2->StartLoad(kEnvelopes, events2.Notify());
 	PollFor(std::chrono::milliseconds(20));
 	CHECK(loader2->IsBusy());
@@ -623,11 +630,133 @@ void TestLoadRequestRedraw()
 	fake2.mNotSentCount = 1;		// the held load batch is past its check: the request's capture
 	fake2.mHold = false;
 	Wait([&events2]() { return events2.Ended(); });
+	PollFor(std::chrono::milliseconds(10));
 	const std::vector<std::string> log2 = fake2.Log();
 	CHECK(Contains(log2, "P5") && Contains(log2, "N") && !Contains(log2, "F5"));
 	CHECK(events2.Count(CMboxEnvelopeLoader::eLoadBatch) == static_cast<int>(fake2.mLoadSizes.size()));
+	CHECK(fetched2 == 0);
 	CHECK(events2.mEvents.back() == CMboxEnvelopeLoader::eLoadDone);
 	loader2->Stop(true);
+}
+
+// The main loop polled and the drawing requests' tick run (CMailControl's
+// idle call in Mulberry)
+void TickUntil(const std::function<bool()>& done, std::chrono::milliseconds limit)
+{
+	const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + limit;
+	while (!done() && (std::chrono::steady_clock::now() < end))
+	{
+		async::Main().Poll();
+		CMboxEnvelopeLoader::TickAll();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+}
+
+void TickFor(std::chrono::milliseconds duration)
+{
+	TickUntil([]() { return false; }, duration);
+}
+
+void TestDrawRequests()
+{
+	// Drawing requests (task C6): sent at once when the table is calm, held
+	// while it is not, one per table, replaced by its latest
+	const std::chrono::milliseconds delay = CMboxEnvelopeLoader::sDrawDelay;
+	CMboxEnvelopeLoader::sDrawDelay = std::chrono::milliseconds(40);
+	const void* table = reinterpret_cast<const void*>(0x10);
+	const void* other = reinterpret_cast<const void*>(0x20);
+	SFake fake;
+	int fetched = 0;
+	std::shared_ptr<CMboxEnvelopeLoader> loader = MakeLoader(fake, reinterpret_cast<const void*>(6));
+	loader->SetFetchedNotify([&fetched]() { fetched++; });
+
+	// Calm: planned at once (no tick), its batch notified once fetched
+	loader->RequestDraw(table, 10, 15);
+	CHECK(Contains(fake.Log(), "P10"));
+	Wait([&fetched]() { return fetched == 1; });
+	CHECK(fetched == 1);
+
+	// A burst: the first at once, the others held, only the last sent, once
+	// the table has been calm
+	PollFor(std::chrono::milliseconds(60));		// calm again (> sDrawDelay)
+	loader->RequestDraw(table, 20, 15);
+	loader->RequestDraw(table, 30, 15);
+	loader->RequestDraw(table, 40, 15);
+	CHECK(Contains(fake.Log(), "P20") && !Contains(fake.Log(), "P30") && !Contains(fake.Log(), "P40"));
+	TickUntil([&fake]() { return Contains(fake.Log(), "P40"); }, std::chrono::milliseconds(2000));
+	TickFor(std::chrono::milliseconds(90));
+	CHECK(Contains(fake.Log(), "P40") && !Contains(fake.Log(), "P30"));
+
+	// Queued behind a batch, not started: replaced by the table's next
+	PollFor(std::chrono::milliseconds(60));		// calm again (> sDrawDelay)
+	fake.mHold = true;
+	loader->Request(1);
+	PollFor(std::chrono::milliseconds(10));
+	CHECK(loader->IsBusy());
+	loader->RequestDraw(table, 50, 15);
+	PollFor(std::chrono::milliseconds(60));		// calm again (> sDrawDelay)
+	loader->RequestDraw(table, 60, 15);
+	fake.mHold = false;
+	TickUntil([&fake]() { return Contains(fake.Log(), "F60"); }, std::chrono::milliseconds(2000));
+	CHECK(Contains(fake.Log(), "P60") && !Contains(fake.Log(), "P50"));
+
+	// Two tables: each its own request
+	PollFor(std::chrono::milliseconds(60));		// calm again (> sDrawDelay)
+	loader->RequestDraw(table, 70, 15);
+	loader->RequestDraw(other, 80, 15);
+	TickUntil([&fake]() { return Contains(fake.Log(), "F70") && Contains(fake.Log(), "F80"); }, std::chrono::milliseconds(2000));
+	CHECK(Contains(fake.Log(), "P70") && Contains(fake.Log(), "P80"));
+
+	// A table forgotten: its held request dropped
+	PollFor(std::chrono::milliseconds(60));		// calm again (> sDrawDelay)
+	loader->RequestDraw(table, 90, 15);
+	loader->RequestDraw(table, 100, 15);
+	loader->ForgetRequester(table);
+	TickFor(std::chrono::milliseconds(90));
+	CHECK(Contains(fake.Log(), "P90") && !Contains(fake.Log(), "P100"));
+
+	// Stopped: the held request dropped
+	PollFor(std::chrono::milliseconds(60));		// calm again (> sDrawDelay)
+	loader->RequestDraw(table, 110, 15);
+	loader->RequestDraw(table, 120, 15);
+	loader->Stop(true);
+	TickFor(std::chrono::milliseconds(90));
+	CHECK(Contains(fake.Log(), "P110") && !Contains(fake.Log(), "P120"));
+
+	CMboxEnvelopeLoader::sDrawDelay = delay;
+}
+
+void TestFetchedNotify()
+{
+	// The fetched notification (task C6): after a Request's batch, load or
+	// not; never after a waited request's, a load's, or a batch not sent
+	SFake fake;
+	fake.SetCount(300);
+	int fetched = 0;
+	std::shared_ptr<CMboxEnvelopeLoader> loader = MakeLoader(fake, reinterpret_cast<const void*>(7));
+	loader->SetFetchedNotify([&fetched]() { fetched++; });
+
+	loader->Request(5);
+	Wait([&fetched]() { return fetched == 1; });
+	CHECK(fetched == 1);
+
+	std::exception_ptr failure;
+	CHECK(loader->RequestAndWait(7, 0, failure) == CMboxEnvelopeLoader::eDone);
+	PollFor(std::chrono::milliseconds(20));
+	CHECK(fetched == 1);
+
+	SEvents events;
+	loader->StartLoad(kEnvelopes, events.Notify());
+	Wait([&events]() { return events.Ended(); });
+	PollFor(std::chrono::milliseconds(20));
+	CHECK((events.Count(CMboxEnvelopeLoader::eLoadBatch) > 0) && (fetched == 1));
+
+	fake.mNotSentCount = 1;
+	loader->Request(9);
+	Wait([&fake]() { return Contains(fake.Log(), "N"); });
+	PollFor(std::chrono::milliseconds(20));
+	CHECK(fetched == 1);
+	loader->Stop(true);
 }
 
 void TestLoadStop()
@@ -915,6 +1044,8 @@ int main()
 	Run(TestLoadSteps, "TestLoadSteps");
 	Run(TestLoadRequestsFirst, "TestLoadRequestsFirst");
 	Run(TestLoadRequestRedraw, "TestLoadRequestRedraw");
+	Run(TestDrawRequests, "TestDrawRequests");
+	Run(TestFetchedNotify, "TestFetchedNotify");
 	Run(TestLoadStop, "TestLoadStop");
 	Run(TestLoadRetarget, "TestLoadRetarget");
 	Run(TestLoadRetries, "TestLoadRetries");

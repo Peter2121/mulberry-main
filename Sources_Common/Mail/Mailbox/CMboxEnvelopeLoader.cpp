@@ -155,6 +155,139 @@ void CMboxEnvelopeLoader::Request(unsigned long msg_num, unsigned long count)
 	StartNext();
 }
 
+// ____________________________ Drawing requests (task C6)
+
+std::chrono::milliseconds CMboxEnvelopeLoader::sDrawDelay(200);
+
+void CMboxEnvelopeLoader::RequestDraw(const void* requester, unsigned long msg_num, unsigned long count)
+{
+	if (mStopped || !async::InMainThread() || (requester == nullptr))
+		return;
+	const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+
+	// Calm: none from this table in the last sDrawDelay
+	bool calm = true;
+	std::vector<std::pair<const void*, std::chrono::steady_clock::time_point> >::iterator last =
+		std::find_if(mLastDraw.begin(), mLastDraw.end(),
+			[requester](const std::pair<const void*, std::chrono::steady_clock::time_point>& entry) { return entry.first == requester; });
+	if (last != mLastDraw.end())
+	{
+		calm = (now - last->second >= sDrawDelay);
+		last->second = now;
+	}
+	else
+		mLastDraw.emplace_back(requester, now);
+
+	// Its request still waiting replaced, held or queued
+	mHeld.erase(std::remove_if(mHeld.begin(), mHeld.end(),
+		[requester](const SHeld& held) { return held.mRequester == requester; }), mHeld.end());
+	DropQueued(requester);
+
+	if (calm)
+	{
+		Trace("draw request", std::chrono::steady_clock::duration::zero(),
+			"row " + std::to_string(msg_num) + " count " + std::to_string(count) + ": at once");
+		SRequest request{msg_num, count, ++mNextId, false};
+		request.mRequester = requester;
+		mQueue.push_front(request);
+		StartNext();
+	}
+	else
+		mHeld.push_back(SHeld{requester, msg_num, count, now + sDrawDelay});
+}
+
+void CMboxEnvelopeLoader::ForgetRequester(const void* requester)
+{
+	if (!async::InMainThread())
+		return;
+	mHeld.erase(std::remove_if(mHeld.begin(), mHeld.end(),
+		[requester](const SHeld& held) { return held.mRequester == requester; }), mHeld.end());
+	DropQueued(requester);
+	mLastDraw.erase(std::remove_if(mLastDraw.begin(), mLastDraw.end(),
+		[requester](const std::pair<const void*, std::chrono::steady_clock::time_point>& entry) { return entry.first == requester; }),
+		mLastDraw.end());
+}
+
+void CMboxEnvelopeLoader::SetFetchedNotify(FetchedNotify notify)
+{
+	mFetchedNotify = std::move(notify);
+}
+
+// A requester's queued request, not started yet, dropped (replaced)
+void CMboxEnvelopeLoader::DropQueued(const void* requester)
+{
+	mQueue.erase(std::remove_if(mQueue.begin(), mQueue.end(),
+		[requester](const SRequest& request) { return !request.mWaited && (request.mRequester == requester); }), mQueue.end());
+}
+
+// The held drawing requests due: queued, newest first
+void CMboxEnvelopeLoader::Tick(std::chrono::steady_clock::time_point now)
+{
+	if (mStopped || mHeld.empty())
+		return;
+	bool queued = false;
+	for (std::vector<SHeld>::iterator iter = mHeld.begin(); iter != mHeld.end(); )
+	{
+		if (now < iter->mDue)
+		{
+			++iter;
+			continue;
+		}
+		Trace("draw request", std::chrono::steady_clock::duration::zero(),
+			"row " + std::to_string(iter->mMsgNum) + " count " + std::to_string(iter->mCount) + ": after the view was calm");
+		SRequest request{iter->mMsgNum, iter->mCount, ++mNextId, false};
+		request.mRequester = iter->mRequester;
+		mQueue.push_front(request);
+		iter = mHeld.erase(iter);
+		queued = true;
+	}
+	if (queued)
+		StartNext();
+}
+
+void CMboxEnvelopeLoader::TickAll()
+{
+	if (!async::InMainThread())
+		return;
+	const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+
+	// A copy: a loader may go during another's tick (its mailbox closed by
+	// what a batch's start runs); each one still registered, kept alive
+	const std::vector<CMboxEnvelopeLoader*> loaders = Loaders();
+	for (CMboxEnvelopeLoader* loader : loaders)
+	{
+		if (std::find(Loaders().begin(), Loaders().end(), loader) == Loaders().end())
+			continue;
+		std::shared_ptr<CMboxEnvelopeLoader> self = loader->weak_from_this().lock();
+		if (self)
+			self->Tick(now);
+	}
+}
+
+// After a batch of Request or RequestDraw fetched: posted (never inside the
+// loader's own calls), while the loader exists
+void CMboxEnvelopeLoader::PostFetched()
+{
+	if (!mFetchedNotify)
+		return;
+	FetchedNotify notify = mFetchedNotify;
+	std::weak_ptr<CMboxEnvelopeLoader> weak = weak_from_this();
+	async::PostToMain([weak, notify]()
+	{
+		std::shared_ptr<CMboxEnvelopeLoader> self = weak.lock();
+		if (!self)
+			return;
+		try
+		{
+			notify();
+		}
+		catch (...)
+		{
+			async::ReportException(std::current_exception());
+		}
+	});
+}
+
 CMboxEnvelopeLoader::EResult CMboxEnvelopeLoader::RequestAndWait(unsigned long msg_num, unsigned long count, std::exception_ptr& failure)
 {
 	failure = nullptr;
@@ -217,6 +350,7 @@ void CMboxEnvelopeLoader::Stop(bool closing)
 			mDone.push_back(SDone{request.mId, eStopped, nullptr});
 	}
 	mQueue.clear();
+	mHeld.clear();
 
 	std::shared_ptr<SBatch> batch = mBatch;
 	if (batch && (mState == eCapturing))
@@ -296,6 +430,7 @@ void CMboxEnvelopeLoader::StartNext()
 		// Phase 1: what to fetch (nothing: done at once)
 		std::shared_ptr<SBatch> batch = std::make_shared<SBatch>();
 		batch->mId = ++mNextId;
+		batch->mPlan.mBackground = !request.mWaited;
 		bool fetch = false;
 		try
 		{
@@ -479,14 +614,15 @@ void CMboxEnvelopeLoader::EndBatch(EResult result, std::exception_ptr failure)
 	if (batch->mForLoad && mLoad && (batch->mLoadJob == mLoad->mProgress.mJob))
 		EndLoadBatch(*batch, result);
 
-	// Rows asked during a load (its views draw them without waiting, task
-	// C5): redrawn at once, as after the load's own batches.  Only when
-	// fetched: a batch not sent would be asked again by the redraw, and fail
-	// again, without end
-	else if (!batch->mForLoad && mLoad && (result == eDone))
+	// A batch of Request or RequestDraw fetched (tasks C5, C6: its views
+	// draw without waiting): the rows it brought redrawn, load or not;
+	// counted in a load's trace.  Only when fetched: a batch not sent would
+	// be asked again by the redraw, and fail again, without end
+	else if (!batch->mForLoad && batch->mRequests.empty() && (result == eDone))
 	{
-		mLoad->mRequests++;
-		PostLoadEvent(eLoadBatch);
+		if (mLoad)
+			mLoad->mRequests++;
+		PostFetched();
 	}
 
 	StartNext();

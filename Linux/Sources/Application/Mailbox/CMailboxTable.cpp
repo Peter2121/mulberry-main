@@ -19,6 +19,9 @@
 
 #include "CMailboxTable.h"
 
+#include "CMboxEnvelopeLoader.h"
+#include "CXStringResources.h"
+
 #include "CTimingLog.h"
 
 #include "CActionManager.h"
@@ -104,6 +107,7 @@ CMailboxTable::CMailboxTable(JXScrollbarSet* scrollbarSet,
 // Default destructor
 CMailboxTable::~CMailboxTable()
 {
+	ForgetDrawRequests();
 }
 
 // Do common init
@@ -113,6 +117,7 @@ void CMailboxTable::InitMailboxTable(void)
 	mMbox = NULL;
 	mCopyFromMbox = NULL;
 	mMboxError = false;
+	mDrawMissing = false;
 	mListChanging = false;
 	mSelectionPreserved = false;
 	mDeferSelectionChanged = false;
@@ -282,8 +287,17 @@ void CMailboxTable::Draw(JXWindowPainter& pDC, const JRect& rect)
 	if (mTableView->IsOpen() && !mListChanging)
 	{
 		// Draw each cell within the update rect
+		mDrawMissing = false;
 		for (TableIndexT row = topLeftCell.row; row <= botRightCell.row; row++)
 			DrawRow(&pDC, row, topLeftCell.col, botRightCell.col);
+
+		// Rows drawn as placeholders (task C6): the visible ones missing
+		// asked, once for this redraw
+		if (mDrawMissing)
+		{
+			mDrawMissing = false;
+			RequestMissingRows();
+		}
 	}
 	
 	// Trigger update aftr current op ends
@@ -316,15 +330,17 @@ void CMailboxTable::DrawRow(JPainter* pDC, TableIndexT row, TableIndexT start_co
 	// Check whether already cached
 	if (!theMsg->IsFullyCached())
 	{
-		// A sort's background load running (task C5): the row asked for, not
-		// waited for; drawn when its batch ends (the load's notification
-		// redraws the table), meanwhile only its selection
-		if (GetMbox()->RequestCacheMessage(row, true))
+		// With the envelope loader (task C6): never waits, a placeholder;
+		// the visible rows missing are asked after this redraw (Draw), and
+		// redrawn when they arrive (eRowsFetched)
+		if (GetMbox()->UsesEnvelopeLoader())
 		{
-			for(TableIndexT col = start_col; col <= stop_col; col++)
-				DrawCellSelection(pDC, STableCell(row, col));
+			mDrawMissing = true;
+			DrawPlaceholder(pDC, theMsg, row, start_col, stop_col);
 			return;
 		}
+
+		// Without it: fetched here, as before
 
 		// do not allow caching while processing another network command
 		if (GetMbox()->GetMsgProtocol() && !GetMbox()->GetMsgProtocol()->_get_mutex().is_locked())
@@ -756,6 +772,92 @@ void CMailboxTable::DrawMessage(JPainter* pDC,
 			pDC->LineTo(inLocalRect.right, (inLocalRect.top + inLocalRect.bottom)/2);
 		}
 	}
+}
+
+void CMailboxTable::DrawPlaceholder(JPainter* pDC, const CMessage* aMsg, TableIndexT row,
+									TableIndexT start_col, TableIndexT stop_col)
+{
+	StPenState save(pDC);
+
+	// (the resources installed before this string: the English text)
+	const cdstring& resource = rsrc::GetString("UI::Mailbox::Loading");
+	const cdstring loading = resource.empty() ? cdstring("Loading...") : resource;
+	const JRGB grey(0x8000, 0x8000, 0x8000);
+
+	for(TableIndexT col = start_col; col <= stop_col; col++)
+	{
+		STableCell cell(row, col);
+		JRect rect;
+		GetLocalCellRect(cell, rect);
+		DrawCellSelection(pDC, cell);
+
+		cdstring txt;
+		bool right_just = false;
+		switch (mTableView->GetColumnInfo()[col - 1].column_type)
+		{
+		case eMboxColumnSubject:
+		case eMboxColumnThread:
+			txt = loading;
+			break;
+		case eMboxColumnNumber:
+			txt = (long) aMsg->GetMessageNumber();
+			right_just = true;
+			break;
+		default:
+			continue;
+		}
+
+		JFontStyle style;
+		style.color = sColorList->Add(grey);
+		pDC->SetPenColor(style.color);
+		pDC->SetFontStyle(style);
+		::DrawClippedStringUTF8(pDC, txt.c_str(), JPoint(rect.left + 4, rect.top + mTextOrigin), rect,
+								right_just ? eDrawString_Right : eDrawString_Left);
+	}
+}
+
+void CMailboxTable::RequestMissingRows()
+{
+	CMbox* mbox = GetMbox();
+	if (!mbox)
+		return;
+
+	// The rows in view (not only those redrawn: scrolling by a line redraws
+	// one), from the first without envelope to the last
+	JRect local;
+	ImageToLocalRect(GetAperture(), local);
+	STableCell top_left, bottom_right;
+	FetchIntersectingCells(local, top_left, bottom_right);
+	TableIndexT first = 0;
+	TableIndexT last = 0;
+	for (TableIndexT row = top_left.row; row <= bottom_right.row; row++)
+	{
+		const CMessage* msg = NULL;
+		try
+		{
+			msg = mbox->GetMessage(row, true);
+		}
+		catch (...)
+		{
+			CLOG_LOGCATCH(...);
+		}
+		if ((msg != NULL) && !msg->IsFullyCached() && !msg->IsFake())
+		{
+			if (first == 0)
+				first = row;
+			last = row;
+		}
+	}
+	if ((first != 0) && mbox->RequestCacheRows(this, first, last))
+		mDrawLoader = mbox->GetEnvelopeLoader();
+}
+
+void CMailboxTable::ForgetDrawRequests()
+{
+	std::shared_ptr<CMboxEnvelopeLoader> loader = mDrawLoader.lock();
+	if (loader)
+		loader->ForgetRequester(this);
+	mDrawLoader.reset();
 }
 
 void CMailboxTable::GetDrawStyle(const CMessage* theMsg, JRGB& text_color, short& text_style) const

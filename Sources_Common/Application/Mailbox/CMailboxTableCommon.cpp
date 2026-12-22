@@ -152,6 +152,12 @@ bool CMailboxTable::TestSelectionFake(TableIndexT row)
 // Set the mbox
 void CMailboxTable::SetMbox(CMbox* anMbox)
 {
+	// Another mailbox (or none): the drawing requests made for the old one
+	// forgotten (task C6), through the loader asked, alive only while that
+	// mailbox is open (the old mailbox itself may be deleted by its close)
+	if (anMbox != mMbox)
+		ForgetDrawRequests();
+
 	mMbox = anMbox;
 	mMboxError = false;
 

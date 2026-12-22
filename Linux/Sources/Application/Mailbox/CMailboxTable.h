@@ -25,12 +25,14 @@
 #include "CMessageView.h"
 #include "CMessageWindow.h"
 #include <JColorList.h>
+#include <memory>
 #include <set>
 #include <vector>
 
 // Classes
 class CKeyModifiers;
 class CMbox;
+class CMboxEnvelopeLoader;
 class CMessage;
 class JXTextMenu;
 
@@ -54,6 +56,15 @@ protected:
 	unsigned long		mPreviewUID;				// UID of message being previewed
 	CMbox*				mCopyFromMbox;				// Mbox to copy from during drop
 	ulvector			mCopyMsgNums;				// Messages numbers to copy during drop
+
+	// Drawing without waiting (task C6, ASYNC-HARMONIZATION-PLAN.md 10.12):
+	// a row drawn as a placeholder during this redraw (the visible rows
+	// missing asked after it), and the loader asked (weak: alive while its
+	// mailbox is open; told to forget this table's requests when the table
+	// shows another mailbox or goes, without touching the old mailbox,
+	// which a close may have deleted)
+	bool				mDrawMissing;
+	std::weak_ptr<CMboxEnvelopeLoader>	mDrawLoader;
 
 	class StMailboxTablePostponeUpdate
 	{
@@ -129,6 +140,13 @@ protected:
 							 unsigned long bkgnd);
 
 	virtual void		GetDrawStyle(const CMessage* aMsg, JRGB& color, short& style) const;
+
+	// A row whose message has no envelope yet (task C6): "Loading..." in
+	// grey in the subject column, its number in the # column, its selection
+			void		DrawPlaceholder(JPainter* pDC, const CMessage* aMsg, TableIndexT row,
+										TableIndexT start_col, TableIndexT stop_col);
+			void		RequestMissingRows();				// the visible rows without envelope asked, once
+			void		ForgetDrawRequests();				// the loader asked forgets this table's requests
 
 	virtual long		GetPlotFlag(const CMessage* aMsg) const;
 	virtual bool		UsesBackground(const CMessage* aMsg) const;

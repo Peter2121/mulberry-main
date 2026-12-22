@@ -1322,7 +1322,7 @@ void CMailboxView::SetSortBy(int sort)
 			return;
 	}
 
-	// Loading: the sort applied at its end (SortLoadEvent); meanwhile the
+	// Loading: the sort applied at its end (LoaderEvent); meanwhile the
 	// column header keeps the current sort and the status line tells what
 	// loads
 	if (prepare == CMbox::eSortLoading)
@@ -1363,13 +1363,13 @@ void CMailboxView::SetSortBy(int sort)
 
 // Task C5 (ASYNC-HARMONIZATION-PLAN.md 10.11): a sort's background load
 
-void CMailboxView::InstallSortLoadNotify()
+void CMailboxView::InstallLoaderNotify()
 {
-	CMbox::SetSortLoadNotify(&CMailboxView::SortLoadEvent);
+	CMbox::SetLoaderNotify(&CMailboxView::LoaderEvent);
 }
 
 // Main thread, outside the loader's calls (CMbox posts them)
-void CMailboxView::SortLoadEvent(CMbox* mbox, CMbox::ESortLoadEvent event)
+void CMailboxView::LoaderEvent(CMbox* mbox, CMbox::ELoaderEvent event)
 {
 	// The views showing the mailbox (a window, a 3-pane tab while shown)
 	std::vector<CMailboxView*> views;
@@ -1456,6 +1456,38 @@ void CMailboxView::SortLoadEvent(CMbox* mbox, CMbox::ESortLoadEvent event)
 		CMailControl::ShowIdleStatus();
 		CStatusWindow::SetIMAPProgress(-1);
 		break;
+
+	case CMbox::eRowsFetched:
+	{
+		// Rows fetched for a table's drawing (task C6): the re-sort they need
+		// (a local sort) applied with each view's selection kept, without
+		// scrolling (the user may be scrolling); the rows redrawn, the
+		// toolbar updated (a selected row may have been a placeholder)
+		std::vector<std::unique_ptr<StMailboxTableSelection> > keep;
+		for(CMailboxView* view : views)
+			keep.push_back(std::make_unique<StMailboxTableSelection>(view->GetTable(), false));
+		bool sorted = false;
+		try
+		{
+			sorted = mbox->ApplyDeferredSort();
+		}
+		catch (...)
+		{
+			CLOG_LOGCATCH(...);
+		}
+		for(CMailboxView* view : views)
+		{
+			if (!ViewExists(view) || (view->GetMbox() != mbox))
+				continue;
+			if (sorted)
+				view->GetTable()->ResetTable();
+			else
+				FRAMEWORK_REFRESH_WINDOW(view->GetTable())
+			view->GetTable()->UpdateItems();
+		}
+		keep.clear();
+		break;
+	}
 	}
 }
 
