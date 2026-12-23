@@ -286,6 +286,39 @@ void TestReplayMismatch()
 
 } // namespace
 
+// The prepared opening (task C8) stores an answer only if it ended OK
+bool TaggedOK(const std::string& data)
+{
+	SRecording rec(data);
+	return FrameOf(rec).IsTaggedOK();
+}
+
+void TestTaggedOK()
+{
+	CHECK(TaggedOK("* 3 EXISTS\r\nA0001 OK [READ-WRITE] SELECT completed\r\n"));
+	CHECK(TaggedOK("A0001 ok done\r\n"));
+	CHECK(TaggedOK("A0001 OK\r\n"));
+	CHECK(!TaggedOK("A0001 NO [NONEXISTENT] no such mailbox\r\n"));
+	CHECK(!TaggedOK("A0001 BAD syntax\r\n"));
+	CHECK(!TaggedOK("A0001 OKAY\r\n"));
+	CHECK(!TaggedOK("+ go ahead\r\n"));
+	CHECK(!TaggedOK("* 3 EXISTS\r\n"));				// the connection closed before the tagged line
+	CHECK(!TaggedOK("A0002 OK another tag\r\nA0001 NO\r\n"));
+}
+
+void TestForEachLine()
+{
+	// The lines only (a literal skipped), the replay's position untouched
+	SRecording rec("* 3 EXISTS\r\n* 1 FETCH (BODY[] {5}\r\nhello)\r\nA0001 OK [READ-ONLY] done\r\n");
+	CStoredAnswer a = FrameOf(rec);
+	std::vector<std::string> lines;
+	a.ForEachLine([&lines](const std::string& line) { lines.push_back(line); });
+	CHECK(lines.size() == 4);
+	CHECK((lines.size() == 4) && (lines[0] == "* 3 EXISTS") && (lines[2] == ")") && (lines[3] == "A0001 OK [READ-ONLY] done"));
+	const std::string* first = NULL;
+	CHECK(a.NextLine(first) && (first != NULL) && (*first == "* 3 EXISTS"));
+}
+
 int main()
 {
 	TestLiteralMarker();
@@ -297,6 +330,8 @@ int main()
 	TestErrors();
 	TestLongLine();
 	TestReplayMismatch();
+	TestTaggedOK();
+	TestForEachLine();
 
 	if (sFailures)
 	{

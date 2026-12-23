@@ -120,7 +120,7 @@ void CSearchEngine::OpenTarget(long target, CMailboxView* recycle)
 			FRAMEWORK_WINDOW_TO_TOP(C3PaneWindow::s3PaneWindow)
 	}
 	else if (recycle)
-		recycle->Recycle(mbox, has_search);
+		recycle->RecycleDeferred(mbox, has_search);
 	else
 		CActionManager::OpenMailbox(mbox, true, has_search);
 

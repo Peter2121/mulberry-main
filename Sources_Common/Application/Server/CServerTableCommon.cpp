@@ -266,10 +266,6 @@ void CServerTable::DoPreview(bool clear)
 		DoPreview((CMbox*) NULL);
 }
 
-// The previews asked: one deferred is not shown when another came after it
-// in its place
-static unsigned long sPreviewRequest = 0;
-
 void CServerTable::DoPreview(CMbox* mbox, bool use_dynamic, bool is_search)
 {
 	// Check whether 3-pane is available - if not ignore this
@@ -278,9 +274,13 @@ void CServerTable::DoPreview(CMbox* mbox, bool use_dynamic, bool is_search)
 
 	if (mbox)
 	{
-		// Check whether different - exit if not
+		// Check whether different - exit if not (a preview still waiting for
+		// its connection is replaced by this one)
 		if (IsPreviewed(mbox))
+		{
+			mTableView->GetPreview()->NewOpenRequest();
 			return;
+		}
 
 		// Check that mailbox to be opened is on a logged in server
 		bool need_login = !mbox->GetProtocol()->IsLoggedOn();
@@ -300,7 +300,9 @@ void CServerTable::DoPreview(CMbox* mbox, bool use_dynamic, bool is_search)
 		}
 	}
 
-	const unsigned long request = ++sPreviewRequest;
+	// A preview deferred is not shown when another opening came after it in
+	// its place (CMailboxView::NewOpenRequest)
+	const unsigned long request = mTableView->GetPreview()->NewOpenRequest();
 
 	// Its connection logged on in the background first (task C1): shown then,
 	// at once (the opening takes the connection just logged on)
@@ -309,10 +311,11 @@ void CServerTable::DoPreview(CMbox* mbox, bool use_dynamic, bool is_search)
 		CMailboxInfoView* view = mTableView->GetPreview();
 		if (CMboxConnector::Defer(mbox, [view, request, use_dynamic, is_search](CMbox* found)
 			{
-				// Not opened, the view gone, or another mailbox previewed in its place
+				// Not opened, the view gone, or another mailbox opened in its
+				// place (with tabs, each preview its own tab)
 				if (!found || !CMailboxView::ViewExists(view))
 					return;
-				if (!view->GetUseSubstitute() && (request != sPreviewRequest))
+				if (!view->GetUseSubstitute() && !view->IsLatestOpenRequest(request))
 					return;
 				view->ViewMbox(found, use_dynamic, is_search);
 				view->Focus();

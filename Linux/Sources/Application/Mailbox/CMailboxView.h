@@ -235,6 +235,15 @@ public:
 						bool is_search = false) = 0;		// Set the mbox
 	virtual bool	Recycle(CMbox* anMbox,					// Recycle to new mbox
 						bool is_search = false) = 0;
+			void	RecycleDeferred(CMbox* anMbox,			// Recycle, its connection made in the background first
+						bool is_search = false);
+
+	// The openings deferred in this view (CMboxConnector::Defer: a preview,
+	// a recycle, its mailbox at start), each numbered (unique among views):
+	// one is done when its connection is ready only if it is the latest
+	// (an opening done here meanwhile, ViewMbox or Recycle, takes a number)
+			unsigned long	NewOpenRequest();
+			bool	IsLatestOpenRequest(unsigned long request) const;	// False: a line in the timing log
 	virtual bool	Substitute(CMbox* anMbox,				// Replace current displayed mailbox with another
 						bool select = true,
 						bool is_search = false) = 0;
@@ -284,6 +293,7 @@ protected:
 	bool					mUseDynamicTab;
 	SMailboxSubstituteList	mSubsList;
 	JXMultiImageCheckbox*	mSortBtn;
+	unsigned long			mOpenRequest = 0;		// The latest opening asked (NewOpenRequest)
 };
 
 #endif

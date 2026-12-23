@@ -25,6 +25,7 @@
 
 #include "CINETAccount.h"
 #include "CLog.h"
+#include "CLogonRetry.h"
 #include "CMbox.h"
 #include "CMboxProtocol.h"
 #include "CTimingLog.h"
@@ -47,15 +48,23 @@ namespace async = mulberry::async;
 namespace
 {
 
+// One opening asked
+struct Opening
+{
+	CMboxConnector::OpenFunction			open;
+	CMboxConnector::NetworkFailedFunction	network_failed;		// empty: the error shown
+};
+
 // One mailbox's connection being prepared.  Main thread only, but for what
 // the logon's thread reads (conn, stop).
 struct Job
 {
 	CMboxProtocol*						proto = nullptr;	// the account's own protocol
 	cdstring							name;				// the mailbox, found again by name
-	std::vector<CMboxConnector::OpenFunction>	opens;		// the openings asked, in order
+	std::vector<Opening>				opens;				// the openings asked, in order
 	std::string							server;				// the logons of one server are limited
 	CMboxProtocol*						conn = nullptr;		// the connection being logged on
+	CMboxProtocol::SOpeningData			opening;			// what its opening's commands are built from (task C8)
 	std::stop_source					stop;
 	std::shared_ptr<async::IoContext>	io;					// its own thread
 	bool								running = false;
@@ -95,16 +104,16 @@ std::list<Prepared>::iterator FindPrepared(const CMboxProtocol* proto, const cds
 // thread: not from inside a logoff)
 void Drop(const std::shared_ptr<Job>& job)
 {
-	std::vector<CMboxConnector::OpenFunction> opens;
+	std::vector<Opening> opens;
 	opens.swap(job->opens);
 	if (!opens.empty())
 		async::PostToMain([opens]()
 		{
-			for (const CMboxConnector::OpenFunction& open : opens)
+			for (const Opening& opening : opens)
 			{
 				try
 				{
-					open(nullptr);
+					opening.open(nullptr);
 				}
 				catch (...)
 				{
@@ -150,11 +159,80 @@ void ReleaseThread(const std::shared_ptr<Job>& job)
 		async::PostToMain([io]() {});
 }
 
-// On the main thread, the logon ended: the connection kept for the mailbox
-// (or closed), the openings (the first takes it, at once), then the next
-// logon of the server
-void Finish(const std::shared_ptr<Job>& job, bool logged_on)
+// What the job's thread did (the logon, the opening's preparation)
+enum EJobResult
 {
+	eJobNotLoggedOn,				// the logon failed (or there was nothing to log on)
+	eJobReady,						// logged on, the opening prepared or not
+	eJobPrepareFailed,				// the preparation failed: the connection out of step
+	eJobNetworkFailed				// the logon or the preparation failed for a network reason
+};
+
+// A network failure: nothing opened, nor tried again here (it would wait
+// for the same timeouts on the main thread).  Each opening told, then given
+// no mailbox; the alert held is shown once at most: for the openings without
+// a handler, or by a handler (a tab's last try).  True: the alert was shown
+bool TellNetworkFailed(const std::shared_ptr<Job>& job, std::function<void()> alert)
+{
+	std::shared_ptr<bool> shown = std::make_shared<bool>(false);
+	const std::function<void()> show_error = [alert, shown]()
+	{
+		if (*shown || !alert)
+			return;
+		*shown = true;
+		alert();
+	};
+
+	std::vector<Opening> opens;
+	opens.swap(job->opens);
+	for (const Opening& opening : opens)
+	{
+		try
+		{
+			if (opening.network_failed)
+				opening.network_failed(show_error);
+			else
+				show_error();
+			opening.open(nullptr);
+		}
+		catch (...)
+		{
+			CLOG_LOGCATCH(...);
+		}
+	}
+	return *shown;
+}
+
+// The job's outcome, for the timing log
+std::string OutcomeDetails(const std::shared_ptr<Job>& job, EJobResult result, bool stopped, bool cancelled_by_user,
+							bool found, size_t openings, bool alert_shown)
+{
+	std::string details = std::string("mailbox \"") + job->name.c_str() + "\": ";
+	if (stopped)
+		details += "stopped (the account logging off, or quitting), not opened";
+	else if (result == eJobNetworkFailed)
+		details += alert_shown ? "no network, not opened, the error shown" :
+								 "no network, not opened, the error not shown (a tab: tried again later)";
+	else if (!found)
+		details += cancelled_by_user ? "sign-in cancelled, not opened" : "the mailbox gone, not opened";
+	else if (result == eJobReady)
+		details += "ready, handed to its openings";
+	else if (result == eJobPrepareFailed)
+		details += "preparation failed, tried again on the main thread";
+	else
+		details += "not logged on, tried again on the main thread";
+	details += " (" + std::to_string(openings) + ((openings == 1) ? " opening)" : " openings)");
+	return details;
+}
+
+// On the main thread, the job ended: the connection kept for the mailbox
+// (or closed), the openings (the first takes it, at once), then the next
+// logon of the server.  A preparation that failed: as a failed logon, the
+// connection closed and the opening done as before (it shows the error).  A
+// network failure: the connection closed, the openings told (TellNetworkFailed)
+void Finish(const std::shared_ptr<Job>& job, EJobResult result)
+{
+	const bool logged_on = (result == eJobReady);
 	ReleaseThread(job);
 
 	// Stop() has ended it already (the account may be gone)
@@ -163,12 +241,18 @@ void Finish(const std::shared_ptr<Job>& job, bool logged_on)
 	Unlist(job);
 
 	const bool stopped = job->stop.stop_requested();
+	const bool network_failed = (result == eJobNetworkFailed) && !stopped;
 	bool cancelled_by_user = false;
+	std::function<void()> alert;
 	CMboxProtocol* conn = job->conn;
 	job->conn = nullptr;
 	if (conn != nullptr)
 	{
-		conn->SetNoErrorAlert(false);
+		// The alert held: kept for a network failure (otherwise the opening
+		// on the main thread shows its own); alerts shown again from now on
+		if (network_failed)
+			alert = conn->TakeHeldErrorAlert();
+		conn->HoldErrorAlerts(false);
 		cancelled_by_user = conn->LogonWasCancelled();
 		if (logged_on && !stopped)
 			sPrepared.push_back(Prepared{job->proto, job->name, conn, false});
@@ -180,23 +264,29 @@ void Finish(const std::shared_ptr<Job>& job, bool logged_on)
 	}
 
 	// The mailbox, found again (the list may have been reloaded); not when
-	// stopped (the account logged off), nor after a sign-in the user cancelled
+	// stopped (the account logged off), nor after a sign-in the user
+	// cancelled, nor without network
 	CMbox* mbox = nullptr;
-	if (!stopped && (logged_on || !cancelled_by_user))
+	if (!stopped && !network_failed && (logged_on || !cancelled_by_user))
 		mbox = job->proto->FindMbox(job->name);
 
 	// The usual openings: with the connection kept, at once; after a failed
-	// logon, the first tries again here and shows the error
-	if (mbox != nullptr)
+	// logon (not for a network reason), the first tries again here and shows
+	// the error
+	const size_t openings = job->opens.size();
+	bool alert_shown = false;
+	if (network_failed)
+		alert_shown = TellNetworkFailed(job, alert);
+	else if (mbox != nullptr)
 	{
 		CMboxConnector::StSynchronous synchronous;
-		std::vector<CMboxConnector::OpenFunction> opens;
+		std::vector<Opening> opens;
 		opens.swap(job->opens);
-		for (const CMboxConnector::OpenFunction& open : opens)
+		for (const Opening& opening : opens)
 		{
 			try
 			{
-				open(mbox);
+				opening.open(mbox);
 			}
 			catch (...)
 			{
@@ -206,6 +296,9 @@ void Finish(const std::shared_ptr<Job>& job, bool logged_on)
 	}
 	else
 		Drop(job);
+	if (timinglog::Enabled())
+		timinglog::Write("net", "mailbox opening deferred", std::chrono::steady_clock::duration::zero(),
+			OutcomeDetails(job, result, stopped, cancelled_by_user, mbox != nullptr, openings, alert_shown));
 
 	// Not taken, nor held: back in the cache, free
 	if (conn != nullptr)
@@ -231,28 +324,31 @@ void Start(const std::shared_ptr<Job>& job)
 {
 	job->conn = static_cast<CMboxProtocol*>(job->proto->NewConnection());
 
-	// Nothing to log on (the usual opening shows why), or logged on already
-	// (freed meanwhile by a window closed): the opening, at once
-	if ((job->conn == nullptr) || job->conn->IsLoggedOn())
+	// Nothing to log on (the usual opening shows why): the opening, at once
+	if (job->conn == nullptr)
 	{
-		const bool logged_on = (job->conn != nullptr);
-		async::PostToMain([job, logged_on]() { Finish(job, logged_on); });
+		async::PostToMain([job]() { Finish(job, eJobNotLoggedOn); });
 		return;
 	}
+
+	// A connection logged on already (a free one): only its opening prepared
+	const bool logged_on_already = job->conn->IsLoggedOn();
 
 	job->running = true;
 	sRunning[job->server]++;
 
 	// Errors are not shown from the logon's thread (the dialog code is not
-	// thread-safe): a failure is followed by the usual opening, which shows it
-	job->conn->SetNoErrorAlert(true);
+	// thread-safe): their alerts held; a network failure's is shown by
+	// Finish, another failure is followed by the usual opening, which shows it
+	job->conn->HoldErrorAlerts(true);
 	job->io = std::make_shared<async::IoContext>("mailbox logon");
 
 	CMboxProtocol* conn = job->conn;
+	const CMboxProtocol::SOpeningData opening = job->opening;
 	const std::stop_token stop = job->stop.get_token();
 	std::shared_ptr<std::atomic<bool>> finished = job->finished;
 	auto work = mx::starts_on(job->io->GetScheduler(), async::Blocking(
-		[conn, stop, finished](std::stop_token scope_stop)
+		[conn, opening, logged_on_already, stop, finished](std::stop_token scope_stop)
 		{
 			// Set last, after the stop callbacks are gone (WaitFinished)
 			struct SetFinished
@@ -264,27 +360,56 @@ void Start(const std::shared_ptr<Job>& job)
 			// Quitting, or the account logging off: the connection is aborted
 			std::stop_callback quitting(scope_stop, [conn]() { conn->Abort(true, false); });
 			std::stop_callback logging_off(stop, [conn]() { conn->Abort(true, false); });
-			timinglog::Scope timing("net", "mailbox logon (background)");
+			bool logging_on = false;		// Open() done: the logon's flags are this logon's
 			try
 			{
-				if (!stop.stop_requested())
-					conn->Open();
-				if (!stop.stop_requested())
-					conn->Logon();
-				return conn->IsLoggedOn();
+				if (!logged_on_already)
+				{
+					timinglog::Scope timing("net", "mailbox logon (background)");
+					if (timinglog::Enabled())
+						timing.SetDetails(std::string("mailbox \"") + opening.mName.c_str() + "\"");
+					if (!stop.stop_requested())
+						conn->Open();
+					logging_on = true;
+					if (!stop.stop_requested())
+						conn->Logon();
+				}
+				if (!conn->IsLoggedOn())
+					return eJobNotLoggedOn;
+				if (stop.stop_requested())
+					return eJobReady;
+
+				// The opening's commands sent ahead (task C8)
+				timinglog::Scope timing("net", "mailbox opening prepared (background)");
+				const CMboxProtocol::EOpeningPrepared prepared = conn->PrepareOpening(opening, stop);
+				if (timinglog::Enabled())
+					timing.SetDetails(std::string("mailbox \"") + opening.mName.c_str() + "\": " +
+						((prepared == CMboxProtocol::eOpeningPrepared) ? "prepared" :
+						 (prepared == CMboxProtocol::eOpeningNotPrepared) ? "not prepared" :
+						 (prepared == CMboxProtocol::eOpeningLost) ? "connection lost (network)" : "failed"));
+				return (prepared == CMboxProtocol::eOpeningFailed) ? eJobPrepareFailed :
+						(prepared == CMboxProtocol::eOpeningLost) ? eJobNetworkFailed : eJobReady;
+			}
+			catch (const std::exception& ex)
+			{
+				// No network (the logon's exception says it, or its OAuth2
+				// token request had none)
+				if (CLogonRetry::IsNetworkError(ex) || (logging_on && conn->LogonFailedWithoutNetwork()))
+					return eJobNetworkFailed;
+				return eJobNotLoggedOn;
 			}
 			catch (...)
 			{
-				return false;
+				return eJobNotLoggedOn;
 			}
 		}))
-		| mx::upon_error([](std::exception_ptr) noexcept { return false; })
+		| mx::upon_error([](std::exception_ptr) noexcept { return eJobNotLoggedOn; })
 		| mx::continues_on(async::Main().GetScheduler())
-		| mx::then([job](bool logged_on) noexcept
+		| mx::then([job](EJobResult result) noexcept
 		{
 			try
 			{
-				Finish(job, logged_on);
+				Finish(job, result);
 			}
 			catch (...)
 			{
@@ -331,7 +456,7 @@ void StartNext()
 
 } // namespace
 
-bool CMboxConnector::Defer(CMbox* mbox, OpenFunction open, bool reserve)
+bool CMboxConnector::Defer(CMbox* mbox, OpenFunction open, NetworkFailedFunction network_failed)
 {
 	if (sSynchronous || (mbox == nullptr) || !async::InMainThread())
 		return false;
@@ -356,20 +481,25 @@ bool CMboxConnector::Defer(CMbox* mbox, OpenFunction open, bool reserve)
 	{
 		if ((job->proto == proto) && (job->name == mbox->GetName()) && !job->stop.stop_requested())
 		{
-			job->opens.push_back(std::move(open));
+			job->opens.push_back(Opening{std::move(open), std::move(network_failed)});
 			return true;
 		}
 	}
 
-	// A free connection logged on: the opening takes it at once (unless it
-	// must be kept for this mailbox)
-	if (!reserve && proto->HasFreeConnection())
-		return false;
-
+	// Also with a free connection logged on (task C8): its opening prepared
+	// first, the opening taking it then
 	std::shared_ptr<Job> job = std::make_shared<Job>();
 	job->proto = proto;
 	job->name = mbox->GetName();
-	job->opens.push_back(std::move(open));
+
+	// What the opening's commands are built from, as CMbox::Open will have
+	// it (the deferred openings select: Open's default; no message known)
+	job->opening.mName = mbox->GetName();
+	job->opening.mExamine = false;
+	job->opening.mUIDValidity = mbox->GetUIDValidity();
+	job->opening.mModSeq = mbox->GetHighestModSeq();
+	job->opening.mUsesACLs = proto->UsingACLs();
+	job->opens.push_back(Opening{std::move(open), std::move(network_failed)});
 	job->server = ServerKey(proto);
 	sJobs.push_back(job);
 	StartNext();
@@ -482,6 +612,16 @@ bool CMboxConnector::IsPending(CMbox* mbox)
 	return false;
 }
 
+bool CMboxConnector::IsConnecting(const CMboxProtocol* proto)
+{
+	for (const std::shared_ptr<Job>& job : sJobs)
+	{
+		if ((job->proto == proto) && !job->stop.stop_requested())
+			return true;
+	}
+	return false;
+}
+
 CMboxConnector::StSuspend::StSuspend()
 {
 	if (!async::InMainThread())
@@ -539,6 +679,7 @@ CMboxConnector::StSuspend::StSuspend()
 		std::shared_ptr<Job> again = std::make_shared<Job>();
 		again->proto = job->proto;
 		again->name = job->name;
+		again->opening = job->opening;
 		again->opens.swap(job->opens);
 		again->server = job->server;
 		*it = again;

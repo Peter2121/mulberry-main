@@ -30,6 +30,7 @@
 #include "CMboxConnector.h"
 #include "CMboxEnvelopeLoader.h"
 #include "CStoredAnswer.h"
+#include "CTimingLog.h"
 #include "MainThread.h"
 
 #include <chrono>
@@ -695,14 +696,21 @@ void CMboxProtocol::Logon()
 		Broadcast_Message(eBroadcast_MailLogon, this);
 
 	// Attempt hierarchy character descovery - not if disconnected as that will get
-	// the local OS character NOT the proper server character
-	if (!GetMailAccount()->GetDirDelim() && !IsDisconnected())
+	// the local OS character NOT the proper server character.  Only at a real
+	// logon: a connection logged on already asked at its logon (and a command
+	// here would come before the opening's prepared ones, task C8)
+	if (!was_logged_on && !GetMailAccount()->GetDirDelim() && !IsDisconnected())
 	{
 		FindAllMbox(NULL);
 
 		// Reset INBOX
 		if (mINBOX)
 			mINBOX->SetDirDelim(GetMailAccount()->GetDirDelim());
+
+		// Still unknown: asked again at the next logon (a diagnostic, when timing)
+		if (!GetMailAccount()->GetDirDelim() && timinglog::Enabled())
+			timinglog::Write("net", "hierarchy delimiter unknown", std::chrono::steady_clock::duration::zero(),
+				std::string("account \"") + GetMailAccount()->GetName().c_str() + "\": still unknown after LIST \"\" \"\"");
 	}
 
 	// Attempt init namespace if requested (not for clones)
@@ -2955,6 +2963,54 @@ void CMboxProtocol::DropCaptured()
 bool CMboxProtocol::HasCapturedAnswers() const
 {
 	return (mClient != NULL) && mClient->INETHasPendingAnswers();
+}
+
+CMboxProtocol::EOpeningPrepared CMboxProtocol::PrepareOpening(const SOpeningData& data, std::stop_token stop)
+{
+	// The lock waited for while not stopped (as CaptureForMbox: cdmutex's own
+	// wait cannot be stopped); the main thread may tickle the connection
+	const std::chrono::steady_clock::time_point limit = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+	for (;;)
+	{
+		if (stop.stop_requested() || (std::chrono::steady_clock::now() >= limit))
+			return eOpeningNotPrepared;
+		if (_mutex.try_lock())
+			break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	}
+	struct SRelease
+	{
+		cdmutex& mLock;
+		~SRelease() { mLock.release(); }
+	} release{_mutex};
+
+	// Logged on, nothing stored before (a fresh connection, or a free one)
+	if ((mClient == NULL) || stop.stop_requested() || !IsLoggedOn() || mClient->INETHasPendingAnswers() ||
+		mClient->INETHasPreparedAnswers())
+		return eOpeningNotPrepared;
+
+	// From now on a stop aborts the connection (its socket: the read in
+	// progress ends with an error)
+	std::stop_callback abort(stop, [this]() { Abort(true, false); });
+	switch (mClient->PrepareOpening(data))
+	{
+	case CINETClient::ePreparedAll:
+		return eOpeningPrepared;
+	case CINETClient::ePreparedRefused:
+		return eOpeningNotPrepared;
+	case CINETClient::ePreparedLost:
+		mClient->INETDropPreparedAnswers();
+		return eOpeningLost;
+	case CINETClient::ePreparedFailed:
+	default:
+		mClient->INETDropPreparedAnswers();
+		return eOpeningFailed;
+	}
+}
+
+bool CMboxProtocol::HasPreparedAnswers() const
+{
+	return (mClient != NULL) && mClient->INETHasPreparedAnswers();
 }
 
 // Get messages header text from server

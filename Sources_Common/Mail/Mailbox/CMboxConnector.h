@@ -28,15 +28,26 @@
 //
 // - Only when the account's own connection is logged on (its credentials are
 //   known in this run: a dialog is unlikely; if one comes, it is shown on the
-//   main thread, as for any logon off it); otherwise, or when the account has
-//   a free connection logged on, the opening is done at once, as before.
+//   main thread, as for any logon off it); otherwise the opening is done at
+//   once, as before.
+// - Then the opening is prepared on that thread (task C8, ASYNC-HARMONIZATION-
+//   PLAN.md 10.13): its SELECT, SEARCHes and MYRIGHTS sent ahead, their
+//   answers stored; the opening takes them instead of the network.  Also for
+//   a free connection logged on already (only the preparation then).  A
+//   preparation that fails: as a failed logon (the connection closed).
 // - The opening must be synchronous: it takes the connection just freed
 //   before the next logon of the server can.
 // - Logons to one server go one at a time (cMaxLogonsPerServer: not a burst
 //   of AUTHENTICATEs; to become a preference with the new GUI toolkit).
-// - A logon that fails (alerts off) is followed by the usual opening, which
-//   tries again on the main thread and shows the error; not when the user
-//   cancelled a sign-in.
+// - Errors are not shown from the logon's thread: their alerts are held.  A
+//   logon that fails for a network reason (no route, refused, timed out,
+//   reset, name lookup, an OAuth2 token request without network; the
+//   preparation's commands too) opens nothing and is not tried again on the
+//   main thread (it would wait there for the same timeouts): each opening is
+//   told, and the alert held is shown unless the openings handle it (a tab
+//   restored later).  Another failure (credentials, certificate, a refusal)
+//   is followed by the usual opening, which tries again on the main thread
+//   and shows the error (or asks); not when the user cancelled a sign-in.
 // - The account logging off, or the application quitting, stops what waits
 //   or runs for it; the mailbox is then not opened.
 // - The mailbox is looked up again by name when its connection is ready (the
@@ -54,14 +65,23 @@ class CMboxConnector
 {
 public:
 	// The opening to run once the connection is ready, given the mailbox
-	// found again; nullptr: it will not be opened (stopped, cancelled, gone)
+	// found again; nullptr: it will not be opened (stopped, cancelled, gone,
+	// no network)
 	typedef std::function<void(CMbox* mbox)> OpenFunction;
+
+	// After a network failure, before open(nullptr): show_error() shows the
+	// alert of the failure, the one the opening on the main thread would
+	// have shown (once for all the openings of the mailbox; nothing after)
+	typedef std::function<void(const std::function<void()>& show_error)> NetworkFailedFunction;
 
 	// Main thread.  True: the opening was deferred, open() will be called on
 	// the main thread later; false: nothing deferred, the caller opens now as
-	// before.  reserve: a connection is kept for the mailbox even when a free
-	// one exists (an opening that must wait for its turn: Hold)
-	static bool Defer(CMbox* mbox, OpenFunction open, bool reserve = false);
+	// before.  Its connection is logged on if needed and its opening prepared
+	// (task C8: SELECT, the SEARCHes, MYRIGHTS sent ahead, their answers
+	// stored), also when a free connection is logged on already.  After a
+	// network failure network_failed() is called; without it, the error is
+	// shown (an opening the user asked for)
+	static bool Defer(CMbox* mbox, OpenFunction open, NetworkFailedFunction network_failed = NetworkFailedFunction());
 
 	// The connection kept for this mailbox, out of the keeping (CMbox::Open,
 	// main thread); nullptr when none
@@ -80,6 +100,9 @@ public:
 	// A mailbox being connected for (a second request's opening is run too,
 	// after the first's)
 	static bool IsPending(CMbox* mbox);
+
+	// A mailbox of this account (its own protocol) being connected for
+	static bool IsConnecting(const CMboxProtocol* proto);
 
 	// The logons of one server at a time
 	static const unsigned int cMaxLogonsPerServer = 1;

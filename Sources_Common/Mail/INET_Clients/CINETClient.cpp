@@ -91,6 +91,7 @@
 #include <cstring>
 #include <thread>
 #include <typeinfo>
+#include <vector>
 
 extern const char* cSpace;
 
@@ -450,6 +451,17 @@ void CINETClient::SendString(const char* str, int flags)
 	// If literal_size => do literal
 	if (literal_size)
 	{
+		// A literal needs the server (a synchronising one waits for its
+		// continuation): not a prepared command (task C8), sent from here; a
+		// text collected only (INETCollectText): not preparable
+		if (mCollectText)
+		{
+			mCollectLiteral = true;
+			return;
+		}
+		if (mCheckPrepared)
+			INETSendCollected("a literal in the command");
+
 		bool use_async = mAsyncLiteral &&
 			(mAsyncLiteralLimit == 0 || literal_size <= mAsyncLiteralLimit);
 		char size[32];
@@ -494,16 +506,26 @@ void CINETClient::SendString(const char* str, int flags)
 	}
 	else if (s && *s)
 	{
-		mStream->write(s, ::strlen(s));
+		WriteCommandText(s, ::strlen(s));
 		if (mAllowLog)
 			mLog.LogPartialEntry(s);
 	}
 	else
 	{
-		mStream->write("\"\"", 2);
+		WriteCommandText("\"\"", 2);
 		if (mAllowLog)
 			mLog.LogPartialEntry("\"\"");
 	}
+}
+
+// A command's text: to the stream, or collected while it may be a prepared
+// one (task C8: nothing sent until its end decides)
+void CINETClient::WriteCommandText(const char* data, std::size_t length)
+{
+	if (mCheckPrepared || mCollectText)
+		mCheckText.append(data, length);
+	else
+		mStream->write(data, length);
 }
 
 // Process for output (maybe quote specials or literalise), always quote
@@ -591,8 +613,9 @@ void CINETClient::DisplayItemCtr(const char* rsrcid) const
 // Start TCP
 void CINETClient::Open()
 {
-	// Stored answers belong to the session they came from (task C3)
+	// Stored answers belong to the session they came from (tasks C3, C8)
 	INETDropPendingAnswers();
+	INETDropPreparedAnswers();
 
 	// Only if we have a stream
 	if (!mStream)
@@ -669,8 +692,9 @@ void CINETClient::Reset()
 void CINETClient::Close()
 {
 	// Stored answers belong to the session they came from, and their replay
-	// needs the line buffer (task C3)
+	// needs the line buffer (tasks C3, C8)
 	INETDropPendingAnswers();
+	INETDropPreparedAnswers();
 
 	// A command still timed (a captured one whose answer was just dropped)
 	// is written now: at quit no next command would write it (task C0)
@@ -822,6 +846,7 @@ const unsigned long cNotConnectedLongPause = 30;
 void CINETClient::Logon()
 {
 	mLogonCancelled = false;
+	mLogonNoNetwork = false;
 	const bool oauth2 = OAuth2Supported() && (GetAccount()->GetAuthenticatorType() == CAuthenticator::eOAuth2);
 	COAuth2Manager::Request request;
 	if (oauth2)
@@ -859,6 +884,8 @@ void CINETClient::Logon()
 					mLogonCancelled = true;
 				const bool network = (token.error.kind == oauth2::TokenError::Kind::Network) ||
 										(token.error.kind == oauth2::TokenError::Kind::Timeout);
+				if (network)
+					mLogonNoNetwork = true;
 				OAuth2LogonFailure(token.message.c_str(), cancelled || (network && CLogonRetry::QuietNetworkFailure()));
 			}
 			mOAuth2Token = token.access_token;
@@ -1495,8 +1522,7 @@ void CINETClient::DoPlainAuthentication()
 	}
 	catch (std::invalid_argument&)
 	{
-		CStopAlertRsrcTxtTask* task = new CStopAlertRsrcTxtTask("Error::INET::PRECISError");
-		task->Go();
+		INETShowAlert([]() { (new CStopAlertRsrcTxtTask("Error::INET::PRECISError"))->Go(); });
 		throw;
 	}
 
@@ -2579,6 +2605,269 @@ std::exception_ptr CINETClient::INETReplayPending()
 
 // The answer arriving now stored, read with the framing only (no parsing, no
 // change to anything but the stored answer and the line buffers)
+// ____________________________ Prepared answers (task C8)
+
+CINETClient::EPrepared CINETClient::INETPrepareCommands(const std::vector<std::string>& commands, const char* status_id,
+														 const char* err_id, const char* nobad_id, std::size_t& stored)
+{
+	stored = 0;
+	for (const std::string& command : commands)
+	{
+		// Sent, its answer stored unread (C3's capture: nothing parsed here)
+		CCapturedAnswers captured;
+		INETCapture(captured, [this, &command, status_id, err_id, nobad_id]()
+		{
+			INETStartSend(status_id, err_id, nobad_id);
+			INETSendString(command.c_str());
+			INETFinishSend();
+		});
+
+		// Its time and status ended here (the main thread's command is timed
+		// on its own when it takes the answer)
+		TimingStop("(prepared)");
+		INETStopAction();
+
+		// Kept only if it ended OK; a refusal (NO, BAD) or an error stops here
+		// (no IDLE on such a connection: an IDLE's end stored is an error too)
+		const bool one = (captured.size() == 1) && !captured.front().mIdleEnd;
+		if (one && captured.front().mAnswer && !captured.front().mSendError && captured.front().mAnswer->IsTaggedOK())
+		{
+			std::lock_guard<std::mutex> lock(mPrepared.mLock);
+			mPrepared.mQueue.push_back(SPreparedAnswer{command, std::move(captured.front())});
+			stored++;
+			continue;
+		}
+		const bool refused = one && captured.front().mAnswer && !captured.front().mSendError &&
+								(captured.front().mAnswer->GetEnd() == CStoredAnswer::eTagged);
+		if (refused)
+			return ePreparedRefused;
+
+		// A network failure: the connection lost, its alert as the command's
+		// on the main thread (without the recovery: nothing waits for it)
+		if (!captured.empty() && captured.back().mSendError)
+		{
+			try
+			{
+				std::rethrow_exception(captured.back().mSendError);
+			}
+			catch (std::exception& ex)
+			{
+				if (CLogonRetry::IsNetworkError(ex))
+				{
+					try
+					{
+						INETDisplayError(ex, err_id, nobad_id);
+					}
+					catch (...)
+					{
+						CLOG_LOGCATCH(...);
+					}
+					return ePreparedLost;
+				}
+			}
+			catch (...)
+			{
+			}
+		}
+		return ePreparedFailed;
+	}
+	return ePreparedAll;
+}
+
+bool CINETClient::INETHasPreparedAnswers() const
+{
+	std::lock_guard<std::mutex> lock(mPrepared.mLock);
+	return !mPrepared.mQueue.empty();
+}
+
+void CINETClient::INETDropPreparedAnswers()
+{
+	std::lock_guard<std::mutex> lock(mPrepared.mLock);
+	mPrepared.mQueue.clear();
+}
+
+bool CINETClient::INETCollectText(const std::function<void()>& pieces, std::string& text)
+{
+	text.clear();
+	if (!mStream)
+		return false;
+
+	// Not logged: the command is logged when it is sent
+	const bool allow_log = mAllowLog;
+	mAllowLog = false;
+	mCollectText = true;
+	mCollectLiteral = false;
+	mCheckText.clear();
+	bool ok = true;
+	try
+	{
+		pieces();
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+		ok = false;
+	}
+	mCollectText = false;
+	mAllowLog = allow_log;
+	text.swap(mCheckText);
+	mCheckText.clear();
+	return ok && !mCollectLiteral && !text.empty();
+}
+
+std::string CINETClient::INETNextPreparedCommand() const
+{
+	std::lock_guard<std::mutex> lock(mPrepared.mLock);
+	return mPrepared.mQueue.empty() ? std::string() : mPrepared.mQueue.front().mCommand;
+}
+
+bool CINETClient::INETPreparedSelectInfo(unsigned long& exists, bool& read_only) const
+{
+	exists = 0;
+	read_only = false;
+	std::lock_guard<std::mutex> lock(mPrepared.mLock);
+	if (mPrepared.mQueue.empty() || !mPrepared.mQueue.front().mCaptured.mAnswer)
+		return false;
+
+	// "* n EXISTS" (the last one counts), and the tagged line (the last line)
+	std::string tagged;
+	mPrepared.mQueue.front().mCaptured.mAnswer->ForEachLine([&exists, &tagged](const std::string& line)
+	{
+		tagged = line;
+		if ((line.size() < 3) || (line[0] != '*') || (line[1] != ' '))
+			return;
+		char* end = NULL;
+		const unsigned long n = ::strtoul(line.c_str() + 2, &end, 10);
+		if ((end != line.c_str() + 2) && (::strcmpnocase(end, " EXISTS") == 0))
+			exists = n;
+	});
+	read_only = (::strstrnocase(tagged.c_str(), "[READ-ONLY]") != NULL);
+	return true;
+}
+
+// The command collected sent as it is (from its tag); the prepared answers
+// dropped: what follows is no longer the prepared order
+void CINETClient::INETSendCollected(const char* why)
+{
+	TimingPreparedDropped(why);
+	mCheckPrepared = false;
+	mStream->write(mCheckText.data(), mCheckText.size());
+	mCheckText.clear();
+	INETDropPreparedAnswers();
+}
+
+namespace
+{
+
+// "SELECT": a command's first word
+std::string CommandVerb(const std::string& command)
+{
+	return command.substr(0, command.find(' '));
+}
+
+// At most 200 characters, marked when cut
+std::string TimingCut(const std::string& text)
+{
+	return (text.size() > 200) ? text.substr(0, 200) + "..." : text;
+}
+
+} // namespace
+
+// Why prepared answers were not taken (task C8), when timing: the command
+// sent in their place and the one expected.  The command sent is shown in
+// full only when its first word is one a prepared command starts with (they
+// are built by PrepareOpening: mailbox names and search keys, never a
+// password); else its first word only
+void CINETClient::TimingPreparedDropped(const char* why) const
+{
+	if (!timinglog::Enabled())
+		return;
+	std::vector<std::string> prepared;
+	{
+		std::lock_guard<std::mutex> lock(mPrepared.mLock);
+		for (const SPreparedAnswer& answer : mPrepared.mQueue)
+			prepared.push_back(answer.mCommand);
+	}
+	if (prepared.empty())
+		return;
+
+	// The text collected, without its tag nor its line end
+	std::string sent = mCheckText;
+	const std::string::size_type tag_end = sent.find(' ');
+	sent.erase(0, (tag_end == std::string::npos) ? sent.size() : tag_end + 1);
+	while (!sent.empty() && ((sent.back() == '\r') || (sent.back() == '\n')))
+		sent.pop_back();
+	const std::string verb = CommandVerb(sent);
+	bool shown = false;
+	for (const std::string& command : prepared)
+	{
+		if (::strcmpnocase(CommandVerb(command).c_str(), verb.c_str()) == 0)
+			shown = true;
+	}
+	if (!shown)
+		sent = verb + " ...";
+
+	std::string details = std::string("account \"") + ((GetAccount() != NULL) ? GetAccount()->GetName().c_str() : "") +
+		"\": " + why + ": sent \"" + TimingCut(sent) + "\", expected \"" + TimingCut(prepared.front()) + "\", " +
+		std::to_string(prepared.size()) + ((prepared.size() == 1) ? " answer" : " answers") + " dropped";
+	timinglog::Write("net", "prepared answers dropped", std::chrono::steady_clock::duration::zero(), details);
+}
+
+// At the end of a command collected: the next prepared one (the same text,
+// the tag aside) answered from storage; another one sent
+bool CINETClient::INETAnswerPrepared()
+{
+	SPreparedAnswer prepared;
+	bool match = false;
+	{
+		std::lock_guard<std::mutex> lock(mPrepared.mLock);
+		if (!mPrepared.mQueue.empty())
+		{
+			const std::string expected = std::string(mTag) + cSpace + mPrepared.mQueue.front().mCommand + cCRLF;
+			if (mCheckText == expected)
+			{
+				prepared = std::move(mPrepared.mQueue.front());
+				mPrepared.mQueue.pop_front();
+				match = true;
+			}
+		}
+	}
+	if (!match)
+	{
+		INETSendCollected("another command");
+		return false;
+	}
+	mCheckPrepared = false;
+	mCheckText.clear();
+
+	// Processed as if read from the socket, under the tag it was stored with
+	// (the parser looks for it); a failure goes out as the command's own
+	if (mAllowLog && mLog.DoLog())
+		mLog.AddEntry("(answered from storage)");
+	TimingStop("(answered from storage)");
+	CStoredAnswer* answer = prepared.mCaptured.mAnswer.get();
+	char saved_tag[sizeof(mTag)];
+	::memcpy(saved_tag, mTag, sizeof(mTag));
+	CStoredAnswer* previous = mReplay;
+	::strncpy(mTag, answer->GetTag().c_str(), sizeof(mTag) - 1);
+	mTag[sizeof(mTag) - 1] = 0;
+	answer->Rewind();
+	mReplay = answer;
+	try
+	{
+		INETProcess();
+	}
+	catch (...)
+	{
+		mReplay = previous;
+		::memcpy(mTag, saved_tag, sizeof(mTag));
+		throw;
+	}
+	mReplay = previous;
+	::memcpy(mTag, saved_tag, sizeof(mTag));
+	return true;
+}
+
 void CINETClient::INETCaptureAnswer(const char* tag, bool idle_end)
 {
 	SCapturedAnswer captured;
@@ -2745,6 +3034,13 @@ void CINETClient::INETStartSend(const char* status_id, const char* err_id, const
 	// Exit IDLE before sending any command (RFC 2177)
 	ExitIdleIfActive();
 
+	// Prepared answers waiting (task C8): this command's text collected, not
+	// sent, until its end shows whether it is the next prepared one
+	mCheckPrepared = false;
+	mCheckText.clear();
+	if (!mCaptureTarget && mulberry::async::InMainThread() && INETHasPreparedAnswers())
+		mCheckPrepared = true;
+
 	// Timed until its answer is processed (task C0)
 	TimingStart(status_id);
 
@@ -2791,7 +3087,9 @@ void CINETClient::INETSendString(const char* str, int flags, bool handle_throw)
 		// NULL input that's not a manual literal => flush and process server response
 		if (str || (flags & eQueueManualLiteral))
 			SendString(str, flags);
-		else
+
+		// A collected command answered from storage (task C8), else sent
+		else if (!mCheckPrepared || !INETAnswerPrepared())
 		{
 			*mStream << std::flush;
 
@@ -2805,6 +3103,22 @@ void CINETClient::INETSendString(const char* str, int flags, bool handle_throw)
 	catch (std::exception& ex)
 	{
 		CLOG_LOGCATCH(std::exception&);
+
+		// Text collected only (INETCollectText): its caller handles it
+		if (mCollectText)
+		{
+			CLOG_LOGRETHROW;
+			throw;
+		}
+
+		// A command collected (task C8) failed before its end: nothing sent;
+		// the prepared answers dropped (their order is lost)
+		if (mCheckPrepared)
+		{
+			mCheckPrepared = false;
+			mCheckText.clear();
+			INETDropPreparedAnswers();
+		}
 
 		// A capture stores the failure for its replay, which reports it
 		if (mCaptureTarget)
@@ -2836,6 +3150,21 @@ void CINETClient::INETSendString(const char* str, int flags, bool handle_throw)
 	catch (...)
 	{
 		CLOG_LOGCATCH(...);
+
+		// Text collected only (INETCollectText): its caller handles it
+		if (mCollectText)
+		{
+			CLOG_LOGRETHROW;
+			throw;
+		}
+
+		// A command collected (task C8) failed before its end (see above)
+		if (mCheckPrepared)
+		{
+			mCheckPrepared = false;
+			mCheckText.clear();
+			INETDropPreparedAnswers();
+		}
 
 		// A capture stores the failure for its replay, which reports it
 		if (mCaptureTarget)
@@ -3299,8 +3628,7 @@ void CINETClient::INETDisplayError(CINETException& ex, const char* err_id, const
 	{
 	case CINETException::err_BadParse:
 		{
-			CStopAlertRsrcTxtTask* task = new CStopAlertRsrcTxtTask("Error::INET::BadParse", err_context);
-			task->Go();
+			INETShowAlert([err_context]() { (new CStopAlertRsrcTxtTask("Error::INET::BadParse", err_context))->Go(); });
 		}
 		break;
 	case CINETException::err_NoResponse:
@@ -3316,8 +3644,7 @@ void CINETClient::INETDisplayError(CINETException& ex, const char* err_id, const
 				err += ")";
 			}
 			err += err_context;
-			CStopAlertRsrcTxtTask* task = new CStopAlertRsrcTxtTask(nobad_id, err);
-			task->Go();
+			INETShowAlert([nobad_id, err]() { (new CStopAlertRsrcTxtTask(nobad_id, err))->Go(); });
 		}
 		break;
 	}
@@ -3367,14 +3694,13 @@ void CINETClient::INETDisplayError(CTCPException& ex, const char* err_id, const 
 		break;
 	default:
 		{
-			COSErrAlertRsrcTxtTask* task = new COSErrAlertRsrcTxtTask(err_id, ex.error(), err_context);
-			task->Go();
+			const int error = ex.error();
+			INETShowAlert([err_id, error, err_context]() { (new COSErrAlertRsrcTxtTask(err_id, error, err_context))->Go(); });
 		}
 		return;
 	}
 
-	CStopAlertRsrcTxtTask* task = new CStopAlertRsrcTxtTask(mapped_errid, err_context);
-	task->Go();
+	INETShowAlert([mapped_errid, err_context]() { (new CStopAlertRsrcTxtTask(mapped_errid, err_context))->Go(); });
 }
 
 // Handle an error condition
@@ -3391,8 +3717,31 @@ void CINETClient::INETDisplayError(ExceptionCode err, const char* err_id, const 
 #endif
 
 	// Handle SysErr
-	COSErrAlertRsrcTxtTask* task = new COSErrAlertRsrcTxtTask(err_id, err, err_context);
-	task->Go();
+	INETShowAlert([err_id, err, err_context]() { (new COSErrAlertRsrcTxtTask(err_id, err, err_context))->Go(); });
+}
+
+// An error alert, shown now (on the main thread, or queued for it), or held
+// in its place: the last one kept (INETHoldAlerts)
+void CINETClient::INETShowAlert(std::function<void()> alert)
+{
+	if (mHoldAlerts)
+		mHeldAlert = std::move(alert);
+	else
+		alert();
+}
+
+void CINETClient::INETHoldAlerts(bool hold)
+{
+	mHoldAlerts = hold;
+	if (!hold)
+		mHeldAlert = nullptr;
+}
+
+std::function<void()> CINETClient::INETTakeHeldAlert()
+{
+	std::function<void()> alert;
+	alert.swap(mHeldAlert);
+	return alert;
 }
 
 // Recover from an error condition
@@ -3440,8 +3789,9 @@ void CINETClient::INETTryRecoverError(CNetworkException& ex, const char* err_id,
 		{
 			StValueChanger<bool> value(mSilentError, true);
 
-			// Stored answers belong to the old session (task C3)
+			// Stored answers belong to the old session (tasks C3, C8)
 			INETDropPendingAnswers();
+			INETDropPreparedAnswers();
 
 			// Init TCP
 			mStream->TCPOpen();

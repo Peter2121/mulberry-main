@@ -342,6 +342,32 @@ public:
 								unsigned long& new_uid,
 								bool dummy_files = false);	// Atomic message replacement (RFC 8508)
 
+			// A mailbox's opening prepared on this connection (task C8,
+			// ASYNC-HARMONIZATION-PLAN.md 10.13), off the main thread, before
+			// the opening takes the connection: the commands it will send
+			// sent ahead, their answers stored (answered from storage by the
+			// opening).  The data: a snapshot taken on the main thread (the
+			// mailbox not open yet).  The lock waited for while not stopped
+			// (30 s at most; a stop then aborts the connection)
+			struct SOpeningData
+			{
+				cdstring		mName;					// the mailbox's full name
+				bool			mExamine = false;
+				unsigned long	mUIDValidity = 0;		// the last session's, for QRESYNC
+				uint64_t		mModSeq = 0;
+				bool			mUsesACLs = false;		// MYRIGHTS sent by the opening
+			};
+			enum EOpeningPrepared
+			{
+				eOpeningPrepared,		// the SELECT's answer stored (perhaps more)
+				eOpeningNotPrepared,	// nothing stored: the opening sends its commands, as before
+				eOpeningFailed,			// an error: the connection out of step
+				eOpeningLost			// the connection lost on a network failure (its alert shown, or held)
+			};
+			EOpeningPrepared	PrepareOpening(const SOpeningData& data, std::stop_token stop);
+			// Any thread: answers prepared and not taken yet
+			bool	HasPreparedAnswers() const;
+
 protected:
 	// Whether a lost connection's server answered the mail check thread
 	enum EReconnectCheck
@@ -491,6 +517,7 @@ protected:
 			void	DropCaptured();
 			// Any thread: answers captured and not replayed yet
 			bool	HasCapturedAnswers() const;
+
 			void	ReadHeaders(const ulvector& nums,
 									bool uids,
 									const cdstring& hdrs);	// Get messages header text from server

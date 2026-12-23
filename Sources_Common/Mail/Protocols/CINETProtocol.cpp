@@ -580,6 +580,22 @@ bool CINETProtocol::LogonWasCancelled() const
 	return (mClient != NULL) && mClient->LogonWasCancelled();
 }
 
+bool CINETProtocol::LogonFailedWithoutNetwork() const
+{
+	return (mClient != NULL) && mClient->LogonFailedWithoutNetwork();
+}
+
+void CINETProtocol::HoldErrorAlerts(bool hold)
+{
+	if (mClient != NULL)
+		mClient->INETHoldAlerts(hold);
+}
+
+std::function<void()> CINETProtocol::TakeHeldErrorAlert()
+{
+	return (mClient != NULL) ? mClient->INETTakeHeldAlert() : std::function<void()>();
+}
+
 // Get cached password
 cdstring CINETProtocol::GetCachedPswd(const cdstring& uid)
 {
@@ -613,8 +629,10 @@ void CINETProtocol::ClearUserPswdCache()
 // Called during idle
 void CINETProtocol::SpendTime(bool force_tickle)
 {
-	// Only do if logged on and no error and will not block
-	if (IsLoggedOn() && !IsErrorProcess())
+	// Only do if logged on and no error and will not block; not while answers
+	// prepared for an opening wait (task C8: a NOOP or an IDLE sent first
+	// would drop them)
+	if (IsLoggedOn() && !IsErrorProcess() && ((mClient == NULL) || !mClient->INETHasPreparedAnswers()))
 	{
 		// Must try block
 		if (TryIdleLock())
@@ -984,6 +1002,7 @@ CINETProtocol* CINETProtocol::NewConnection()
 			// Turn on standard error reporting for connection
 			(*iter).mConnection->SetErrorProcess(false);
 			(*iter).mConnection->SetNoErrorAlert(false);
+			(*iter).mConnection->HoldErrorAlerts(false);
 			(*iter).mConnection->SetNoRecovery(false);
 			break;
 		}
@@ -1061,9 +1080,12 @@ void CINETProtocol::EndConnection(CINETProtocol* proto, bool close_it)
 			{
 				// Should check whether its free from errors here
 				
-				// Now mark it as being free
+				// Now mark it as being free; answers prepared for an opening
+				// that did not take it dropped (task C8: they belong to it)
 				(*iter).mInUse = false;
 				(*iter).mFreeTime = ::time(NULL);
+				if ((*iter).mConnection->mClient != NULL)
+					(*iter).mConnection->mClient->INETDropPreparedAnswers();
 
 				// Turn off standard error reporting for connection
 				// as any failures at this point should be silent

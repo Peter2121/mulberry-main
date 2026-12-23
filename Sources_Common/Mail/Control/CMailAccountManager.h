@@ -33,6 +33,7 @@
 #include "CMboxConnector.h"
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <vector>
 #include "templs.h"
@@ -181,6 +182,13 @@ public:
 	// (StartedProtocol).  Main thread
 	void MarkMissedTabs(const cdstring& account);
 	void ReconnectedAccount(const cdstring& account);
+
+	// A saved tab skipped because its mailbox's own connection failed for a
+	// network reason while the account stayed logged on (task C8): restored
+	// when the account is logged on again (as MarkMissedTabs), and tried
+	// again meanwhile after pauses (CLogonRetry::StepFailed); the last try's
+	// failure shown (show_error).  Main thread
+	void TabMissedWithoutNetwork(CMboxProtocol* proto, const std::function<void()>& show_error);
 	void StopProtocol(CMboxProtocol* proto);			// Stop protocol
 
 	void MoveProtocol(long old_index, long new_index);	// Move protocol

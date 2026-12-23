@@ -153,6 +153,27 @@ bool CStoredAnswer::IsFreeTextStatus(const std::string& line)
 		   (word == "PREAUTH") || (word == "CAPABILITY");
 }
 
+bool CStoredAnswer::IsTaggedOK() const
+{
+	// The tagged line is the last chunk stored
+	if ((mEnd != eTagged) || mChunks.empty() || mChunks.back().mLiteral)
+		return false;
+	const std::string& line = mChunks.back().mData;
+	if (line.size() < mTag.size() + 3)
+		return false;
+	const char* p = line.c_str() + mTag.size() + 1;
+	return ((p[0] == 'O') || (p[0] == 'o')) && ((p[1] == 'K') || (p[1] == 'k')) && ((p[2] == 0) || (p[2] == ' '));
+}
+
+void CStoredAnswer::ForEachLine(const std::function<void(const std::string& line)>& fn) const
+{
+	for (const SChunk& chunk : mChunks)
+	{
+		if (!chunk.mLiteral)
+			fn(chunk.mData);
+	}
+}
+
 bool CStoredAnswer::IsTagged(const std::string& line) const
 {
 	return !mTag.empty() && (line.size() > mTag.size()) &&

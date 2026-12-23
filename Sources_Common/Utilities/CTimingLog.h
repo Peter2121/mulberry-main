@@ -24,7 +24,9 @@
 //
 // time, thread (main, or other), duration, kind, what, details, and the
 // context the main thread was in (a label set by the caller, e.g. "draw").
-// Never a command's arguments: they may carry passwords.  No GUI.
+// Never a command's arguments: they may carry passwords (one exception: the
+// commands of a prepared opening, task C8, built from mailbox names and
+// search keys only, shown when their stored answers are not taken).  No GUI.
 
 #ifndef __CTIMINGLOG__MULBERRY__
 #define __CTIMINGLOG__MULBERRY__

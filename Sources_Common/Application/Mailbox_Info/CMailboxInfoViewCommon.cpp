@@ -740,6 +740,9 @@ void CMailboxInfoView::ViewMbox(CMbox* mbox, bool use_dynamic, bool is_search)
 	if (CMulberryApp::sApp->IsDemo() && ::strcmpnocase(mbox->GetName(), cINBOX))
 		CErrorHandler::PutNoteAlertRsrc("Alerts::General::DemoWarn");
 
+	// An opening deferred for this view is replaced by this one
+	NewOpenRequest();
+
 	try
 	{
 		// Resolve to open mailbox
@@ -973,6 +976,9 @@ void CMailboxInfoView::InitMbox(CMbox* anMbox)
 // Recycle the mbox
 bool CMailboxInfoView::Recycle(CMbox* anMbox, bool is_search)
 {
+	// An opening deferred for this view is replaced by this one
+	NewOpenRequest();
+
 	// If substitutes in use and the current one is locked, then
 	// treat this as a new subtitution
 	if (mUseSubstitute && IsSubstituteLocked(mSubstituteIndex))

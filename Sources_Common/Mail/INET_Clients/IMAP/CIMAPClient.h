@@ -24,6 +24,8 @@
 #include "CIMAPCommon.h"
 #include "CIMAPUrl.h"
 
+class CSequence;
+
 // consts
 // Others
 enum EIMAPVersion
@@ -196,6 +198,7 @@ protected:
 
 	virtual void	_SelectMbox(CMbox* mbox,
 								bool examine = false);	// Do Selection
+	virtual EPrepared	PrepareOpening(const CMboxProtocol::SOpeningData& data);	// task C8
 	virtual void	_Deselect(CMbox* mbox);				// Unselect
 
 	virtual void	_CheckMbox(CMbox* mbox,				// Do check
@@ -398,6 +401,19 @@ protected:
 	virtual void	_GetQuotaRoot(CMbox* mbox);					// Get quota roots for a mailbox
 
 protected:
+	// The text of the opening's commands, between their start and their end
+	// (task C8): the same code sends them and builds them to prepare them
+	void			SendSelectText(const cdstring& name, bool examine, unsigned long uidvalidity, uint64_t modseq,
+									CSequence* known_uids, CSequence* seq_set, CSequence* uid_set);
+	void			SendSearchText(const CSearchItem* spec, bool uids, bool save);
+	void			SendMyRightsText(const cdstring& name);
+
+	// The opening prepared on this connection (task C8): what its SELECT was
+	// built from.  Written before the connection is handed to the main
+	// thread, read there after
+	CMboxProtocol::SOpeningData	mPreparedOpening;
+	bool			UsePreparedOpening(const CMbox* mbox, bool examine) const;
+
 	virtual int		GetManualLiteralLength();				// Get length of manually processed literal
 	virtual void	SendManualLiteral();					// Send manual literal
 

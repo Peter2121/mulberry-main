@@ -76,6 +76,13 @@ public:
 
 	EEnd GetEnd() const
 		{ return mEnd; }
+
+	// Ended by its tagged line, an OK (the command succeeded)
+	bool IsTaggedOK() const;
+
+	// Each line stored, in order (not the literals), without moving the
+	// replay's position (a look at an answer before it is handed over)
+	void ForEachLine(const std::function<void(const std::string& line)>& fn) const;
 	std::size_t GetBytes() const					// lines and literals stored
 		{ return mBytes; }
 	std::size_t GetChunkCount() const

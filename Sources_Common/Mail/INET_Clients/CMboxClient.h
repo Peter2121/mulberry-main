@@ -68,6 +68,18 @@ public:
 	virtual void	_OpenMbox(CMbox* mbox) = 0;				// Do open mailbox
 	virtual void	_CloseMbox(CMbox* mbox) = 0;			// Do close mailbox
 	virtual void	_SelectMbox(CMbox* mbox, bool examine = false) = 0;			// Do Selection
+
+	// A mailbox's opening prepared ahead (task C8, ASYNC-HARMONIZATION-
+	// PLAN.md 10.13): off the main thread, the protocol's lock held, the
+	// connection logged on, the commands the opening will send (SELECT, its
+	// SEARCHes, MYRIGHTS) sent ahead, their answers stored
+	// (INETPrepareCommands).  ePreparedAll: the SELECT stored (perhaps more);
+	// ePreparedRefused: nothing stored (the opening sends them, as before);
+	// ePreparedFailed: an error, the connection out of step; ePreparedLost:
+	// the connection lost on a network failure (its alert shown, or held).
+	// A client without it: nothing prepared
+	virtual EPrepared	PrepareOpening(const CMboxProtocol::SOpeningData& data)
+		{ return ePreparedRefused; }
 	virtual void	_Deselect(CMbox* mbox) = 0;				// Unselect
 	virtual void	_CheckMbox(CMbox* mbox,					// Do check
 								bool fast = false) = 0;

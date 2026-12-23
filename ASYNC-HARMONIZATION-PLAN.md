@@ -910,8 +910,8 @@ are C3–C9 below, in the new order.
 | **C4** | `CMboxEnvelopeLoader` (was C3): queue, coalescing, I/O context, scope and stop, install on the main thread, broadcast. **Detailed design 2026-12-18 (10.10)**, with closing and quitting during long fetches and sorts (loaders stopped and waited for before mailboxes, connections and accounts close; a running batch left to finish so `LOGOUT` stays clean, aborted after 10 s or on Cancel). **Steps 1–5 done 2026-12-18**, with a "Shutting down..." window during the quit; **live check with `MULBERRY_ENVELOPE_LOADER=1` done 2026-12-19** (timings equal or better than the synchronous fetch; the drafts' save on close fixed on the way); **the default since 2026-12-21** (`MULBERRY_ENVELOPE_LOADER=0` turns it off) | tests without network (a fake client): order, coalescing, a mailbox closed during a fetch, an expunge arriving with a fetch |
 | **C5** | Sorting and threading in the background (was C6, first part): the fetches of `CacheAllMessages` and of local threading through the loader, with progress and Stop; the list sorted when they end. **Analysis and decisions 2026-12-19 (10.11); steps 1–6 done 2026-12-19 to 2026-12-21; live checks done 2026-12-21 (`tmp/LIVE-TESTS.md` Z); the default since 2026-12-21 with C4 (`MULBERRY_ENVELOPE_LOADER=0` turns it off); everyday use goes on** | sorting or threading the 8,066-message INBOX leaves the window usable |
 | **C6** | `CMailboxTable::DrawRow` (was C4): placeholders, one request per redraw, redraw on the broadcast; the synchronous `GetCacheMessage` gone from drawing. **Analysis and decisions 2026-12-22 (10.12); steps 1–5 done 2026-12-22 (step 4 with step 2); live check done 2026-12-22 (`tmp/LIVE-TESTS.md` AB); everyday use goes on** | the checks of 10.5 |
-| **C7** | Main-thread users of a message not yet fetched (open, reply, flag) go through the loader (was C5) | no envelope fetch left on the main thread (C0's log) |
-| **C8** | The mailbox's `SELECT` and first load through the loader too (was C6, second part) | no fetch of the opening on the main thread |
+| **C7** | Main-thread users of a message not yet fetched (open, reply, flag) go through the loader (was C5). **Set aside 2026-12-22** (rare since C6: a short busy wait only when acting on a row still "Loading..."): `NICETOHAVE.md`, N3; C8 first | no envelope fetch left on the main thread (C0's log) |
+| **C8** | The mailbox's `SELECT` and first load through the loader too (was C6, second part). **Analysis and decisions 2026-12-22 (10.13): a prepared opening; steps 1–4 done 2026-12-22, steps 1–2 checked live the same day; the network failures (step 3) to check live (`tmp/LIVE-TESTS.md` AC)** | no fetch of the opening on the main thread |
 | **C9** | Tests (R8); CODING-NOTES.md (was C7) | `gmake check` passes |
 
 Order: C0b, then C1 (it needs neither C3 nor C4, and removes the longest
@@ -2311,6 +2311,259 @@ Effort: about 2–3 days with the tests.
 - Left for C7: previewing, opening, replying to or flagging a message whose
   row is still a placeholder waits for it (`CMailboxTableCommon.cpp`'s
   preview path, the commands). Left for C8: the mailbox's opening.
+
+### 10.13 C8 analysis: the mailbox's opening off the main thread (2026-12-22)
+
+#### What blocks today
+
+`CMbox::Open` (holding `mbox_lock` for the whole opening) does on the main
+thread, waiting for the server at each step:
+1. the connection's logon, unless C1's connector prepared one;
+2. `SELECT` / `EXAMINE` (with `QRESYNC` or `CONDSTORE`), through
+   `CMboxProtocol::OpenMbox` → `SetCurrentMbox` (which sets the current
+   mailbox before sending) → `CIMAPClient::_SelectMbox`;
+3. `DoInitialSearch`: `SEARCH [RETURN (ALL)] UNSEEN` and `SEARCH DELETED`
+   (`_SearchMbox`, results through the member `mCurrentResults`);
+4. `DetermineAllowedFlags`: `MYRIGHTS` (servers with ACL, not read-only);
+5. `ProcessCheckMbox` (no network).
+Normally 0.15–0.5 s for 2–4; on a bad network each can freeze the window
+for seconds (28 s in the network test of 2026-12-21, a SEARCH).
+
+#### Why not simply on a thread
+
+- Mailbox state changes only on the main thread (C2): the parser writes
+  into the current mailbox, so answers can be read on a thread but must be
+  applied on the main thread.
+- C3's capture refuses unless the mailbox is already current
+  (`CaptureForMbox`, `CMboxProtocol.cpp:2911`); its replay is generic
+  (before the next command, or at idle), running only the parser.
+- After their command, `_SelectMbox` (READ-ONLY / READ-WRITE and
+  `[URLMECH]` from the tagged line, `HandleSelectCreate` on NO with its
+  dialog, the search state and IDLE reset), `_SearchMbox` (results through
+  `mCurrentResults`) and `_MyRights` (`mTargetMbox`) do work a generic
+  replay skips (the rule of 10.9 part 3 excludes them).
+
+#### Design (decided 2026-12-22): a prepared opening
+
+The only sound way found (an asynchronous `CMbox::Open` with an "opening"
+state would change every caller and reverse C1's decision; a second parser
+for these answers would drift from the first): C1's connector prepares the
+opening, the main thread's opening runs unchanged on stored answers.
+
+1. **In the background** (the connector's job, the account's "mailbox
+   logon" thread): after the logon (or with a free connection already
+   logged on), under the connection's lock, `SELECT`, the two `SEARCH`es
+   and `MYRIGHTS` (when the account uses ACLs) are sent, their lines built
+   from a snapshot taken on the main thread when the opening is deferred
+   (the mailbox's name, `QRESYNC` data: UIDVALIDITY, HIGHESTMODSEQ, known
+   UIDs), and their answers stored unread, in order, in a per-connection
+   slot of their own (not C3's pending answers: neither `INETStartSend`'s
+   replay-first nor the idle tickle touches them). Nothing of the mailbox
+   or the connection's current mailbox is changed there.
+2. **On the main thread**, `CMbox::Open` runs as today; a command whose line
+   equals the next stored one (tag aside) takes its stored answer instead of
+   the network ("answered from storage": nothing sent, the stored tag used,
+   the answer processed by `INETProcess` as if read from the socket), so
+   every step after the command runs unchanged. A line that differs (the
+   state changed meanwhile; `MYRIGHTS` not sent when read-only) drops what
+   is left: the commands go to the network, as today.
+3. **Every main-thread opening is prepared** (decided): `Defer` runs the job
+   also when a free connection is logged on (today the opening then runs at
+   once), and for the 3-pane preview's opening. Openings off the main
+   thread (search threads, SMTP, synchronisation, playback) stay
+   synchronous.
+4. **Failures in the background** (decided): a refused `SELECT` (missing
+   mailbox) stores nothing more: the opening runs live on the main thread,
+   with the "create it?" question as today; a network error makes the
+   opening fail without a freeze: its message for a window opened by the
+   user, the missed-tab mechanism for a tab restore.
+5. **Until taken**, a connection holding stored answers is not tickled
+   (no `NOOP`, no IDLE), not lent to another opening, and its answers are
+   dropped when it is given back or closed.
+
+#### Left as is
+
+- Openings off the main thread (search threads, SMTP, synchronisation).
+- After the opening, still synchronous on the main thread, one command each,
+  usually short: a server-side sort (`SORT`/`THREAD`, e.g. Flytrace), a
+  saved search view, the first new message's fetch (`InitPos`), the "open
+  mailbox" filters; `OpeningMbox`'s deselect on the account's main
+  connection (only when it had this mailbox selected). A possible follow-up
+  once the prepared opening works.
+- The recovery's synchronous reconnect inside a failing command (only
+  reached by a live command now).
+
+#### Interactions to check
+
+| Case | What happens |
+|---|---|
+| the mailbox closed or its tab closed before the opening takes the connection | the job's result dropped, the connection's answers dropped, the connection back to the cache |
+| new mail between the capture and the opening | its untagged answers wait in the socket, read by the next command after the opening (the mailbox then current) |
+| a message read elsewhere meanwhile | the stored SEARCH is a little stale; the next mail check corrects it |
+| tab restore holding connections | the answers wait (no tickle meanwhile); a long wait: the same staleness |
+| logoff, quit, account removed | the connector's `Stop`: jobs aborted, connections closed (C1) |
+| the mail check thread | waits for `mbox_lock` as today (the opening is short now) |
+
+#### Steps
+
+1. The client: the stored-answers slot, the capture of a command list
+   without a current mailbox, "answered from storage" in `INETStartSend` /
+   `INETFinishSend` (exact line match, else the slot dropped); tests on
+   recorded sessions (`stored-answer-test`).
+2. The connector: the snapshot at `Defer`, the job's capture after the
+   logon, its outcomes (prepared with answers, prepared without, failed),
+   `Defer` for every main-thread opening, no tickle for a connection
+   holding answers, answers dropped on release.
+3. `CMbox::Open` and the callers: the failure path (message, missed tab),
+   the preview's opening through `Defer`.
+4. Timing lines (prepared, answered from storage, fallbacks),
+   `LIVE-TESTS.md`, implementation notes.
+
+Effort: about 4–6 days with the tests.
+
+#### Implementation, step 1 (2026-12-22)
+
+- `CINETClient::INETPrepareCommands(commands, status, stored)` (off the
+  main thread, the protocol's lock held): each command line sent through
+  C3's capture (`INETCapture`), its answer stored unread in a queue of its
+  own (`mPrepared`, under its lock) only if it ended OK
+  (`CStoredAnswer::IsTaggedOK`); stops at the first refusal
+  (`ePreparedRefused`) or error (`ePreparedFailed`); its time and status
+  ended at once ("(prepared)"). `INETHasPreparedAnswers`,
+  `INETDropPreparedAnswers` (called with C3's drops: `Open`, `Close`, the
+  recovery's reconnect).
+- Answered from storage: `INETStartSend` (main thread, not capturing,
+  prepared answers waiting) starts collecting the command's text
+  (`mCheckPrepared`, `mCheckText`; `SendString` writes through
+  `WriteCommandText`); at its end (`INETSendString(NULL)`),
+  `INETAnswerPrepared` compares it with the next prepared command (its tag
+  aside): the same → the stored answer processed by `INETProcess` under its
+  stored tag (as C3's replay), nothing sent, timed "(answered from
+  storage)"; another → the text sent, every prepared answer dropped. A
+  literal in the command (it needs the server) sends the text collected
+  and drops them; a failure before the end drops them too.
+- Test: `IsTaggedOK` (`stored-answer-test`, 67 checks). The collecting
+  path itself needs a connection: checked live with step 2.
+
+#### Implementation, step 2 (2026-12-22)
+
+- The texts: `_SelectMbox`, `_SearchMbox` and `_MyRights` send their text
+  through `SendSelectText` / `SendSearchText` / `SendMyRightsText` (plain
+  values: the name, examine, UIDVALIDITY/HIGHESTMODSEQ and the known UIDs;
+  the search item; the name), the bytes sent unchanged.
+  `CINETClient::INETCollectText(pieces, text)` runs such a function
+  collecting its pieces (nothing sent nor logged; a literal: not
+  preparable), so the preparation builds the same text by the same code.
+- `CIMAPClient::PrepareOpening(data)` (virtual in `CMboxClient`, nothing
+  prepared by default): the SELECT; then, as `CMbox::Open` does, the two
+  SEARCHes if the stored SELECT answer has messages (`* n EXISTS`,
+  `INETPreparedSelectInfo`), and MYRIGHTS if the account uses ACLs and the
+  answer was not READ-ONLY. Returns: the SELECT stored (perhaps more),
+  nothing stored, or failed.
+- `CMboxProtocol::PrepareOpening(data, stop)` (public, with
+  `SOpeningData` and `HasPreparedAnswers`): the lock waited for while not
+  stopped, as `CaptureForMbox`; a stop then aborts the connection.
+- `CMboxConnector`: `Defer` fills the snapshot (name, select, UIDVALIDITY,
+  HIGHESTMODSEQ, ACLs) and no longer opens at once when a free connection is
+  logged on (its `reserve` parameter removed); the job logs on if needed,
+  then prepares (timed: `mailbox opening prepared (background)`); a failed
+  preparation is handled as a failed logon until step 3.
+- `CINETProtocol::SpendTime` does not tickle a connection holding prepared
+  answers; `EndConnection(conn, false)` (a connection freed) drops them.
+
+Live test (2026-12-22): Microsoft's INBOX answered from storage; GMail's and
+Flytrace's not. `CMbox::Open` calls `Logon()` on the prepared connection, and
+`CMboxProtocol::Logon` sent the delimiter discovery (`LIST "" ""`) at every
+call while the account's delimiter is unknown, before the `SELECT`: the
+prepared order broken, every answer dropped. Fixes:
+- the discovery only at a real logon (a connection logged on already asked
+  at its logon);
+- `StSuspend`'s job made again keeps the opening's snapshot;
+- diagnostics (timing log): `prepared answers dropped` (why, the command
+  sent, in full only when its first word is a prepared command's, the one
+  expected, how many dropped); `hierarchy delimiter answered` (the server's
+  answer to the discovery) and `hierarchy delimiter unknown` (still unknown
+  after it: GMail's and Flytrace's delimiter is asked at each logon, why to
+  be seen).
+
+Second live test (2026-12-22): GMail's and Microsoft's INBOX answered from
+storage. Flytrace's not: `SELECT INBOX (QRESYNC (uidv modseq))` sent,
+`SELECT INBOX (CONDSTORE)` prepared: the mail check's STATUS gave the
+mailbox its UIDVALIDITY/HIGHESTMODSEQ between the deferral and the opening.
+No delimiter answer at all: with LIST-EXTENDED, the discovery was sent with
+RETURN options, and these servers then take "" as a mailbox name. Fixes:
+- `_SelectMbox`: while this mailbox's prepared SELECT is the next prepared
+  command (`UsePreparedOpening`, `INETNextPreparedCommand`), and no message
+  is known, the SELECT is sent with the values it was prepared with
+  (`mPreparedOpening`): it was really sent with them, and its answer is the
+  server's to them (they only resync messages the client holds: none at an
+  opening);
+- `_FindAllMbox(NULL)` (the discovery): the plain `LIST "" ""`, without
+  RETURN options, and leaving `mListStatusDone` alone (it got no statuses).
+
+Third live test (2026-12-22): the three INBOXes answered from storage.
+
+#### Implementation, step 3 (2026-12-22)
+
+Decided the same day: a network failure in the background opens nothing and
+is not tried again on the main thread (it would freeze there for the same
+timeouts); a tab missed so is tried again later.
+
+- Held alerts: the job's connection holds its error alert instead of
+  showing it (`CINETClient::INETHoldAlerts`, `INETShowAlert`,
+  `INETTakeHeldAlert`; `CINETProtocol::HoldErrorAlerts`,
+  `TakeHeldErrorAlert`), replacing `SetNoErrorAlert` there: the alert shown
+  after a network failure is the one the opening on the main thread would
+  have shown.  Three alerts built directly (the PRECIS error; the
+  "unknown error" of the `ExceptionCode` overload, from the connect and
+  the logon) ignored the old switch
+  and were shown from the thread, then again by the opening that followed:
+  now held as the others.  A connection back in the cache holds nothing
+  (`NewConnection`).
+- Classification on the job's thread: `CLogonRetry::IsNetworkError` on the
+  exception of the logon or of a prepared command, or an OAuth2 token
+  request without network (`CINETClient::LogonFailedWithoutNetwork`).  A
+  prepared command lost so: `ePreparedLost` / `eOpeningLost` (its alert
+  built, held, its answers dropped).
+- `CMboxConnector::Defer(mbox, open, network_failed)`: after a network
+  failure each opening's `network_failed(show_error)` is called, then
+  `open(nullptr)`; without a handler (an opening the user asked for) the
+  held alert is shown, once for all the openings.  Other failures: as
+  before (the usual opening on the main thread shows the error or asks).
+- The tab restore's handler (`DeferTabEntries`): the tab skipped, those
+  after it not held up; `CMailAccountManager::TabMissedWithoutNetwork`
+  marks it missed and hands a step to `CLogonRetry::StepFailed`: a second
+  kind of entry, with the starts' pauses, wording, `NetworkBack` and 30
+  minutes; each try re-adds the account's missed tabs (`RestoreTabsOf`);
+  over when no connection of the account is being made any more ("restored"),
+  or when the account logs off (its next logon restores them); the last
+  failure shows the alert.  A skipped tab can be added again while its
+  restore runs (`AppendTabEntries`).
+- One "latest opening" per view (`CMailboxView::NewOpenRequest`,
+  `IsLatestOpenRequest`): the preview (replacing its own counter),
+  `RecycleDeferred` (the "next unread mailbox" rollover, a search shown in
+  a view, a mailbox dropped on a view), the 3-pane's mailbox at start
+  (`SetStaticItems`); `ViewMbox` and `Recycle` take a number too, so a
+  direct opening cancels one waiting.
+- Left synchronous: the message window's rollover to the next mailbox
+  (`CMessageViewCommon`, `CMessageWindowCommon`): it selects the next
+  unread message in the mailbox just opened; deferring it means reworking
+  that flow.  The preview's logon of an account logged off (section 9).
+- Known limit: a tab's try whose restore ended meanwhile (the view closed,
+  or its tabs restored anew) is reported "restored" without being so; the
+  restore that replaced it handles the tab.
+
+#### Implementation, step 4 (2026-12-22)
+
+- Timing lines: `mailbox logon (background)` names the mailbox;
+  `mailbox opening deferred` gives each job's outcome (ready; no network,
+  the error shown or left to a tab's retry; not logged on or preparation
+  failed, tried again on the main thread; stopped; the mailbox gone; a
+  sign-in cancelled) and its number of openings; `mailbox opening dropped`
+  when a later opening in the view replaced it; the tabs' tries as
+  `logon retry <account>, saved tabs: ...`.
+- `tmp/LIVE-TESTS.md` AC: normal openings, rapid previews, recycles, the
+  network cut while opening and at start, the missed tabs coming back.
 
 ## 11. Risks and open points
 

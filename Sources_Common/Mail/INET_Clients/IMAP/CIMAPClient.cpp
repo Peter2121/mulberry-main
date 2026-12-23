@@ -21,6 +21,7 @@
 #include "CINETClientResponses.h"
 #include "CINETCommon.h"
 #include "CTCPException.h"
+#include "CTimingLog.h"
 #include "MainThread.h"
 
 #include <algorithm>
@@ -849,76 +850,48 @@ void CIMAPClient::_SelectMbox(CMbox* mbox, bool examine)
 	{
 		try
 		{
-			// Get full name
-			cdstring wd_name = mbox->GetName();
-			EncodeMailboxName(wd_name);
-
 			// Issue SELECT/EXAMINE call — suppress error dialog so we can
 			// offer to create the mailbox if it was deleted by another client
 			INETStartSend("Status::IMAP::Selecting", "Error::IMAP::OSErrSelect", "Error::IMAP::NoBadSelect", mbox->GetName(), false);
-			INETSendString(examine ? cEXAMINE : cSELECT, eQueueNoFlags, false);
-			INETSendString(cSpace, eQueueNoFlags, false);
-			INETSendString(wd_name, eQueueProcess, false);
 
-			// QRESYNC SELECT parameter (RFC 7162 §3.2.5)
-			if (mHasQResync &&
-				mbox->GetHighestModSeq() > 0 &&
-				mbox->GetUIDValidity() > 0)
+			// QRESYNC's known UIDs (RFC 7162 §3.2.5.2): those of the messages
+			// cached (none at an opening: its list is new)
+			CSequence known_uids;
+			CSequence seq_set;
+			CSequence uid_set;
+			if (mHasQResync && (mbox->GetHighestModSeq() > 0) && (mbox->GetUIDValidity() > 0) &&
+				mbox->IsFullOpen() && (mbox->GetNumberCached() > 0))
 			{
-				// QRESYNC parameter implicitly activates CONDSTORE
-				cdstring qresync = " (QRESYNC (";
-				qresync += cdstring(mbox->GetUIDValidity());
-				qresync += " ";
-
-				char modseq_buf[32];
-				::snprintf(modseq_buf, sizeof(modseq_buf), "%llu",
-					(unsigned long long)mbox->GetHighestModSeq());
-				qresync += modseq_buf;
-
-				// Include known UIDs so server only reports relevant changes
-				if (mbox->IsFullOpen() && mbox->GetNumberCached() > 0)
+				for(unsigned long i = 1; i <= mbox->GetNumberCached(); i++)
 				{
-					CSequence known_uids;
-					CSequence seq_set;
-					CSequence uid_set;
-					for(unsigned long i = 1; i <= mbox->GetNumberCached(); i++)
+					CMessage* msg = mbox->GetMessage(i);
+					if (msg && msg->GetUID() > 0)
 					{
-						CMessage* msg = mbox->GetMessage(i);
-						if (msg && msg->GetUID() > 0)
-						{
-							known_uids.push_back(msg->GetUID());
-							seq_set.push_back(i);
-							uid_set.push_back(msg->GetUID());
-						}
-					}
-					if (!known_uids.empty())
-					{
-						// UIDs must be in ascending order (RFC 7162 §3.2.5.2)
-						std::sort(known_uids.begin(), known_uids.end());
-						qresync += " ";
-						qresync += known_uids.GetSequenceText();
-
-						// Message sequence match data (§3.2.5.2)
-						if (!seq_set.empty())
-						{
-							qresync += " (";
-							qresync += seq_set.GetSequenceText();
-							qresync += " ";
-							std::sort(uid_set.begin(), uid_set.end());
-							qresync += uid_set.GetSequenceText();
-							qresync += ")";
-						}
+						known_uids.push_back(msg->GetUID());
+						seq_set.push_back(i);
+						uid_set.push_back(msg->GetUID());
 					}
 				}
 
-				qresync += "))";
-				INETSendString(qresync, eQueueNoFlags, false);
+				// UIDs must be in ascending order (RFC 7162 §3.2.5.2)
+				std::sort(known_uids.begin(), known_uids.end());
+				std::sort(uid_set.begin(), uid_set.end());
 			}
-			else if (mHasCondstore)
+
+			// Its prepared SELECT waiting (task C8): sent with the values it
+			// was sent with (the mail check may have changed the mailbox's
+			// since), so it is answered from storage; the answer is the
+			// server's to those values
+			unsigned long uidvalidity = mbox->GetUIDValidity();
+			uint64_t modseq = mbox->GetHighestModSeq();
+			if (known_uids.empty() && UsePreparedOpening(mbox, examine))
 			{
-				// CONDSTORE parameter (RFC 7162 §3.1.8)
-				INETSendString(" (CONDSTORE)", eQueueNoFlags, false);
+				uidvalidity = mPreparedOpening.mUIDValidity;
+				modseq = mPreparedOpening.mModSeq;
 			}
+
+			// The command's text (shared with its preparation, task C8)
+			SendSelectText(mbox->GetName(), examine, uidvalidity, modseq, &known_uids, &seq_set, &uid_set);
 
 			INETFinishSend(false);
 
@@ -969,6 +942,125 @@ void CIMAPClient::_SelectMbox(CMbox* mbox, bool examine)
 	}
 
 } // CIMAPClient::_SelectMbox
+
+// On the main thread, the next prepared command is this mailbox's SELECT
+// (task C8): its values are the ones to send.  Not after it was taken, nor
+// for another mailbox (the prepared answers are then dropped as usual)
+bool CIMAPClient::UsePreparedOpening(const CMbox* mbox, bool examine) const
+{
+	if (!mulberry::async::InMainThread() || (mPreparedOpening.mName != mbox->GetName()) ||
+		(mPreparedOpening.mExamine != examine))
+		return false;
+	const std::string next = INETNextPreparedCommand();
+	const char* verb = examine ? cEXAMINE : cSELECT;
+	const std::size_t length = ::strlen(verb);
+	return (next.size() > length) && (::strncmp(next.c_str(), verb, length) == 0) && (next[length] == ' ');
+}
+
+// SELECT/EXAMINE's text (task C8: the opening sends it, its preparation
+// builds it, by the same code)
+void CIMAPClient::SendSelectText(const cdstring& name, bool examine, unsigned long uidvalidity, uint64_t modseq,
+								 CSequence* known_uids, CSequence* seq_set, CSequence* uid_set)
+{
+	cdstring wd_name = name;
+	EncodeMailboxName(wd_name);
+	INETSendString(examine ? cEXAMINE : cSELECT, eQueueNoFlags, false);
+	INETSendString(cSpace, eQueueNoFlags, false);
+	INETSendString(wd_name, eQueueProcess, false);
+
+	// QRESYNC SELECT parameter (RFC 7162 §3.2.5)
+	if (mHasQResync && (modseq > 0) && (uidvalidity > 0))
+	{
+		// QRESYNC parameter implicitly activates CONDSTORE
+		cdstring qresync = " (QRESYNC (";
+		qresync += cdstring(uidvalidity);
+		qresync += " ";
+
+		char modseq_buf[32];
+		::snprintf(modseq_buf, sizeof(modseq_buf), "%llu", (unsigned long long)modseq);
+		qresync += modseq_buf;
+
+		// Known UIDs so server only reports relevant changes
+		if ((known_uids != NULL) && !known_uids->empty())
+		{
+			qresync += " ";
+			qresync += known_uids->GetSequenceText();
+
+			// Message sequence match data (§3.2.5.2)
+			if ((seq_set != NULL) && !seq_set->empty() && (uid_set != NULL))
+			{
+				qresync += " (";
+				qresync += seq_set->GetSequenceText();
+				qresync += " ";
+				qresync += uid_set->GetSequenceText();
+				qresync += ")";
+			}
+		}
+
+		qresync += "))";
+		INETSendString(qresync, eQueueNoFlags, false);
+	}
+	else if (mHasCondstore)
+	{
+		// CONDSTORE parameter (RFC 7162 §3.1.8)
+		INETSendString(" (CONDSTORE)", eQueueNoFlags, false);
+	}
+}
+
+// The opening prepared ahead (task C8, ASYNC-HARMONIZATION-PLAN.md 10.13):
+// the commands CMbox::Open will send, in its order and on its conditions,
+// their text built by the code that sends them
+CINETClient::EPrepared CIMAPClient::PrepareOpening(const CMboxProtocol::SOpeningData& data)
+{
+	// The SELECT (no known UIDs: the mailbox is not open yet); a name needing
+	// a literal is not preparable: the opening sends it
+	std::string select;
+	if (!INETCollectText([this, &data]()
+			{ SendSelectText(data.mName, data.mExamine, data.mUIDValidity, data.mModSeq, NULL, NULL, NULL); }, select))
+		return ePreparedRefused;
+	std::size_t stored = 0;
+	mPreparedOpening = data;
+	const EPrepared selected = INETPrepareCommands(std::vector<std::string>{select}, "Status::IMAP::Selecting",
+													"Error::IMAP::OSErrSelect", "Error::IMAP::NoBadSelect", stored);
+	if (selected != ePreparedAll)
+		return selected;
+	unsigned long exists = 0;
+	bool read_only = false;
+	INETPreparedSelectInfo(exists, read_only);
+
+	// DoInitialSearch: unseen and deleted, for a mailbox with messages; what
+	// is not prepared (a refusal, a literal) the opening sends itself
+	if (exists > 0)
+	{
+		const CSearchItem unseen(CSearchItem::eUnseen);
+		const CSearchItem deleted(CSearchItem::eDeleted);
+		std::string unseen_text;
+		std::string deleted_text;
+		if (!INETCollectText([this, &unseen]() { SendSearchText(&unseen, false, false); }, unseen_text) ||
+			!INETCollectText([this, &deleted]() { SendSearchText(&deleted, false, false); }, deleted_text))
+			return ePreparedAll;
+		const EPrepared searched = INETPrepareCommands(std::vector<std::string>{unseen_text, deleted_text},
+														"Status::IMAP::Searching", "Error::IMAP::OSErrSearch",
+														"Error::IMAP::NoBadSearch", stored);
+		if ((searched == ePreparedFailed) || (searched == ePreparedLost))
+			return searched;
+		if (searched != ePreparedAll)
+			return ePreparedAll;
+	}
+
+	// DetermineAllowedFlags: MYRIGHTS when not read-only, on a server with ACLs
+	if (data.mUsesACLs && !read_only)
+	{
+		std::string rights;
+		if (!INETCollectText([this, &data]() { SendMyRightsText(data.mName); }, rights))
+			return ePreparedAll;
+		const EPrepared righted = INETPrepareCommands(std::vector<std::string>{rights}, "Status::IMAP::MyRights",
+													"Error::IMAP::OSErrMyRights", "Error::IMAP::NoBadMyRights", stored);
+		if ((righted == ePreparedFailed) || (righted == ePreparedLost))
+			return righted;
+	}
+	return ePreparedAll;
+}
 
 // Deselect mbox
 void CIMAPClient::_Deselect(CMbox* mbox)
@@ -1855,7 +1947,8 @@ void CIMAPClient::_FindAllMbox(CMboxList* mboxes)
 	EncodeMailboxName(wd);
 
 	// Turn on/off flag for hierarchy delimiter search
-	StValueChanger<bool> _delimiter(mFindingHier, mboxes == NULL);
+	const bool discovery = (mboxes == NULL);
+	StValueChanger<bool> _delimiter(mFindingHier, discovery);
 
 	// Depends on server version
 	INETStartSend("Status::IMAP::FindingAll", "Error::IMAP::OSErrFindAll", "Error::IMAP::NoBadFindAll");
@@ -1889,8 +1982,12 @@ void CIMAPClient::_FindAllMbox(CMboxList* mboxes)
 			// Get start spec
 			cdstring list_spec = "\"\"";
 
-			// Send LIST "" "xxx" message to server
-			mListStatusDone = false;
+			// Send LIST "" "xxx" message to server; the hierarchy delimiter's
+			// discovery is the plain LIST "" "" (RFC 3501 6.3.8, RFC 9051
+			// 6.3.9): with RETURN options servers take "" as a mailbox name
+			// and answer no line (GMail, Dovecot), nor does it get statuses
+			if (!discovery)
+				mListStatusDone = false;
 			INETSendString(cLIST);
 			INETSendString(cSpace);
 			INETSendString(list_spec);
@@ -1898,7 +1995,7 @@ void CIMAPClient::_FindAllMbox(CMboxList* mboxes)
 			INETSendString(wd, eQueueProcess);
 
 			// RETURN options require LIST-EXTENDED (RFC 5258)
-			if (mHasListExtended)
+			if (mHasListExtended && !discovery)
 			{
 				cdstring return_opts = "CHILDREN";
 				if (mHasListStatus)
@@ -1918,7 +2015,7 @@ void CIMAPClient::_FindAllMbox(CMboxList* mboxes)
 	}
 	INETFinishSend();
 
-	if (mHasListExtended && mHasListStatus)
+	if (mHasListExtended && mHasListStatus && !discovery)
 		mListStatusDone = true;
 
 } // CIMAPClient::_FindAllMbox
@@ -2530,12 +2627,7 @@ void CIMAPClient::_SearchMbox(const CSearchItem* spec, ulvector* results, bool u
 
 		// Issue SEARCH call
 		INETStartSend("Status::IMAP::Searching", "Error::IMAP::OSErrSearch", "Error::IMAP::NoBadSearch", GetCurrentMbox()->GetName());
-		INETSendString(uids ? cUIDSEARCH : cSEARCH);
-		if (mHasESearch)
-			INETSendString((save && mHasSearchRes) ? cRETURN_SAVE_ALL : cRETURN_ALL);
-
-		// Parse out search hierarchy!
-		AddSearchItem(spec);
+		SendSearchText(spec, uids, save);
 		INETFinishSend();
 
 		// Store saved search results for $ substitution
@@ -2575,6 +2667,17 @@ void CIMAPClient::_SearchMbox(const CSearchItem* spec, ulvector* results, bool u
 	}
 
 } // CIMAPClient::_SearchMbox
+
+// SEARCH's text (task C8: shared with the opening's preparation)
+void CIMAPClient::SendSearchText(const CSearchItem* spec, bool uids, bool save)
+{
+	INETSendString(uids ? cUIDSEARCH : cSEARCH);
+	if (mHasESearch)
+		INETSendString((save && mHasSearchRes) ? cRETURN_SAVE_ALL : cRETURN_ALL);
+
+	// Parse out search hierarchy!
+	AddSearchItem(spec);
+}
 
 // Search with CONTEXT=SEARCH support (RFC 5267)
 void CIMAPClient::_SearchMboxContext(const CSearchItem* spec, ulvector* results,
@@ -4167,16 +4270,20 @@ void CIMAPClient::_MyRights(CMbox* mbox)
 	// Cache actionable mailbox & ACL
 	StValueChanger<CMbox*> _change(mTargetMbox, mbox);
 
-	// Get full name
-	cdstring wd_name = mbox->GetName();
-	EncodeMailboxName(wd_name);
-
 	// Send MYRIGHTS message to server
 	INETStartSend("Status::IMAP::MyRights", "Error::IMAP::OSErrMyRights", "Error::IMAP::NoBadMyRights", mbox->GetName());
+	SendMyRightsText(mbox->GetName());
+	INETFinishSend();
+}
+
+// MYRIGHTS's text (task C8: shared with the opening's preparation)
+void CIMAPClient::SendMyRightsText(const cdstring& name)
+{
+	cdstring wd_name = name;
+	EncodeMailboxName(wd_name);
 	INETSendString(cMYRIGHTS);
 	INETSendString(cSpace);
 	INETSendString(wd_name, eQueueProcess);
-	INETFinishSend();
 }
 
 #pragma mark ____________________________Quotas
@@ -5131,6 +5238,18 @@ void CIMAPClient::IMAPParseMailbox(char** txt, char delim, NMbox::EFlags mbox_fl
 	else
 	{
 		// No name => doing hierarchy character descovery
+
+		// The server's answer, when timing (a diagnostic: the delimiter is
+		// asked at each logon while it stays unknown)
+		if (mFindingHier && timinglog::Enabled())
+		{
+			std::string name = mbox_name;
+			if (name.size() > 200)
+				name = name.substr(0, 200) + "...";
+			timinglog::Write("net", "hierarchy delimiter answered", std::chrono::steady_clock::duration::zero(),
+				std::string("account \"") + GetMboxOwner()->GetMailAccount()->GetName().c_str() + "\": delimiter " +
+				(delim ? std::string("\"") + delim + "\"" : std::string("NIL")) + ", name \"" + name + "\"");
+		}
 
 		// Synchronise dir delim with account
 		if (GetMboxOwner()->GetMailAccount()->GetDirDelim() != delim)

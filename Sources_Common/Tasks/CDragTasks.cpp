@@ -265,8 +265,9 @@ bool CDragMailboxToView::ExecuteSelf()
 	if (!mView || !CMailboxView::ViewExists(mView) || !mMbox)
 		return false;
 
-	// Give mailbox to view for recyle operation
-	mView->Recycle(mMbox);
+	// Give mailbox to view for recyle operation (its connection made in the
+	// background first)
+	mView->RecycleDeferred(mMbox);
 	
 	return true;
 }

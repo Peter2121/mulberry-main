@@ -953,9 +953,12 @@ void AppendTabEntries(const std::shared_ptr<STabRestore>& restore, const cdstrve
 			MissTab(entry);
 			continue;
 		}
+		// Not twice, but again after it was skipped (a tab missed, added
+		// again while the restore still runs)
 		bool duplicate = false;
 		for(size_t i = 0; !duplicate && (i < restore->mEntries.size()); i++)
-			duplicate = (restore->mEntries[i].mAccountName == entry.mAccountName);
+			duplicate = (restore->mEntries[i].mAccountName == entry.mAccountName) &&
+						(restore->mEntries[i].mState != STabRestore::eSkipped);
 		if (!duplicate)
 			restore->mEntries.push_back(entry);
 	}
@@ -977,7 +980,18 @@ void DeferTabEntries(const std::shared_ptr<STabRestore>& restore, size_t first)
 			if (found && !restore->mEnded)
 				CMboxConnector::Hold(found);
 			AdvanceTabRestore(restore);
-		}, true);
+		},
+		[restore, i](const std::function<void()>& show_error)
+		{
+			// No network for its connection: skipped (those after it are not
+			// held up), restored later; not for a restore ended (the view
+			// closed, or restoring its tabs anew)
+			if (restore->mEnded || (restore->mEntries[i].mState != STabRestore::eWaiting))
+				return;
+			CMbox* found = FindEntryMbox(restore->mEntries[i]);
+			if (found != NULL)
+				CMailAccountManager::sMailAccountManager->TabMissedWithoutNetwork(found->GetProtocol(), show_error);
+		});
 		if (!deferred)
 			restore->mEntries[i].mState = STabRestore::eReady;
 	}
@@ -1089,13 +1103,56 @@ void CMailboxView::SetStaticItems(const cdstrvect& items)
 		CMbox* mbox = CMailAccountManager::sMailAccountManager->FindMboxAccount(items.front());
 
 		// Add as view if it exists
-		// Only do this if the protocol is already logged in (i.e. login at startup is on)
+		// Only do this if the protocol is already logged in (i.e. login at startup is on);
+		// its connection logged on and its opening prepared in the background
+		// first (tasks C1, C8), shown then unless another was opened here meanwhile
 		if (mbox && mbox->GetProtocol()->IsLoggedOn())
 		{
-			// Do view
-			ViewMbox(mbox);
+			const unsigned long request = NewOpenRequest();
+			CMailboxView* view = this;
+			if (!CMboxConnector::Defer(mbox, [view, request](CMbox* found)
+				{
+					if (found && CMailboxView::ViewExists(view) && view->IsLatestOpenRequest(request))
+						view->ViewMbox(found);
+				}))
+				ViewMbox(mbox);
 		}
 	}
+}
+
+// Recycle(), the mailbox's connection logged on and its opening prepared in
+// the background first (tasks C1, C8): the view shows its mailbox until
+// then, and another opening here meanwhile replaces this one.  At once when
+// nothing is deferred (a local mailbox, one open already, its account not
+// logged on)
+void CMailboxView::RecycleDeferred(CMbox* mbox, bool is_search)
+{
+	const unsigned long request = NewOpenRequest();
+	CMailboxView* view = this;
+	if (CMboxConnector::Defer(mbox, [view, request, is_search](CMbox* found)
+		{
+			if (found && CMailboxView::ViewExists(view) && view->IsLatestOpenRequest(request))
+				view->Recycle(found, is_search);
+		}))
+		return;
+	Recycle(mbox, is_search);
+}
+
+unsigned long CMailboxView::NewOpenRequest()
+{
+	// Main thread
+	static unsigned long sOpenRequests = 0;
+	mOpenRequest = ++sOpenRequests;
+	return mOpenRequest;
+}
+
+bool CMailboxView::IsLatestOpenRequest(unsigned long request) const
+{
+	if (request == mOpenRequest)
+		return true;
+	timinglog::Write("net", "mailbox opening dropped", std::chrono::steady_clock::duration::zero(),
+		"another opening asked in its view meanwhile");
+	return false;
 }
 
 // Get its Mbox

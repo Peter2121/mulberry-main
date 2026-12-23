@@ -28,6 +28,12 @@
 // The error display asks QuietNetworkError() (or QuietNetworkFailure() for
 // a failure classified by its caller): within a StAttempt, a network
 // failure is recorded there and not shown.
+//
+// A step of a start done off the main thread may fail for a network reason
+// while its account stays logged on (its saved 3-pane tabs: a mailbox's own
+// connection, task C8).  Tried again the same way (StepFailed): the same
+// pauses and status line, brought forward by NetworkBack(); its outcome
+// comes later, and the last try's failure is shown.
 
 #ifndef __CLOGONRETRY__MULBERRY__
 #define __CLOGONRETRY__MULBERRY__
@@ -76,6 +82,25 @@ public:
 	// again later, from Poll(), until proto is logged on (start() logs it
 	// on, and does what follows a logon at start).  name: for the status line.
 	static void Schedule(CINETProtocol* proto, const cdstring& name, std::function<void()> start);
+
+	// A step of an account's start, done off the main thread (main thread
+	// for these functions)
+	struct SStep
+	{
+		cdstring				mName;		// for the status line
+		cdstring				mDone;		// the status line's word when done ("restored")
+		std::function<void()>	mRetry;		// tries it again
+		std::function<bool()>	mPending;	// still to be done
+		std::function<bool()>	mRunning;	// a try not over yet
+	};
+
+	// Called at each network failure of a step (main thread): the step is
+	// tried again later from Poll(), after the pauses of a start, while its
+	// account is logged on and the step pending; a failure while waiting, or
+	// a second of the same try, changes nothing; a try is over when no longer
+	// running.  True: the failure is the last try's, its alert to be shown by
+	// the caller.  step: used when the first failure schedules it
+	static bool StepFailed(CINETProtocol* proto, const SStep& step);
 
 	// The protocol deleted: nothing more for it
 	static void Cancel(CINETProtocol* proto);

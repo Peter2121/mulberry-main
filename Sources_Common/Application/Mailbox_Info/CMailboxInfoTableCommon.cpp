@@ -364,8 +364,8 @@ void CMailboxInfoTable::DoRollover(bool ask)
 			FRAMEWORK_WINDOW_TO_TOP(theWindow)
 		}
 		else
-			// Recycle this one
-			mTableView->Recycle(next_mbox);
+			// Recycle this one (its connection made in the background first)
+			mTableView->RecycleDeferred(next_mbox);
 	}
 	else
 		CErrorHandler::PutStopAlertRsrc("Alerts::Mailbox::NoMailboxRollover");

@@ -29,6 +29,7 @@
 #include "SBitFlags.h"
 
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <time.h>
 
@@ -178,6 +179,14 @@ public:
 	virtual void	Abort(bool silent = true,			// Porgram initiated abort
 							bool recover = false);
 			bool	LogonWasCancelled() const;			// The last logon ended by the user
+			bool	LogonFailedWithoutNetwork() const;	// The last logon ended by an OAuth2 token request without network
+
+	// Error alerts held instead of shown (a connection logged on off the main
+	// thread, tasks C1, C8): the last one kept, shown later on the main
+	// thread (the function TakeHeldErrorAlert returns) or dropped; ending the
+	// hold drops it.  The connection idle
+			void	HoldErrorAlerts(bool hold);
+			std::function<void()>	TakeHeldErrorAlert();	// Empty: none held
 
 	virtual	void	SpendTime(bool force_tickle);		// Called during idle
 

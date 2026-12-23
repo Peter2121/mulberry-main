@@ -36,15 +36,31 @@ namespace
 
 typedef std::chrono::steady_clock Clock;
 
+// A step's state (StepFailed)
+enum EStepState
+{
+	eStepWaiting,						// its next try at mNext
+	eStepTrying,						// tried, its outcome to come
+	eStepEnded							// the last try failed (shown): removed when it is over
+};
+
 struct SRetry
 {
 	CINETProtocol*			mProto;
 	cdstring				mName;
-	std::function<void()>	mStart;
+	std::function<void()>	mStart;			// a start, or a step's retry
 	unsigned long			mTries;			// tries made after the first start
 	Clock::time_point		mFirst;			// the first start's failure
 	Clock::time_point		mNext;
 	bool					mEarly = false;	// brought forward (NetworkBack) since its last failure
+
+	// A step (StepFailed), not a start
+	bool					mStep = false;
+	EStepState				mState = eStepWaiting;
+	bool					mLast = false;	// the try running is the last
+	cdstring				mDone;
+	std::function<bool()>	mPending;
+	std::function<bool()>	mRunning;
 };
 
 std::list<SRetry>		sRetries;
@@ -63,7 +79,7 @@ void BringForward()
 	const Clock::time_point now = Clock::now();
 	for (SRetry& retry : sRetries)
 	{
-		if (retry.mEarly || (now >= retry.mNext))
+		if (retry.mEarly || (now >= retry.mNext) || (retry.mStep && (retry.mState != eStepWaiting)))
 			continue;
 		retry.mEarly = true;
 		retry.mNext = now;
@@ -92,6 +108,16 @@ std::chrono::milliseconds Pause(unsigned long tries)
 	static const unsigned long cPauses[] = { 30, 60, 120, 300 };
 	const unsigned long seconds = cPauses[(tries < 3) ? tries : 3];
 	return std::chrono::milliseconds(seconds * 1000 / Scale());
+}
+
+// "Account: restored" (the step done), "Account: logged on"
+void ShowDone(const SRetry& retry, const char* done)
+{
+	cdstring text = retry.mName;
+	text += ": ";
+	text += done;
+	CStatusWindow::SetIMAPStatusStr(text);
+	timinglog::Write("net", "logon retry", Clock::duration::zero(), std::string(text.c_str()));
 }
 
 void ShowRetry(const SRetry& retry, bool last)
@@ -188,6 +214,54 @@ void CLogonRetry::Schedule(CINETProtocol* proto, const cdstring& name, std::func
 	ShowRetry(sRetries.back(), false);
 }
 
+bool CLogonRetry::StepFailed(CINETProtocol* proto, const SStep& step)
+{
+	const std::chrono::milliseconds total(cTotalSeconds * 1000 / Scale());
+	for (SRetry& retry : sRetries)
+	{
+		if (!retry.mStep || (retry.mProto != proto))
+			continue;
+
+		// Waiting already, or this try's failure counted
+		if (retry.mState != eStepTrying)
+			return false;
+
+		// The last try: its failure shown, the step removed once it is over
+		if (retry.mLast)
+		{
+			retry.mState = eStepEnded;
+			timinglog::Write("net", "logon retry", Clock::duration::zero(),
+				std::string(retry.mName.c_str()) + ": no network, the last try failed");
+			return true;
+		}
+
+		// Again later; may be brought forward again
+		retry.mTries++;
+		retry.mEarly = false;
+		retry.mState = eStepWaiting;
+		retry.mNext = Clock::now() + Pause(retry.mTries);
+		ShowRetry(retry, retry.mNext - retry.mFirst + Pause(retry.mTries + 1) > total);
+		return false;
+	}
+
+	// The first failure
+	SRetry retry;
+	retry.mProto = proto;
+	retry.mName = step.mName;
+	retry.mStart = step.mRetry;
+	retry.mTries = 0;
+	retry.mFirst = Clock::now();
+	retry.mNext = retry.mFirst + Pause(0);
+	retry.mStep = true;
+	retry.mDone = step.mDone;
+	retry.mPending = step.mPending;
+	retry.mRunning = step.mRunning;
+	sRetries.push_back(retry);
+	Counted();
+	ShowRetry(sRetries.back(), false);
+	return false;
+}
+
 void CLogonRetry::Cancel(CINETProtocol* proto)
 {
 	for (std::list<SRetry>::iterator it = sRetries.begin(); it != sRetries.end(); )
@@ -210,6 +284,57 @@ void CLogonRetry::Poll()
 	const std::chrono::milliseconds total(cTotalSeconds * 1000 / Scale());
 	for (std::list<SRetry>::iterator it = sRetries.begin(); it != sRetries.end(); )
 	{
+		// A step
+		if (it->mStep)
+		{
+			// Its account logged off (its start, or its reconnect, does the
+			// step), or nothing left to do (done another way): over
+			if (!it->mProto->IsLoggedOn() || ((it->mState == eStepWaiting) && !it->mPending()))
+			{
+				it = sRetries.erase(it);
+				Counted();
+				continue;
+			}
+
+			// A try over: without a network failure (done), or the last one's
+			// (shown)
+			if (it->mState != eStepWaiting)
+			{
+				if (it->mRunning())
+				{
+					++it;
+					continue;
+				}
+				if (it->mState == eStepTrying)
+					ShowDone(*it, it->mDone.c_str());
+				it = sRetries.erase(it);
+				Counted();
+				continue;
+			}
+			if (now < it->mNext)
+			{
+				++it;
+				continue;
+			}
+
+			// Tried again (one per call): its outcome comes later
+			// (StepFailed, or the try over)
+			it->mLast = (now - it->mFirst + Pause(it->mTries + 1) > total);
+			it->mState = eStepTrying;
+			const std::function<void()> retry_step = it->mStart;
+			timinglog::Write("net", "logon retry", Clock::duration::zero(),
+				std::string(it->mName.c_str()) + (it->mLast ? ": the last try" : ": tried again"));
+			try
+			{
+				retry_step();
+			}
+			catch (...)
+			{
+				CLOG_LOGCATCH(...);
+			}
+			break;
+		}
+
 		// Logged on meanwhile (the user's Logon): done
 		if (it->mProto->IsLoggedOn())
 		{
@@ -250,10 +375,7 @@ void CLogonRetry::Poll()
 		// Logged on, or failed otherwise (shown), or the last: done
 		if (retry.mProto->IsLoggedOn())
 		{
-			cdstring text = retry.mName;
-			text += ": logged on";
-			CStatusWindow::SetIMAPStatusStr(text);
-			timinglog::Write("net", "logon retry", Clock::duration::zero(), std::string(text.c_str()));
+			ShowDone(retry, "logged on");
 			break;
 		}
 		if (last || !network_failed)

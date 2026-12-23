@@ -37,6 +37,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 
 class CStoredAnswer;
@@ -78,6 +79,29 @@ public:
 		cdstring						mErrContext;
 	};
 	typedef std::vector<SCapturedAnswer> CCapturedAnswers;
+
+	// Prepared answers (ASYNC-HARMONIZATION-PLAN.md 10.13, task C8): commands
+	// sent ahead, off the main thread, before the main thread needs them (a
+	// mailbox's opening: SELECT, its SEARCHes, MYRIGHTS), their answers
+	// stored unread.  On the main thread, a command whose text (its tag
+	// aside) equals the next prepared one takes that answer instead of the
+	// network ("answered from storage"): nothing sent, the stored answer
+	// processed as if read from the socket, so that everything the command's
+	// code does after it runs unchanged.  Any other command sent first drops
+	// them all (it goes to the network, as usual).
+	struct SPreparedAnswer
+	{
+		std::string		mCommand;			// its text, without tag and CRLF
+		SCapturedAnswer	mCaptured;			// its answer, ended by an OK
+	};
+	enum EPrepared
+	{
+		ePreparedAll,						// every command answered OK, stored
+		ePreparedRefused,					// one answered NO or BAD: those before it stored, none after sent
+		ePreparedFailed,					// an error (the connection out of step): those before it stored
+		ePreparedLost						// the connection lost on a network failure (CLogonRetry::IsNetworkError):
+											// those before it stored, its alert shown (or held: INETHoldAlerts)
+	};
 
 	enum EINETResponseCode
 	{
@@ -240,6 +264,9 @@ protected:
 	cdstring			mOAuth2NotConnectedText;		// The server's words for "not connected"
 	bool				mAuthInitialClientData;			// Allows initial client data with AUTH
 	bool				mLogonCancelled = false;		// The last logon ended by the user
+	bool				mLogonNoNetwork = false;		// The last logon ended by an OAuth2 token request without network
+	bool				mHoldAlerts = false;			// Alerts held, not shown (INETHoldAlerts)
+	std::function<void()>	mHeldAlert;					// The last alert held
 	bool				mAuthBase64;					// Do Base64 encoding of AUTH data
 	bool				mSTARTTLSAllowed;				// Has STARTTLS capability
 	char*				mLineData;						// Receive line buffer
@@ -295,6 +322,29 @@ protected:
 	void				INETCaptureAnswer(const char* tag, bool idle_end);	// stores the answer arriving
 	std::exception_ptr	INETReplayAnswer(SCapturedAnswer& answer);
 
+	// Prepared answers (task C8): the queue (another thread fills it before
+	// the connection is handed to the main thread, which takes them), and a
+	// main-thread command being collected, not sent yet, until its end shows
+	// whether it is the next prepared one (its text so far, tag included)
+	struct SPreparedAnswers
+	{
+		mutable std::mutex			mLock;
+		std::deque<SPreparedAnswer>	mQueue;
+
+		SPreparedAnswers() {}
+		SPreparedAnswers(const SPreparedAnswers&) {}
+		SPreparedAnswers& operator=(const SPreparedAnswers&) { return *this; }
+	};
+	SPreparedAnswers	mPrepared;
+	bool				mCheckPrepared = false;
+	std::string			mCheckText;
+	bool				mCollectText = false;			// INETCollectText: pieces collected only
+	bool				mCollectLiteral = false;		// one of them needed a literal
+	void				WriteCommandText(const char* data, std::size_t length);	// to the stream, or collected
+	void				INETSendCollected(const char* why);	// the text collected sent, the prepared answers dropped
+	void				TimingPreparedDropped(const char* why) const;	// the drop's timing line
+	bool				INETAnswerPrepared();			// true: answered from storage; false: the text sent
+
 	enum
 	{
 		eQueueNoFlags = 0,
@@ -335,6 +385,31 @@ public:
 	// returned (already handled as a command's failure is: alert, recovery)
 	std::exception_ptr	INETReplayPending();
 
+	// Prepared answers (task C8, see SPreparedAnswer above).  Off the main
+	// thread, the caller holding the protocol's lock: each command sent, its
+	// answer stored if it ended OK; stops at the first that did not (stored:
+	// how many are); never throws.  A network failure: its alert (err_id,
+	// nobad_id: the command's, as when sent on the main thread) shown, or
+	// held.  Then any thread
+	EPrepared		INETPrepareCommands(const std::vector<std::string>& commands, const char* status_id,
+										const char* err_id, const char* nobad_id, std::size_t& stored);
+	bool			INETHasPreparedAnswers() const;
+	void			INETDropPreparedAnswers();		// the session ends, or the connection goes to another use
+
+	// Off the main thread, for a command to prepare: the text a command's
+	// code sends between its start and its end (pieces), collected, nothing
+	// sent nor logged (the same code builds it as when the command is sent,
+	// so both texts match); false: it needs a literal (not preparable), or
+	// failed
+	bool			INETCollectText(const std::function<void()>& pieces, std::string& text);
+
+	// The first prepared answer (a SELECT's): its message count (* n EXISTS)
+	// and whether its tagged line says READ-ONLY; false: none prepared
+	bool			INETPreparedSelectInfo(unsigned long& exists, bool& read_only) const;
+
+	// The next prepared command's text (its tag aside); empty: none waiting
+	std::string		INETNextPreparedCommand() const;
+
 private:
 			void	InitINETClient();
 
@@ -357,6 +432,15 @@ public:
 	virtual void	Abort();								// Program initiated abort
 			bool	LogonWasCancelled() const				// The last logon ended by the user (a dialog cancelled)
 				{ return mLogonCancelled; }
+			bool	LogonFailedWithoutNetwork() const		// The last logon ended by an OAuth2 token request
+				{ return mLogonNoNetwork; }					// without network (its exception does not say it)
+
+	// Alerts held (a connection logged on off the main thread, tasks C1, C8):
+	// an error alert is not shown, the last one is kept instead, to be shown
+	// later on the main thread (INETTakeHeldAlert) or dropped.  The
+	// connection idle (not used by two threads)
+			void	INETHoldAlerts(bool hold);
+			std::function<void()>	INETTakeHeldAlert();	// Empty: none held
 	virtual void	Forceoff();								// Forced close
 			void	GetServerAddress(cdstring& name, tcp_port& port);	// Server and port to connect to
 
@@ -481,6 +565,7 @@ protected:
 	virtual void	INETDisplayError(ExceptionCode err,
 							const char* err_id,
 							const char* nobad_id);					// Handle an error condition
+			void	INETShowAlert(std::function<void()> alert);	// Shown now, or held (INETHoldAlerts)
 
 	virtual void	INETTryRecoverError(CNetworkException& ex,	// Try to recover from the error
 							const char* err_id,

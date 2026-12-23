@@ -757,6 +757,27 @@ void CMailAccountManager::MarkMissedTabs(const cdstring& account)
 	mMissedTabs.insert(account);
 }
 
+void CMailAccountManager::TabMissedWithoutNetwork(CMboxProtocol* proto, const std::function<void()>& show_error)
+{
+	mMissedTabs.insert(proto->GetAccountName());
+
+	// Its tabs still missed added again (those open already are skipped); a
+	// try runs while their connections are being made
+	CLogonRetry::SStep step;
+	step.mName = proto->GetAccountName();
+	step.mName += ", saved tabs";
+	step.mDone = "restored";
+	step.mRetry = [this, proto]()
+	{
+		if (mMissedTabs.erase(proto->GetAccountName()) != 0)
+			RestoreTabsOf(proto);
+	};
+	step.mPending = [this, proto]() { return mMissedTabs.count(proto->GetAccountName()) != 0; };
+	step.mRunning = [proto]() { return CMboxConnector::IsConnecting(proto); };
+	if (CLogonRetry::StepFailed(proto, step))
+		show_error();
+}
+
 void CMailAccountManager::ReconnectedAccount(const cdstring& account)
 {
 	// Nothing missed (the usual reconnect), or gone, or lost again meanwhile

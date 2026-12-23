@@ -225,3 +225,59 @@ on the main thread, while the connection is idle.
 ### Effort
 
 S (half a day with the tests and the live check).
+
+---
+
+## N3. Acting on a message still loading without waiting (task C7)
+
+*From `ASYNC-HARMONIZATION-PLAN.md`, task C7; set aside on 2026-12-22 for
+C8 (the mailbox's opening), which removes the long freezes.*
+
+Since C6 the message list never waits: a row whose message has no envelope
+yet shows "Loading..." and fills in shortly after (about 0.3-0.5 s after a
+scroll stops). Some actions on such a row need the message's envelope at
+once and still get it the old way: they ask the envelope loader and the
+window waits (`CMbox::GetCacheMessage` → `CacheMessage` → the loader's
+`RequestAndWait`, a busy wait: repaints, but no clicks or typing; the busy
+dialog after a few seconds).
+
+### When it is seen
+
+- Clicking a "Loading..." row: its preview waits (0.1-0.5 s, up to about
+  1 s when a batch runs, more on a slow server); `CMailboxTable::
+  PreviewMessage` path in `CMailboxTableCommon.cpp` (around line 232).
+- Arrow keys onto rows not loaded yet: each step may wait so.
+- Reply, forward, opening a message window on such a row: the same wait
+  before the action starts.
+- Flags (mark read, delete) do not need the envelope: no wait from this.
+
+Rare in practice: it needs a click or a key on a row while it still says
+"Loading...".
+
+### Behaviour
+
+- **The preview** (the common case): shows "Loading..." and fills in when
+  the message arrives; the request goes first in the loader's queue
+  (`Request`, not `RequestAndWait`), the preview redrawn on `eRowsFetched`
+  if its message is still the one selected.
+- **The commands** (reply, forward, open, print...): each split into "ask
+  for the message" and "continue when it arrives" (a pending action per
+  window, cancelled if the selection changes or the window closes);
+  started at once when the message is there already.
+
+### Implementation
+
+- The preview: `CMailboxTableCommon` (the preview's message not fully
+  cached: request, show a placeholder, remember the UID; on the views'
+  `eRowsFetched`: preview again if the same UID is still selected).
+- The commands: a small "when cached" helper on `CMbox` (a UID list and a
+  continuation, posted on the main thread after the fetch, dropped if the
+  mailbox closes); the callers in `CMailboxTableCommon` / the message
+  window opening moved to it one by one.
+- Tests: the helper with the loader's fake backend (continuation run once,
+  dropped on close); live: click and arrow onto "Loading..." rows on a
+  large Gmail mailbox, reply on one.
+
+### Effort
+
+S for the preview only (half a day); M for the commands too (2-3 days).

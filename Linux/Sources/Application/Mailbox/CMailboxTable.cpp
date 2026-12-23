@@ -1717,7 +1717,7 @@ bool CMailboxTable::DropData(Atom theFlavor, unsigned char* drag_data, unsigned 
 		{
 			CMbox* mbox = ((CMbox**) drag_data)[0];
 			if (mbox)
-				mTableView->Recycle(mbox);
+				mTableView->RecycleDeferred(mbox);
 		}
 	}
 	else if (theFlavor == CMulberryApp::sFlavorMboxRefList)
@@ -1730,7 +1730,7 @@ bool CMailboxTable::DropData(Atom theFlavor, unsigned char* drag_data, unsigned 
 			CMboxRef* mboxref = ((CMboxRef**) drag_data)[0];
 			CMbox* mbox = mboxref->ResolveMbox();
 			if (mbox)
-				mTableView->Recycle(mbox);
+				mTableView->RecycleDeferred(mbox);
 		}
 	}
 	
