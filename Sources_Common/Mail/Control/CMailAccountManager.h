@@ -312,6 +312,20 @@ private:
 	// auto-creates (its logon done)
 	void ListStartedProtocol(CMboxProtocol* proto);
 
+	// The mail check paused, halted and waited for while it exists (as
+	// StPauseAccountThreads, its run lock not held): a start's install changes
+	// the lists it reads.  Main thread
+	class StPauseCheck
+	{
+	public:
+		explicit StPauseCheck(CMailAccountManager& manager);
+		~StPauseCheck();
+		StPauseCheck(const StPauseCheck&) = delete;
+		StPauseCheck& operator=(const StPauseCheck&) = delete;
+	private:
+		bool					mWasPaused;
+	};
+
 	CMboxProtocolList			mProtos;
 	unsigned long				mProtoCount;
 	cdstrset					mMissedOpenAtLogin;	// accounts whose mailboxes to open at login were missed (main thread)

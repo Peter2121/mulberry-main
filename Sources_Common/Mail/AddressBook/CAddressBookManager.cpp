@@ -25,7 +25,9 @@
 #include "CAddressBookWindow.h"
 #include "CAdbkManagerTable.h"
 #include "CAdbkManagerView.h"
+#include "CAccountStarter.h"
 #include "CAdbkProtocol.h"
+#include "CBackgroundStart.h"
 #include "CLogonRetry.h"
 #include "CAddrLookupProtocol.h"
 #include "CAddressDisplay.h"
@@ -43,6 +45,7 @@
 #include "CTimingLog.h"
 #include "CURL.h"
 #include "C3PaneWindow.h"
+#include "MainThread.h"
 
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 #include "CAddressDisplay.h"
@@ -51,7 +54,10 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
+#include <string>
+#include <vector>
 
 CAddressBookManager* CAddressBookManager::sAddressBookManager = NULL;
 
@@ -131,6 +137,11 @@ void CAddressBookManager::AddProtocol(CAdbkProtocol* proto)
 // Remove an adbk remote protocol
 void CAddressBookManager::RemoveProtocol(CAdbkProtocol* proto)
 {
+	// Its start in the background ended here, while it is whole: the wait for
+	// its thread runs the task queue, which must not happen inside its
+	// destructor (whose own Stop then finds nothing)
+	CAccountStarter::Stop(proto);
+
 	// Broadcast change to all before delete
 	Broadcast_Message(eBroadcast_RemoveAdbkAccount, proto);
 
@@ -372,16 +383,43 @@ void CAddressBookManager::SyncProtos()
 	if (mLocalProto != NULL)
 		StartProtocol(mLocalProto);
 
-	// One without network: tried again later
+	// The others in the background (async plan 9.8, step 1: installed later),
+	// or here (one without network: tried again later); those in the
+	// background timed until the last one ends
+	struct SStarts
+	{
+		std::chrono::steady_clock::time_point	mSince = std::chrono::steady_clock::now();
+		size_t									mCount = 0;
+		size_t									mLeft = 0;
+	};
+	std::shared_ptr<SStarts> starts = std::make_shared<SStarts>();
+	const std::function<void()> ended = [starts]()
+	{
+		if ((starts->mLeft == 0) || (--starts->mLeft != 0) || !timinglog::Enabled())
+			return;
+		timinglog::Write("start", "address books ready", std::chrono::steady_clock::now() - starts->mSince,
+			std::to_string(starts->mCount) + " accounts started in the background, the last one installed or stopped");
+	};
 	for(CAdbkProtocolList::const_iterator iter = started.begin(); iter != started.end(); iter++)
 	{
+		CAdbkProtocol* proto = *iter;
+
+		// Starting already (the preferences changed meanwhile): left to it
+		if (proto->IsStarting())
+			continue;
+
+		// Counted first: its start may end at once (its part before failing)
+		starts->mCount++;
+		starts->mLeft++;
+		if (StartInBackground(proto, ended))
+			continue;
+		starts->mCount--;
+		starts->mLeft--;
+
 		CLogonRetry::StAttempt attempt;
-		StartProtocol(*iter);
-		if (!(*iter)->IsLoggedOn() && attempt.NetworkFailed())
-		{
-			CAdbkProtocol* proto = *iter;
+		StartProtocol(proto);
+		if (!proto->IsLoggedOn() && attempt.NetworkFailed())
 			CLogonRetry::Schedule(proto, proto->GetAccountName(), [this, proto]() { StartProtocol(proto); });
-		}
 	}
 }
 
@@ -435,6 +473,22 @@ void CAddressBookManager::StartProtocol(CAdbkProtocol* proto, bool silent)
 	if (proto->IsLoggedOn())
 		return;
 
+	const std::string account = timinglog::Enabled() ?
+		std::string("account \"") + proto->GetAccountName().c_str() + "\"" : std::string();
+
+	// Being started in the background (async plan 9.8, step 1): its start
+	// waited for (dialogs and tasks run, the busy dialog after a delay, its
+	// Cancel stopping the logon), then installed here
+	if (proto->IsStarting())
+	{
+		timinglog::Scope timing("start", "address book start waited");
+		CAccountStarter::Wait(proto);
+		if (timinglog::Enabled())
+			timing.SetDetails(account + (proto->IsLoggedOn() ? ": logged on" :
+										 proto->IsStarting() ? ": still starting (accounts being replaced)" : ": not logged on"));
+		return;
+	}
+
 	// Check for a non-disconnectable proto when disconnected
 	if (!CConnectionManager::sConnectionManager.IsConnected() &&
 		!proto->IsOffline() && !proto->CanDisconnect())
@@ -443,8 +497,6 @@ void CAddressBookManager::StartProtocol(CAdbkProtocol* proto, bool silent)
 	try
 	{
 		// Open protocol and get adbks
-		const std::string account = timinglog::Enabled() ?
-			std::string("account \"") + proto->GetAccountName().c_str() + "\"" : std::string();
 		bool begun = false;
 		{
 			timinglog::Scope timing("start", "address book logon");
@@ -455,11 +507,7 @@ void CAddressBookManager::StartProtocol(CAdbkProtocol* proto, bool silent)
 			timing.SetDetails(account + (begun ? ": logged on" : ": not logged on"));
 		}
 		if (begun)
-		{
-			timinglog::Scope timing("start", "address book list");
-			timing.SetDetails(account);
-			proto->LoadList();
-		}
+			ListStartedProtocol(proto);
 	}
 	catch (...)
 	{
@@ -471,6 +519,48 @@ void CAddressBookManager::StartProtocol(CAdbkProtocol* proto, bool silent)
 			throw;
 		}
 	}
+}
+
+// A start's last part: its list (its address books to open at start opened)
+void CAddressBookManager::ListStartedProtocol(CAdbkProtocol* proto)
+{
+	timinglog::Scope timing("start", "address book list");
+	if (timinglog::Enabled())
+		timing.SetDetails(std::string("account \"") + proto->GetAccountName().c_str() + "\"");
+	proto->LoadList();
+}
+
+bool CAddressBookManager::StartInBackground(CAdbkProtocol* proto, std::function<void()> ended)
+{
+	if (!mulberry::async::InMainThread())
+		return false;
+	if (proto->IsStarting())
+		return true;
+	if (proto->IsLoggedOn())
+		return false;
+
+	// A CardDAV account, connected and online: a local or OS one's start is
+	// local work, IMSP and ACAP ones stay as they were, a disconnected one has
+	// no network, one not allowed to open (admin) does nothing
+	if ((proto->GetAccountType() != CINETAccount::eCardDAVAdbk) ||
+		(proto == mLocalProto) || (proto == mOSProto) ||
+		!CConnectionManager::sConnectionManager.IsConnected() ||
+		proto->IsOffline() || proto->IsDisconnected() || !proto->IsOpenAllowed())
+		return false;
+
+	CBackgroundStart::SParts parts;
+	parts.mKind = "address book";
+	parts.mInstall = [this, proto]() { ListStartedProtocol(proto); };
+
+	// Tried again: in the background, or here (offline, disconnected
+	// meanwhile), as before
+	parts.mRetry = [this, proto]()
+	{
+		if (!StartInBackground(proto))
+			StartProtocol(proto);
+	};
+	parts.mDone = std::move(ended);
+	return CBackgroundStart::Start(proto, std::move(parts));
 }
 
 // Update remote protocol
@@ -1305,6 +1395,10 @@ void CAddressBookManager::ExtractCaptureAddress(const CMessage& msg, CAddressLis
 
 void CAddressBookManager::GoOffline(bool force, bool sync, bool fast)
 {
+	// The accounts starting in the background stopped: each one's connection
+	// is switched below (async plan 9.8, step 1)
+	CAccountStarter::Stop(std::vector<const CINETProtocol*>(mProtos.begin(), mProtos.end()));
+
 	// Do sync of auto sync address books if not being forced off
 	if (!force && sync)
 		DoOfflineSync(fast);
@@ -1356,6 +1450,10 @@ void CAddressBookManager::DoOfflineSync(bool fast)
 
 void CAddressBookManager::GoOnline(bool sync)
 {
+	// The accounts starting in the background stopped: each one's connection
+	// is switched below, and the starts are done here (async plan 9.8, step 1)
+	CAccountStarter::Stop(std::vector<const CINETProtocol*>(mProtos.begin(), mProtos.end()));
+
 	// Go online on each protocol
 	for(CAdbkProtocolList::iterator iter = mProtos.begin(); iter != mProtos.end(); iter++)
 	{

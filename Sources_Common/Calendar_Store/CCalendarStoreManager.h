@@ -27,6 +27,7 @@
 #include "CBroadcaster.h"
 
 #include <atomic>
+#include <functional>
 
 #include "CCalendarProtocol.h"
 
@@ -82,6 +83,8 @@ public:
 	void SyncAccounts();	// Sync account changes
 	void HaltCheck()		// Stop the calendar check in progress soon
 		{ mHaltCheck = true; }
+	void ClearHalt()		// A check begins (its thread, its run lock held): halts asked before it are over
+		{ mHaltCheck = false; }
 
 	void AddProtocol(CCalendarProtocol* proto);				// Add a new calendar remote protocol
 	void RemoveProtocol(CCalendarProtocol* proto);			// Remove an calendar remote protocol
@@ -95,7 +98,9 @@ public:
 	unsigned long GetProtocolCount() const					// Number of protocols
 		{ return mProtoCount; }
 
-	void StartProtocol(CCalendarProtocol* proto, bool silent = true);	// Start protocol
+	// Start protocol (here, on the main thread); one starting in the
+	// background: its start waited for and installed here
+	void StartProtocol(CCalendarProtocol* proto, bool silent = true);
 	void UpdateProtocol(CCalendarProtocol* proto);						// Update protocol
 	void StopProtocol(CCalendarProtocol* proto);						// Stop protocol
 
@@ -184,6 +189,34 @@ public:
 	void	Resume();
 
 protected:	
+	// The calendar check paused, halted and waited for while it exists (as
+	// StPauseAccountThreads, its run lock not held): a start's install changes
+	// the subscribed calendars the check reads on its thread.  Main thread
+	class StPauseCheck
+	{
+	public:
+		explicit StPauseCheck(CCalendarStoreManager& manager);
+		~StPauseCheck();
+		StPauseCheck(const StPauseCheck&) = delete;
+		StPauseCheck& operator=(const StPauseCheck&) = delete;
+	private:
+		bool					mWasPaused;
+	};
+
+	// A calendar account started in the background (async plan 9.8, step 1):
+	// a CalDAV or WebDAV one, connected and online; its open and logon on a
+	// thread of its own (CBackgroundStart), then installed on the main thread
+	// when it is free, the calendar check paused (its list and its subscribed
+	// calendars synchronised: ListStartedProtocol); a failure for a network
+	// reason tried again later, in the background.  False: not handed over (a
+	// local or web calendar, offline, disconnected), to be started here.
+	// ended: called once when it is installed or stopped.  Main thread
+	bool StartInBackground(CCalendarProtocol* proto, std::function<void()> ended = std::function<void()>());
+
+	// A start's last part, here or in the background: its list, its
+	// subscribed calendars synchronised
+	void ListStartedProtocol(CCalendarProtocol* proto);
+
 	CCalendarProtocol*			mLocalProto;
 	CCalendarProtocol*			mWebProto;
 	CCalendarProtocolList		mProtos;

@@ -22,7 +22,7 @@
 #include "MainThread.h"
 
 #include "CAccountStarter.h"
-#include "CServerLogons.h"
+#include "CBackgroundStart.h"
 
 #include "CActionManager.h"
 #include "CAdminLock.h"
@@ -753,30 +753,28 @@ void CMailAccountManager::ListStartedProtocol(CMboxProtocol* proto)
 	}
 }
 
-namespace
+// The mail check paused, halted and waited for while it exists, as
+// StPauseAccountThreads does: a start's install changes the account's lists,
+// which the check reads on its thread (async plan 9.8, step 1)
+CMailAccountManager::StPauseCheck::StPauseCheck(CMailAccountManager& manager)
+	: mWasPaused(CMailCheckThread::Pause(true))
 {
-
-// A mail account's start in the background: what its connect found, for its
-// install.  Written on the main thread before the connect, and by its thread
-// before its work is over; read on the main thread after it
-struct SMailStart
-{
-	bool							mDoOpen = false;		// BeginINETBefore: to be opened
-	CMulberryApp::EINETConnected	mConnected = CMulberryApp::eINETLogonFailed;
-	bool							mNetworkFailed = false;	// failed for a network reason
-	bool							mNoErrorAlert = false;	// as before the start (an abort changes it)
-	CMboxProtocol::SListPlan		mPlan;					// what its install will list (step 5)
-	bool							mListOutOfStep = false;	// its list's preparation put the connection out of step
-	bool							mListLost = false;		// its list's preparation lost the connection (network)
-};
-
-// "account \"Name\"" for the timing log (empty when it is off)
-std::string TimingAccount(const cdstring& name)
-{
-	return timinglog::Enabled() ? std::string("account \"") + name.c_str() + "\"" : std::string();
+	// Halted (a check running stops soon), then waited for until its run lock
+	// is free; not held: a check thread waiting for it would give up after 30
+	// s and check no more (its thread tests the pause again under the lock).
+	// The wait runs the task queue (WaitRunningTasks)
+	manager.HaltCheck();
+	CMailControl::WaitRunningTasks([]()
+	{
+		const cdmutex& lock = CMailCheckThread::RunLock();
+		return !lock.is_locked() || lock.is_locked_by_current_thread();
+	});
 }
 
-} // namespace
+CMailAccountManager::StPauseCheck::~StPauseCheck()
+{
+	CMailCheckThread::Pause(mWasPaused);
+}
 
 bool CMailAccountManager::StartInBackground(CMboxProtocol* proto, std::function<void()> ended)
 {
@@ -797,228 +795,68 @@ bool CMailAccountManager::StartInBackground(CMboxProtocol* proto, std::function<
 		proto->NeedsReconnect())
 		return false;
 
+	// What its install will list (step 5): planned on the main thread, its
+	// commands sent ahead on its thread
+	const std::shared_ptr<CMboxProtocol::SListPlan> plan = std::make_shared<CMboxProtocol::SListPlan>();
 	const cdstring name = proto->GetAccountName();
-	std::shared_ptr<SMailStart> state = std::make_shared<SMailStart>();
-	CAccountStarter::SStart start;
-	start.mServer = CServerLogons::Key(proto->GetAccount()->GetServerIP().c_str());
-
-	// Main thread, before its connect: closed if its server changed; its
-	// error alerts held (one is shown at its install, or by the last retry)
-	start.mBefore = [proto, state]()
+	CBackgroundStart::SParts parts;
+	parts.mKind = "account";
+	parts.mBefore = [proto, plan]() { *plan = proto->ListPlan(); };
+	parts.mPrepare = [proto, plan, name](std::stop_token stop)
 	{
-		state->mDoOpen = CMulberryApp::sApp->BeginINETBefore(proto);
-		state->mNoErrorAlert = proto->GetNoErrorAlert();
-		state->mPlan = proto->ListPlan();
-		state->mListOutOfStep = false;
-		state->mListLost = false;
-		proto->HoldErrorAlerts(true);
-	};
-
-	// Its thread: open and logon (BeginINETConnect), nothing else changed
-	start.mConnect = [proto, state, name](std::stop_token stop)
-	{
-		// Open and logon
-		{
-			timinglog::Scope timing("start", "account logon (background)");
-			state->mConnected = CMulberryApp::BeginINETConnect(proto, state->mDoOpen, &state->mNetworkFailed);
-			if (timinglog::Enabled())
-			{
-				const char* outcome = "logged on";
-				switch (state->mConnected)
-				{
-				case CMulberryApp::eINETOpenFailed:
-					outcome = state->mNetworkFailed ? "not opened, no network" : "not opened";
-					break;
-				case CMulberryApp::eINETNotOpened:
-					outcome = "not opened (not allowed)";
-					break;
-				case CMulberryApp::eINETLoggedOnAlready:
-					outcome = "logged on already";
-					break;
-				case CMulberryApp::eINETLogonNotAllowed:
-					outcome = "logon not allowed";
-					break;
-				case CMulberryApp::eINETLogonFailed:
-					outcome = state->mNetworkFailed ? "logon failed, no network" :
-							  proto->LogonWasCancelled() ? "logon cancelled" : "logon failed";
-					break;
-				case CMulberryApp::eINETConnectionLoggedOn:
-					break;
-				}
-				timing.SetDetails(TimingAccount(name) + ": " + outcome);
-			}
-		}
-
-		// Its list's commands sent ahead, their answers stored for its
-		// install (async plan 9.7, step 5); a network failure: as its logon's
-		if ((state->mConnected != CMulberryApp::eINETConnectionLoggedOn) || stop.stop_requested())
-			return;
 		timinglog::Scope timing("start", "account list prepared (background)");
 		std::size_t stored = 0;
-		const CMboxProtocol::EListPrepared prepared = proto->PrepareList(state->mPlan, stop, stored);
-		switch (prepared)
-		{
-		case CMboxProtocol::eListPrepared:
-		case CMboxProtocol::eListNotPrepared:
-			break;
-		case CMboxProtocol::eListLost:
-			state->mConnected = CMulberryApp::eINETLogonFailed;
-			state->mNetworkFailed = true;
-			state->mListLost = true;
-			break;
-		case CMboxProtocol::eListFailed:
-			state->mListOutOfStep = true;
-			break;
-		}
+		const CMboxProtocol::EListPrepared prepared = proto->PrepareList(*plan, stop, stored);
 		if (timinglog::Enabled())
-			timing.SetDetails(TimingAccount(name) + ": " + std::to_string(stored) + " answers stored" +
+			timing.SetDetails(std::string("account \"") + name.c_str() + "\": " + std::to_string(stored) + " answers stored" +
 				((prepared == CMboxProtocol::eListLost) ? ", connection lost (network)" :
 				 (prepared == CMboxProtocol::eListFailed) ? ", failed (out of step)" : ""));
+		return (prepared == CMboxProtocol::eListLost) ? CBackgroundStart::eLost :
+				(prepared == CMboxProtocol::eListFailed) ? CBackgroundStart::eOutOfStep : CBackgroundStart::ePrepared;
 	};
 
-	// Any thread, when stopped while it connects
-	start.mAbort = [proto]() { proto->Abort(true, false); };
-
-	// Main thread, a connect not installed (stopped, suspended): its
-	// connection closed, its alerts dropped, as before the start
-	start.mClose = [proto, state]()
+	// Its install with the mail check paused: its list answered from storage
+	// (what was prepared), what it did not take dropped
+	parts.mGuarded = [this](const std::function<void()>& install)
 	{
-		proto->TakeHeldErrorAlert();
-		proto->HoldErrorAlerts(false);
-		try
-		{
-			proto->Close();
-		}
-		catch (...)
-		{
-			CLOG_LOGCATCH(...);
-		}
-		proto->SetNoErrorAlert(state->mNoErrorAlert);
+		StPauseCheck pause(*this);
+		install();
+	};
+	parts.mInstall = [this, proto]()
+	{
+		ListStartedProtocol(proto);
+		proto->DropPreparedAnswers("not taken by the account's install");
+	};
+	parts.mStartHere = [this, proto]() { StartProtocol(proto); };
+
+	// The openings that waited for it (its saved tabs, a preview, a window):
+	// logged on and prepared now, in their order, before those that follow;
+	// or not opened
+	parts.mEnded = [proto]() { CMboxConnector::StartEnded(proto); };
+
+	// Logged on: its mailboxes to open at login and its saved tabs missed by
+	// the 3-pane's restore, a mail check
+	parts.mStarted = [this, proto]()
+	{
+		StartedProtocol(proto);
+		ForceMailCheck();
 	};
 
-	// Main thread: stopped for good (logged off, removed, offline, quitting)
-	start.mStopped = [proto, name, ended]()
+	// Tried again: in the background, or here (offline, disconnected
+	// meanwhile), as before
+	parts.mRetry = [this, proto]()
 	{
-		proto->SetStarting(false);
-
-		// The openings that waited for it: not opened
-		CMboxConnector::StartEnded(proto);
-		if (timinglog::Enabled())
-			timinglog::Write("start", "account start stopped", std::chrono::steady_clock::duration::zero(), TimingAccount(name));
-		if (ended)
-			ended();
-	};
-
-	// Main thread, when it is free (or for a command waiting for it): the
-	// account installed, then what follows a start; a failure tried again
-	// later (network) or shown
-	start.mInstall = [this, proto, state, name, ended]()
-	{
-		proto->SetStarting(false);
-		struct StEnded
+		if (!StartInBackground(proto))
 		{
-			const std::function<void()>& mEnded;
-			~StEnded() { if (mEnded) mEnded(); }
-		} tell_ended{ended};
-
-		// The alert held by its logon (taken before the hold ends, which drops it)
-		const std::function<void()> alert = proto->TakeHeldErrorAlert();
-		proto->HoldErrorAlerts(false);
-		const bool cancelled = proto->LogonWasCancelled();
-
-		{
-			timinglog::Scope timing("start", "account installed");
-			timing.SetDetails(TimingAccount(name) + ": failed");
-			try
-			{
-				// Its list's preparation lost the connection, or put it out of
-				// step: closed (a try again opens a new one); out of step, the
-				// start done here, as before (its errors shown as usual)
-				if (state->mListLost || state->mListOutOfStep)
-				{
-					try
-					{
-						proto->Close();
-					}
-					catch (...)
-					{
-						CLOG_LOGCATCH(...);
-					}
-				}
-				if (state->mListOutOfStep)
-					StartProtocol(proto);
-
-				// Its list answered from storage (what was prepared)
-				else if (CMulberryApp::sApp->BeginINETAfter(proto, state->mDoOpen, state->mConnected))
-					ListStartedProtocol(proto);
-			}
-			catch (...)
-			{
-				CLOG_LOGCATCH(...);
-			}
-
-			// What it prepared and the install did not take (not expected)
-			proto->DropPreparedAnswers("not taken by the account's install");
-			if (timinglog::Enabled())
-				timing.SetDetails(TimingAccount(name) + (proto->IsLoggedOn() ? ": logged on" :
-					state->mNetworkFailed ? ": no network, tried again later" :
-					cancelled ? ": cancelled" : ": not logged on") +
-					(state->mListOutOfStep ? " (started again here: its list's preparation failed)" : ""));
-		}
-
-		// The openings that waited for it (its saved tabs, a preview, a
-		// window): logged on and prepared now, in their order, before those
-		// that follow; or not opened
-		CMboxConnector::StartEnded(proto);
-
-		// Logged on: its mailboxes to open at login and its saved tabs
-		// missed by the 3-pane's restore, a mail check
-		if (proto->IsLoggedOn())
-		{
+			StartProtocol(proto);
 			StartedProtocol(proto);
-			ForceMailCheck();
-			return;
 		}
-
-		// No network: tried again later, in the background; the last try's
-		// failure shown
-		if (state->mNetworkFailed)
-		{
-			CLogonRetry::SStep retry;
-			retry.mName = name;
-			retry.mDone = "logged on";
-			retry.mRetry = [this, proto]()
-			{
-				if (!StartInBackground(proto))
-				{
-					// Not to be started in the background any more (offline,
-					// disconnected meanwhile): here, as before
-					StartProtocol(proto);
-					StartedProtocol(proto);
-				}
-			};
-			retry.mPending = [proto]() { return !proto->IsLoggedOn(); };
-			retry.mRunning = [proto]() { return proto->IsStarting(); };
-			if (CLogonRetry::StartFailed(proto, retry) && alert)
-				alert();
-			return;
-		}
-
-		// Another failure: its alert, unless the user cancelled (started again
-		// here: shown by that start)
-		if (alert && !cancelled && !state->mListOutOfStep)
-			alert();
 	};
+	parts.mDone = std::move(ended);
 
 	// (Its saved tabs skipped by the 3-pane's restore while it starts are
 	// marked missed there, and restored by StartedProtocol at its install)
-	proto->SetStarting(true);
-	if (!CAccountStarter::Start(proto, std::move(start)))
-	{
-		proto->SetStarting(false);
-		return false;
-	}
-	return true;
+	return CBackgroundStart::Start(proto, std::move(parts));
 }
 
 // The 3-pane tabs of this account saved at the last quit, restored after a

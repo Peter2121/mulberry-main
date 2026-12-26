@@ -19,6 +19,7 @@
 
 #include "CAdbkProtocol.h"
 
+#include "CAccountStarter.h"
 #include "CACAPClient.h"
 #include "CActionManager.h"
 #include "CAdbkClient.h"
@@ -195,6 +196,10 @@ CAdbkProtocol::CAdbkProtocol(const CAdbkProtocol& copy, bool force_local, bool f
 // Default destructor
 CAdbkProtocol::~CAdbkProtocol()
 {
+	// Its start in the background ended (its thread uses it; done before by
+	// its manager's RemoveProtocol, outside a destructor)
+	CAccountStarter::Stop(this);
+
 	// Clear nodes first to ensure any active nodes write themselves out before the
 	// client is deleted
 	mStoreRoot.Clear();
@@ -515,6 +520,11 @@ void CAdbkProtocol::LogonConnection()
 // Logoff from protocol server
 void CAdbkProtocol::Logoff()
 {
+	// Its start in the background stopped first (async plan 9.8, step 1: its
+	// thread aborted and waited for, its connection closed: it was not logged
+	// on), outside the lock
+	CAccountStarter::Stop(this);
+
 	// Must block
 	cdmutex::lock_cdmutex _lock(_mutex);
 

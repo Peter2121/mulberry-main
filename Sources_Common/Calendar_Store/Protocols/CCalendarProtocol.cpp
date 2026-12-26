@@ -23,6 +23,7 @@
 
 #include "CCalendarProtocol.h"
 
+#include "CAccountStarter.h"
 #include "CCalDAVCalendarClient.h"
 #include "CCalendarClient.h"
 #include "CCalendarRecord.h"
@@ -188,6 +189,10 @@ CCalendarProtocol::CCalendarProtocol(const CCalendarProtocol& copy, bool force_l
 
 CCalendarProtocol::~CCalendarProtocol()
 {
+	// Its start in the background ended (its thread uses it; done before by
+	// its manager's RemoveProtocol, outside a destructor)
+	CAccountStarter::Stop(this);
+
 	// Clear nodes first to ensure any active nodes write themselves out before the
 	// client is deleted
 	mStoreRoot.Clear();
@@ -488,6 +493,11 @@ void CCalendarProtocol::LogonConnection()
 // Logoff server
 void CCalendarProtocol::Logoff()
 {
+	// Its start in the background stopped first (async plan 9.8, step 1: its
+	// thread aborted and waited for, its connection closed: it was not logged
+	// on), outside the lock
+	CAccountStarter::Stop(this);
+
 	// Must block
 	cdmutex::lock_cdmutex _lock(_mutex);
 

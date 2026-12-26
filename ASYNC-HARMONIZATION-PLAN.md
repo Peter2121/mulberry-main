@@ -1161,6 +1161,94 @@ Section 9's tasks (9.4) for mail:
 
 Left: the calendars and address books (their own analysis, next), then B9.
 
+### 9.8 Calendars and address books (2026-12-26)
+
+#### Where their start's time goes (timing log, 2026-12-26 22:30)
+
+| Part | Main thread | What |
+|---|---|---|
+| Address books: logons | 1.0 s | OPTIONS/PROPFIND discovery (Flytrace 0.38 s, GMail 0.63 s) |
+| Address books: lists | 0.1 s | one PROPFIND each |
+| Calendars: logons | 1.1 s | the same discovery (Flytrace 0.51 s, GMail 0.56 s) |
+| Calendars: "list" | 3.4 s | a PROPFIND, then `SyncList`: each subscribed calendar activated, read from its cache and synchronised with its server (`REPORT` sync-collection each: Flytrace 9, GMail 6), merged, cached |
+| The 3-pane's address book | 1.0 s | its contacts read (`REPORT` 0.76 s), parsed |
+
+The mail installs waited 0.6 s for the calendars.
+
+#### Findings
+
+- `CAccountStarter` is generic, and the address book and calendar logons
+  were split in 9.7 step 2 (their `LogonConnection`): reusable as is, with
+  the free queue, held alerts, `ThreadStop`, the retries and the "starting"
+  rules.
+- **Calendar data on the main thread only:** the iCalendar library
+  registers each calendar in an unlocked global map (`CICalendar::
+  sICalendars`) and parses with a shared timezone calendar.  The sync code
+  changes the calendar between its requests (merges, uploads of offline
+  edits).  So a calendar's server sync must be split: its network part
+  (what changed: sync-collection; the changed components' raw text:
+  multiget) on a thread, its apply part (parse, merge, cache, broadcasts) on
+  the main thread.
+- **Existing race:** the calendar check thread (`CCalendarCheckThread` →
+  `CheckAllSubscribedCalendars` → `SyncFromServer`) changes the displayed
+  calendars, creates iCalendar objects and broadcasts from its thread.  The
+  sync split fixes it (the check uses the network part, hands the apply part
+  to the main thread).
+- **Found with step 1:** a start's install changes the lists a check thread
+  reads (mail: the accounts' hierarchies, which the mail check resolves its
+  mailboxes through; calendars: the subscribed calendars list the calendar
+  check walks).  Until 9.7 every start ran inside `SyncAccounts`, the checks
+  paused.  The calendar check never read its halt flag.
+
+#### Steps
+
+1. Calendar and address book logons in the background (`CAccountStarter`),
+   the "starting" rules for their protocols; the install (list, calendars'
+   sync) on the main thread, its check paused; the same pause for the mail
+   install.  About 2 s.
+2. The calendar sync split (network / apply): at start, each calendar shown
+   from its cache at once, its server sync in the background; the periodic
+   check the same way (the race fixed); a calendar with offline edits still
+   synchronised whole on the main thread.  About 3.4 s.
+3. The lists (the calendar and address book PROPFINDs) fetched on the
+   logon's thread, parsed at the install.  About 0.5 s.
+4. The 3-pane's address book: its contacts read in the background (network
+   on a thread, vCard parsing on the main thread), as C4's loader.  About
+   1 s.
+
+#### Implementation, step 1 (2026-12-26)
+
+- **`CBackgroundStart`** (`Mail/Control`): the generic part of 9.7's mail
+  start (its logon on a thread, alerts held, the install when the main
+  thread is free, stop and close, retries through `CLogonRetry::
+  StartFailed`, timing lines `<kind> logon (background)`, `<kind>
+  installed`, `<kind> start stopped`), with each manager's parts: before,
+  prepare (mail: its list), guarded (the install inside a check's pause),
+  install, start here (mail's list out of step), ended (mail: the
+  connector), started, retry, done.  Mail's `StartInBackground` rewritten on
+  it, unchanged in behaviour.
+- **Calendars** (`CCalendarStoreManager::StartInBackground`): CalDAV and
+  WebDAV accounts, connected and online; local calendars and web calendar
+  subscriptions (their redirects may rewrite their account) as before.
+  Install: `ListStartedProtocol` (`LoadList`, `SyncList`) with the calendar
+  check paused.  `StartProtocol` waits for a start; `RemoveProtocol`, the
+  protocol's `Logoff` (before its lock) and destructor stop it; going offline
+  and online stop them all.  Timing: `calendar logon (background)`,
+  `calendar installed`, `calendar start waited`, `calendars ready`.
+- **Address books** (`CAddressBookManager::StartInBackground`): CardDAV
+  accounts; local, OS, IMSP and ACAP ones as before.  Install:
+  `ListStartedProtocol` (`LoadList`, its `SyncList` opening the address
+  book to open at start: the 3-pane's contacts load at that install).  The
+  same rules; timing `address book ...`, `address books ready`.
+- **The checks paused during an install** (`StPauseCheck`, mail and
+  calendars): paused, halted, waited for until their run lock is free (not
+  held: a check thread waiting for it would give up after 30 s and check no
+  more), as `StPauseAccountThreads`; the calendar check now honours its halt
+  flag (tested before each calendar, cleared when a check begins, under its
+  run lock before the pause is tested).
+- Built clean; `gmake check` 20 suites passed.  `tmp/LIVE-TESTS.md` section
+  AE.
+
 ## 10. Message lists loaded in the background
 
 *Added 2026-12-13, on branch `async-harmonization`. Not started.*

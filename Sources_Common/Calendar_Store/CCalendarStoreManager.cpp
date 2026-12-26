@@ -23,7 +23,9 @@
 
 #include "CCalendarStoreManager.h"
 
+#include "CAccountStarter.h"
 #include "CAdminLock.h"
+#include "CBackgroundStart.h"
 #include "CLogonRetry.h"
 #include "CCalendarCheckThread.h"
 #include "CCalendarStoreTable.h"
@@ -45,9 +47,13 @@
 #include "C3PaneWindow.h"
 
 #include "cdmutexprotect.h"
+#include "MainThread.h"
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
+#include <string>
+#include <vector>
 
 using namespace calstore; 
 
@@ -140,6 +146,11 @@ void CCalendarStoreManager::AddProtocol(CCalendarProtocol* proto)
 // Remove an Calendar remote protocol
 void CCalendarStoreManager::RemoveProtocol(CCalendarProtocol* proto)
 {
+	// Its start in the background ended here, while it is whole: the wait for
+	// its thread runs the task queue, which must not happen inside its
+	// destructor (whose own Stop then finds nothing)
+	CAccountStarter::Stop(proto);
+
 	// Broadcast change to all before delete
 	Broadcast_Message(eBroadcast_RemoveCalendarAccount, proto);
 
@@ -326,18 +337,45 @@ void CCalendarStoreManager::SyncAccounts()
 	if (mLocalProto != NULL)
 		StartProtocol(mLocalProto);
 
-	// One without network: tried again later
+	// The others in the background (async plan 9.8, step 1: installed later,
+	// the calendar check paused then), or here (one without network: tried
+	// again later); those in the background timed until the last one ends
 	if (mWebProto != NULL)
 		started.insert(started.begin(), mWebProto);
+	struct SStarts
+	{
+		std::chrono::steady_clock::time_point	mSince = std::chrono::steady_clock::now();
+		size_t									mCount = 0;
+		size_t									mLeft = 0;
+	};
+	std::shared_ptr<SStarts> starts = std::make_shared<SStarts>();
+	const std::function<void()> ended = [starts]()
+	{
+		if ((starts->mLeft == 0) || (--starts->mLeft != 0) || !timinglog::Enabled())
+			return;
+		timinglog::Write("start", "calendars ready", std::chrono::steady_clock::now() - starts->mSince,
+			std::to_string(starts->mCount) + " accounts started in the background, the last one installed or stopped");
+	};
 	for(CCalendarProtocolList::const_iterator iter = started.begin(); iter != started.end(); iter++)
 	{
+		CCalendarProtocol* proto = *iter;
+
+		// Starting already (the preferences changed meanwhile): left to it
+		if (proto->IsStarting())
+			continue;
+
+		// Counted first: its start may end at once (its part before failing)
+		starts->mCount++;
+		starts->mLeft++;
+		if (StartInBackground(proto, ended))
+			continue;
+		starts->mCount--;
+		starts->mLeft--;
+
 		CLogonRetry::StAttempt attempt;
-		StartProtocol(*iter);
-		if (!(*iter)->IsLoggedOn() && attempt.NetworkFailed())
-		{
-			CCalendarProtocol* proto = *iter;
+		StartProtocol(proto);
+		if (!proto->IsLoggedOn() && attempt.NetworkFailed())
 			CLogonRetry::Schedule(proto, proto->GetAccountName(), [this, proto]() { StartProtocol(proto); });
-		}
 	}
 
 	// Make sure 3-pane is told to re-instate previously open calendars
@@ -358,6 +396,22 @@ void CCalendarStoreManager::StartProtocol(CCalendarProtocol* proto, bool silent)
 	if (proto->IsLoggedOn())
 		return;
 
+	const std::string account = timinglog::Enabled() ?
+		std::string("account \"") + proto->GetAccountName().c_str() + "\"" : std::string();
+
+	// Being started in the background (async plan 9.8, step 1): its start
+	// waited for (dialogs and tasks run, the busy dialog after a delay, its
+	// Cancel stopping the logon), then installed here
+	if (proto->IsStarting())
+	{
+		timinglog::Scope timing("start", "calendar start waited");
+		CAccountStarter::Wait(proto);
+		if (timinglog::Enabled())
+			timing.SetDetails(account + (proto->IsLoggedOn() ? ": logged on" :
+										 proto->IsStarting() ? ": still starting (accounts being replaced)" : ": not logged on"));
+		return;
+	}
+
 	// Check for a non-disconnectable proto when disconnected
 	if (!CConnectionManager::sConnectionManager.IsConnected() &&
 		!proto->IsOffline() && !proto->CanDisconnect())
@@ -366,8 +420,6 @@ void CCalendarStoreManager::StartProtocol(CCalendarProtocol* proto, bool silent)
 	try
 	{
 		// Open protocol and get Calendars
-		const std::string account = timinglog::Enabled() ?
-			std::string("account \"") + proto->GetAccountName().c_str() + "\"" : std::string();
 		bool begun = false;
 		{
 			timinglog::Scope timing("start", "calendar logon");
@@ -378,12 +430,7 @@ void CCalendarStoreManager::StartProtocol(CCalendarProtocol* proto, bool silent)
 			timing.SetDetails(account + (begun ? ": logged on" : ": not logged on"));
 		}
 		if (begun)
-		{
-			timinglog::Scope timing("start", "calendar list");
-			timing.SetDetails(account);
-			proto->LoadList();
-			proto->SyncList();
-		}
+			ListStartedProtocol(proto);
 	}
 	catch (...)
 	{
@@ -395,6 +442,82 @@ void CCalendarStoreManager::StartProtocol(CCalendarProtocol* proto, bool silent)
 			throw;
 		}
 	}
+}
+
+// A start's last part: its list, its subscribed calendars synchronised
+void CCalendarStoreManager::ListStartedProtocol(CCalendarProtocol* proto)
+{
+	timinglog::Scope timing("start", "calendar list");
+	if (timinglog::Enabled())
+		timing.SetDetails(std::string("account \"") + proto->GetAccountName().c_str() + "\"");
+	proto->LoadList();
+	proto->SyncList();
+}
+
+// The calendar check paused, halted and waited for while it exists, as
+// StPauseAccountThreads does: a start's install changes the subscribed
+// calendars, which the check reads on its thread (async plan 9.8, step 1)
+CCalendarStoreManager::StPauseCheck::StPauseCheck(CCalendarStoreManager& manager)
+	: mWasPaused(CCalendarCheckThread::Pause(true))
+{
+	// Halted (a check running stops soon), then waited for until its run lock
+	// is free; not held: a check thread waiting for it would give up after 30
+	// s and check no more (its thread tests the pause again under the lock).
+	// The wait runs the task queue (WaitRunningTasks)
+	manager.HaltCheck();
+	CMailControl::WaitRunningTasks([]()
+	{
+		const cdmutex& lock = CCalendarCheckThread::RunLock();
+		return !lock.is_locked() || lock.is_locked_by_current_thread();
+	});
+}
+
+CCalendarStoreManager::StPauseCheck::~StPauseCheck()
+{
+	CCalendarCheckThread::Pause(mWasPaused);
+}
+
+bool CCalendarStoreManager::StartInBackground(CCalendarProtocol* proto, std::function<void()> ended)
+{
+	if (!mulberry::async::InMainThread())
+		return false;
+	if (proto->IsStarting())
+		return true;
+	if (proto->IsLoggedOn())
+		return false;
+
+	// A CalDAV or WebDAV account, connected and online: a local calendar's
+	// start is local work, a web calendar's (a subscription) may rewrite its
+	// account on a redirection, a disconnected one has no network, one not
+	// allowed to open (admin) does nothing
+	if (((proto->GetAccountType() != CINETAccount::eCalDAVCalendar) &&
+		 (proto->GetAccountType() != CINETAccount::eWebDAVCalendar)) ||
+		(proto == mLocalProto) || (proto == mWebProto) ||
+		!CConnectionManager::sConnectionManager.IsConnected() ||
+		proto->IsOffline() || proto->IsDisconnected() || !proto->IsOpenAllowed())
+		return false;
+
+	CBackgroundStart::SParts parts;
+	parts.mKind = "calendar";
+
+	// Its install with the calendar check paused: its list, its subscribed
+	// calendars synchronised
+	parts.mGuarded = [this](const std::function<void()>& install)
+	{
+		StPauseCheck pause(*this);
+		install();
+	};
+	parts.mInstall = [this, proto]() { ListStartedProtocol(proto); };
+
+	// Tried again: in the background, or here (offline, disconnected
+	// meanwhile), as before
+	parts.mRetry = [this, proto]()
+	{
+		if (!StartInBackground(proto))
+			StartProtocol(proto);
+	};
+	parts.mDone = std::move(ended);
+	return CBackgroundStart::Start(proto, std::move(parts));
 }
 
 // Update remote protocol
@@ -1173,7 +1296,7 @@ void CCalendarStoreManager::CheckAllSubscribedCalendars()
     
     bool changed = false;
     const iCal::CICalendarList& cals = calstore::CCalendarStoreManager::sCalendarStoreManager->GetSubscribedCalendars();
-    for(iCal::CICalendarList::const_iterator iter = cals.begin(); iter != cals.end(); iter++)
+    for(iCal::CICalendarList::const_iterator iter = cals.begin(); !mHaltCheck && (iter != cals.end()); iter++)
     {
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 		// Mac OS not pre-emptive so yield during this loop
@@ -1208,6 +1331,10 @@ void CCalendarStoreManager::CheckAllSubscribedCalendars()
 
 void CCalendarStoreManager::GoOffline(bool force, bool sync, bool fast)
 {
+	// The accounts starting in the background stopped: each one's connection
+	// is switched below (async plan 9.8, step 1)
+	CAccountStarter::Stop(std::vector<const CINETProtocol*>(mProtos.begin(), mProtos.end()));
+
 	// Must stop any calendar checks in progress
 	CCalendarCheckThread::Pause(true);
 	mHaltCheck = true;
@@ -1271,6 +1398,10 @@ void CCalendarStoreManager::DoOfflineSync(bool fast)
 
 void CCalendarStoreManager::GoOnline(bool sync)
 {
+	// The accounts starting in the background stopped: each one's connection
+	// is switched below, and the starts are done here (async plan 9.8, step 1)
+	CAccountStarter::Stop(std::vector<const CINETProtocol*>(mProtos.begin(), mProtos.end()));
+
 	// Must stop any calendar checks in progress
 	CCalendarCheckThread::Pause(true);
 	mHaltCheck = true;

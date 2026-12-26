@@ -31,6 +31,8 @@
 #include "ptrvector.h"
 #include "cdstring.h"
 
+#include <functional>
+
 // Classes
 
 class CAdbkProtocol;
@@ -103,8 +105,23 @@ private:
 	void SyncProtos();										// Sync with changed accounts
 	void SyncLookups();										// Sync with changed accounts
 
+	// An address book account started in the background (async plan 9.8,
+	// step 1): a CardDAV one, connected and online; its open and logon on a
+	// thread of its own (CBackgroundStart), then installed on the main thread
+	// when it is free (its list, its address books to open at start: the
+	// 3-pane's contacts); a failure for a network reason tried again later, in
+	// the background.  False: not handed over (a local, IMSP or ACAP one,
+	// offline, disconnected), to be started here.  ended: called once when it
+	// is installed or stopped.  Main thread
+	bool StartInBackground(CAdbkProtocol* proto, std::function<void()> ended = std::function<void()>());
+
+	// A start's last part, here or in the background: its list
+	void ListStartedProtocol(CAdbkProtocol* proto);
+
 public:	
-	void StartProtocol(CAdbkProtocol* proto, bool silent = true);			// Start protocol
+	// Start protocol (here, on the main thread); one starting in the
+	// background: its start waited for and installed here
+	void StartProtocol(CAdbkProtocol* proto, bool silent = true);
 	void UpdateProtocol(CAdbkProtocol* proto);			// Update protocol
 	void StopProtocol(CAdbkProtocol* proto);			// Stop protocol
 
