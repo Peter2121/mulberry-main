@@ -729,6 +729,304 @@ By hand, with the B0 timings before and after:
 - **Size:** B3 changes list loading in three protocols; it is done and checked
   one protocol at a time, IMAP first.
 
+### 9.7 Analysis again, for the mail accounts (2026-12-23)
+
+Sections 9.1–9.6 were written on 2026-12-10, before C1, C1c, C3 and C8.
+Measured again, then compared with the code as it is now. Calendars and
+address books get an analysis of their own next (HTTP: their lists and the
+3-pane's events, 9.3's B3 for them).
+
+#### Where the start's time goes (timing log, 2026-12-23 13:46)
+
+The main thread, from the first account to the tabs: about 16 s, no input.
+
+| Time | Main thread busy with | About |
+|---|---|---|
+| 03.0–04.8 | address books (Flytrace, GMail CardDAV) | 1.8 s |
+| 05.4–06.5 | Flytrace IMAP: connect, AUTHENTICATE, ID, ENABLE, LSUB, two LISTs | 1.2 s |
+| 06.6–12.0 | GMail IMAP: OAuth2 token, connect, AUTHENTICATE hung until the connection check cut it | 5.4 s |
+| 12.0–14.2 | Microsoft IMAP: OAuth2 token 0.7 s, connect, AUTHENTICATE 0.8 s, CAPABILITY, ID, LSUB | 2.1 s |
+| 14.3–19.4 | calendars (Flytrace, GMail CalDAV), with the 3-pane's events | 5.1 s |
+
+C8's openings were ready in the background at 15.7 s and taken at 19.46 s,
+when the calendars let the main thread go; then in milliseconds.
+
+#### What exists now that 9.3 did not know
+
+- **Logons on I/O threads** (C1, `CMboxConnector`): `Open` and `Logon` of a
+  connection on a thread of its own, one logon per server at a time, stop
+  on logoff, suspend around the preferences (`StSuspend`), threads joined
+  while the task queue runs (`WaitRunningTasks`). The password and
+  certificate dialogs come from such a thread through `CTaskSync` tasks
+  (`CUserPswdTask`, `CAcceptCertTask`): they work, and need no new GUI
+  callbacks (9.3's B2 shrinks).
+- **Held alerts** (C8 step 3): a thread's error alert held, shown or
+  dropped on the main thread; the network failure told apart
+  (`CLogonRetry::IsNetworkError`, `LogonFailedWithoutNetwork`).
+- **Retry without network** (C1c, `CLogonRetry`): a start failing for a
+  network reason tried again, and its completion already does what 9.3's
+  B6 asks, per account: `StartedProtocol` (open at login) and
+  `RestoreTabsOf` (its 3-pane tabs).
+- **Prepared commands** (C8): commands sent ahead on a thread, their
+  answers stored, then the unchanged main-thread code answered from storage
+  (exact text match, else sent live: a wrong guess costs time, never
+  correctness).
+- R1–R4, R8, R10–R16 done (10.7); B1.1–B1.8 and R17 still to do.
+
+#### Design: a prepared start
+
+The same idea as C8, for the account's own connection: the network part on
+a thread, the main thread then runs today's code, fed from storage.
+
+| Phase | Thread | Content |
+|---|---|---|
+| A. Logon | I/O | `Open` (DNS, connect, TLS), the client's logon (keyring, OAuth2 token, password or certificate dialog as C1), the hierarchy delimiter (`LIST "" ""`), the `NAMESPACE` query when asked; the results kept, nothing installed |
+| A'. List prepared | I/O | `LoadRemoteList`'s `LSUB`/`LIST` commands sent ahead, answers stored. Their order depends only on the account's hierarchies, its delimiter and the deep flag (`CMboxList::NeedsHierarchyDescovery` always returns true), so it is built exactly |
+| B. Install | main | what the logon does on the main thread today: `BeginINET`'s bookkeeping (B1.8), logged-on state, `RegisterPeriodic` (B1.1), the broadcasts (B1.2), delimiter (B1.4), the namespace dialog or WD changes (B1.3); then `LoadList`, answered from storage (milliseconds); the auto-creates (admin), SPECIAL-USE |
+| C. After start | main | `StartedProtocol`, the account's tabs, a mail check: the openings through C1/C8's connector, as now |
+
+- **B3 replaced.** No detached lists (9.3's "L" change of the IMAP client):
+  the lists are built by today's code on the main thread from stored
+  answers. A detached set would change the parser and the hierarchies for
+  the same result.
+- **Rejected too:** logging on a clone and handing its client to the
+  account's protocol (a client belongs to its protocol, its mailboxes and
+  caches; swapping it touches everything); the whole `Logon` and
+  `LoadList` on the thread (they broadcast to views and change lists the
+  main thread draws).
+
+**The starter.** `CAccountStarter` (`Sources_Common/Mail/Control/`, no GUI),
+built like the connector: one I/O context per start, at most one logon per
+server at a time shared with the connector's (the same host's mailbox
+logons and account start are not a burst of `AUTHENTICATE`s), a few starts
+at once (4), a queue. `SyncAccounts` hands it its starts instead of calling
+`StartProtocol` one after another, and returns at once.
+
+**The state "starting".** Set on the main thread before phase A, cleared
+in phase B. While it is set, the main thread never calls the protocol:
+- `StartProtocol` (all its callers: the user's logon, Send's Copy To, the
+  mailbox popup, copy and move, the browse dialog) waits for the start
+  running (`WaitRunningTasks`: dialogs and tasks run, the busy dialog after
+  its delay, Cancel stops the start), then goes on as today with its
+  outcome;
+- an opening through the connector (a 3-pane tab, open at login, a
+  preview, a mailbox window) waits in the connector for the start, without
+  blocking, then is logged on and prepared as now. The tabs keep their
+  saved order (restored together, as in C1), instead of being missed and
+  appended when their account comes;
+- the mail check, IDLE and NOOP see an account not logged on: skipped as
+  now (the state is set logged on only in phase B).
+
+**Failures.** The alerts held in phase A. A network failure: no alert, the
+start given to `CLogonRetry` (whose tries run through the starter too, so
+they do not block either); its last try shows the alert held. Another
+failure: the alert shown, the account left logged off (as today). A
+sign-in cancelled: nothing shown. Its waiting openings are told as in C8
+(a tab missed and restored by the retry's completion).
+
+**Stopping.** Logoff or removal of the account, the preferences
+(`StPauseAccountThreads`: stopped and joined, started again after, as
+`StSuspend`), Quit (`async::Shutdown`, joined with `WaitRunningTasks`):
+the connection aborted (`Abort`, as the connector), the start dropped.
+`PauseBeforeReconnect` gets the stop token (B1.7).
+
+**Prompts.** Several starts may ask at once (two accounts without a saved
+password). If the task queue runs inside a modal dialog's loop (JX's
+blocking loop runs idle tasks; whether the periodic check is among them
+there is to confirm in step 1), a second `CTaskSync` dialog opens on top of
+the first. A prompt turn makes it impossible either way: a thread
+takes it before queueing its dialog task and gives it back after (no change
+on the main thread). Each prompt already names its server; the OAuth2
+sign-in its account (to check). The password typed is written into the
+shared authenticator inside the task, on the main thread (B1.5);
+`mInitialPswd` used up on the main thread before the starts.
+
+**Multi-user setups (R17).** The default account (or the remote
+preferences account) starts first and alone; the others after its phase B
+(`MultiuserConfigure`).
+
+**Left as is.** The display of 9.3 (greyed rows, "connecting...", a Stop
+command: B7): with the new toolkit; the status line says which accounts
+start. Going online (`DoOfflineSync`) and the remote preferences
+(`BeginRemote`, before any window): synchronous. The splash (B9): apart.
+
+#### Steps
+
+1. The prompt turn, the password written on the main thread (B1.5),
+   timing lines per phase (B0).
+2. The split of the logon: phase A functions (network only, results kept)
+   and phase B (`BeginINET`'s bookkeeping, the protocol's state,
+   registration, broadcasts, delimiter, namespace); the synchronous path
+   calls both, unchanged in behaviour.
+3. `CAccountStarter`: the state "starting", threads, limits, stop, suspend,
+   quit, held alerts, `CLogonRetry` through it, R17; `SyncAccounts` uses it;
+   `StartProtocol` waits for a running start.
+4. The connector waits for a starting account (tabs, open at login,
+   previews, windows).
+5. The list prepared (A') and answered from storage.
+6. Timing lines, `tmp/LIVE-TESTS.md`, notes.
+
+Effort: about 6–9 days with the tests. Then calendars and address books.
+
+#### Implementation, step 1 (2026-12-23)
+
+- **Prompts, checked:** the password, certificate, caution and error
+  dialogs asked from threads (`CTaskSync`) already come one after the
+  other: inside a modal dialog JX sets the application's idle tasks aside
+  (`HandleOneEventForWindow` pushes a new idle task list), so the periodic
+  check, which runs the task queue, does not run there; `DoModal`'s loop
+  runs only `Continue`. The exception is the OAuth2 sign-in: each
+  provider's sign-ins run on that provider's manager thread, and the
+  sign-in dialog runs the work posted to the main thread in its loop
+  (`COAuth2SignInDialog::Continue`), so a second provider's sign-in would
+  open inside the first. Now one sign-in at a time
+  (`COAuth2Tokens.cpp`, `SignIn`: a turn waited for with the request's
+  stop token; stopped while waiting: a cancelled sign-in; timing line
+  `oauth2 sign-in turn` when it waited).
+- **Found, for step 3:** that same loop runs every piece of work posted to
+  the main thread, among them C1/C8's finished mailbox logons (an opening,
+  its commands, its alerts) while the user signs in; the starter's phase B
+  would run there too. To be settled with step 3: such completions run
+  only when the main thread is free, never inside a dialog.
+- **Credentials (B1.5, wider than planned):** every logon writes the
+  account's password into its authenticator (cached, saved or typed, even
+  unchanged), on the thread of the logon (main, C1's, the mail check's
+  reconnects), while other threads read it: a string replaced while read is
+  read from freed memory. Now `CAuthenticatorUserPswd` (user, password) and
+  `CAuthenticatorKerberos` (user, user recovered by the plugin at a logon)
+  keep them under a `std::shared_mutex` (shared to read, exclusive to
+  write), and their getters return copies (`GetUID`, `GetPswd`,
+  `GetRecoveredUID`, `GetActualUID` for every authenticator); copy
+  constructors read the source under its lock; the lock is a leaf, held
+  only to copy. SMTP's AUTH PLAIN reads them once (its buffer's length and
+  its content from the same copies). The multi-user dialog's password
+  (`CAdminLock::SetInitialPswd`, `TakeInitialPswd`): taken once, under a
+  lock. The callers were checked by the compiler: built once with getters
+  returning a type whose implicit `const char*` conversion is deleted (no
+  caller kept a pointer into a copy), and the five explicit `c_str()` uses
+  read (each used within its expression).
+- **Not covered, safe today:** the OAuth2 authenticator's provider, client
+  ID, tenant and client secret are written on the main thread only, with
+  the account threads paused (`ApplyOAuth2ClientSecrets` inside
+  `StPauseAccountThreads`).
+- **Timing lines (B0):** `start` lines per phase: `account logon`, `account
+  list`, `account open at login` (mail), `address book logon` / `list`,
+  `calendar logon` / `list`, `3-pane mailboxes|address books|calendars
+  restored`, `mail accounts started`, and the totals `address books
+  started`, `mail started`, `calendars started`.
+- Measured (2026-12-23 14:57): address books 1.65 s, mail 4.15 s (logons
+  3.2 s, lists 0.4 s, open at login and tabs 5 ms: deferred), calendars
+  5.17 s (their list 1.9 s and 2.25 s: `SyncList`'s `REPORT`s), the 3-pane's
+  address book 1 s; about 12 s in all.
+
+#### Implementation, step 2 (2026-12-23)
+
+- `CINETProtocol::Logon()` = `LogonConnection()` (the connection logged on:
+  `SetNoRecovery(false)`, the client's logon, the password kept in the
+  cache and the keyring, `RecacheUserPswd`; any thread) then
+  `LogonInstall()` (the authenticator's uniqueness, the registration for
+  the idle work, the logged-on state, `eBroadcast_Logon`; main thread).
+  Between them the protocol is not logged on.
+- `CAdbkProtocol` and `CCalendarProtocol` no longer override `Logon` (it
+  was the base's, with their cache client's logon): they override
+  `LogonConnection` only.
+- `CMboxProtocol::LogonInstall` = the base's, then what follows a new
+  logon (was `Logon`'s tail when not logged on before: current mailbox
+  reset, `eBroadcast_MailLogon`, the delimiter's `LIST "" ""` while
+  unknown, then `AfterLogon`: the namespace when asked, the disconnected
+  support); `Logon` on a protocol logged on already does `AfterLogon` only,
+  as before. The delimiter's and the namespace's commands stay in the main
+  part: step 5 prepares them with the list.
+- `CMulberryApp::BeginINET` = `BeginINETBefore` (main: closed if its server
+  changed, the descriptor set), `BeginINETConnect` (static, any thread:
+  `Open`, `LogonConnection`; its outcome `EINETConnected`: open failed, not
+  opened, logged on already, logon not allowed, logon failed, the
+  connection logged on), `BeginINETAfter` (main: `InitProtocol` after a
+  failed open, the server window's title, `LogonInstall`, the actual user,
+  Originator-Info, the multi-user configuration). The synchronous starts
+  run through the three parts: the same behaviour. The MacOS and Win32
+  copies of `BeginINET` are not built and keep calling `Logon`.
+
+#### Implementation, step 3 (2026-12-23)
+
+- **The main thread's free queue** (`async::PostWhenFree`,
+  `MainWhenFree()`, `PollMainWhenFree()`): run only by `CPeriodicCheck` at
+  its first level (JX runs no idle task inside a modal dialog, nor this one
+  with a busy dialog on screen), never by `PollMain()` in the waits and the
+  OAuth2 sign-in's loop; not from inside its own work; finished at Quit.
+  Moved there: the connector's completion and its "not opened" notices,
+  `ReconnectedAccount` after a reconnect, the starter's install.  Settles
+  the point found in step 1.
+- **`CServerLogons`** (`Mail/Control`): the logons per server (one at a
+  time), shared by the starter and the connector; `Give` then `Wake` (the
+  account starts' queue first, then the mailbox logons'), so the connector
+  keeps its order (its openings take their connection before the next
+  logon).  The connector also no longer starts a job twice whose completion
+  is posted (nothing to log on: `finishing`).
+- **`async::ThreadStop()`** (`Async/ThreadStop.h`): the stop of the work a
+  thread runs, set by the starter and the connector for their logons.  A
+  `CTaskSync` asked by such a thread and stopped before the main thread runs
+  it is not shown: it answers its Cancel (`StoppedResult`: password and
+  certificate prompts, caution and error dialogs).  The OAuth2 token request
+  of a logon off the main thread ends at once; `PauseBeforeReconnect` too
+  (B1.7).
+- **`CAccountStarter`** (`Mail/Control`, no GUI, generic): a start's parts
+  (`mBefore` main, `mConnect` own I/O thread, `mAbort` any thread, `mClose`,
+  `mInstall`, `mStopped` main); 4 connects at once; installed once, by its
+  completion in the free queue or by `Wait` (which begins a queued start
+  beyond the limits and waits with `CMailControl::WaitRunningTasks`, set at
+  application start); `Stop` aborts, waits, closes (always waited: the
+  thread uses the account's own client); `Stop` of several starts none of
+  the others meanwhile; `StSuspend` aborts and closes the connects running
+  and begins them again after, keeps those connected already.  Tested by
+  `account-starter-test` (fake starts: limits, sharing, install once, stop
+  in each state, suspension, stop of all).
+- **The mail start** (`CMailAccountManager::StartInBackground`): IMAP
+  accounts, connected, online, not waiting to reconnect, allowed to open;
+  the others as before.  `mBefore` = `BeginINETBefore` and the alerts held;
+  `mConnect` = `BeginINETConnect` (which now tells a network failure apart:
+  `IsNetworkError`, `LogonFailedWithoutNetwork`); install = `BeginINETAfter`
+  then `ListStartedProtocol` (the list and the auto-creates, shared with the
+  synchronous `StartProtocol`), then `StartedProtocol` (open at login, the
+  tabs the 3-pane's restore skipped while it started: `MissTab` marks an
+  account starting too) and a mail check; a network failure: retried
+  (`CLogonRetry::StartFailed`, the tries in the background, their outcome
+  later, the last one's alert shown); another failure: its held alert,
+  unless cancelled.
+- **Multi-user (R17):** the default account starts first and here when the
+  multi-user preferences are in use (its logon configures every account's
+  user, needed by the others' logons and by the calendars and address books
+  started after); the others in the background.  `mMUPrefsUsed` atomic.
+- **The "starting" state** (`CINETProtocol::IsStarting`, atomic): part of
+  `IsLogonIntended` (the Logon button shows "on"; pressed, it logs off,
+  which stops the start).  Waiting for it (then installed there):
+  `StartProtocol`, the mailbox properties dialog, the hierarchy refresh of a
+  single-account window, a draft's save-to mailbox logon.  Stopping it
+  (aborted, waited for, closed): `CMboxProtocol::Logoff`, `RemoveProtocol`
+  and the destructor, going offline and online, the preferences
+  (`StPauseAccountThreads`: suspended).
+- **Found and fixed on the way:**
+  - a logon on a thread whose command fails could run the owner's recovery
+    from that thread: `AwaitReconnect`, or the disconnection's clean-up of
+    the letter and message windows (`INETRecoverDisconnect`).  Also true of
+    the connector's logons (C1), rarely (a parse error, an unknown failure
+    during the logon).  Now, for an owner not logged on and off the main
+    thread, nothing is recovered: the logon fails and its starter deals with
+    it on the main thread (`CINETClient::INETHandleError`);
+  - with alerts held, a wrong password's "login failed" alert was held and
+    the prompt came back without it: the authentication loop shows it
+    (`DoAuthentication`);
+  - the preferences marked dirty after a prompt from a logon thread: now on
+    the main thread (`RunOnMain`); `mAppendLimit` atomic (written by
+    `CAPABILITY`).
+- **Timing lines** (kind `start`): `account logon (background)` (thread,
+  its outcome), `account installed` (main, the list inside), `account start
+  waited`, `account start stopped`; `mail accounts started` says how many
+  were handed to the background; `mail accounts ready` (from
+  `SyncAccounts` to the last of them installed or stopped).
+- Built clean; `gmake check` 20 suites passed.  `tmp/LIVE-TESTS.md`
+  section AD.
+
 ## 10. Message lists loaded in the background
 
 *Added 2026-12-13, on branch `async-harmonization`. Not started.*

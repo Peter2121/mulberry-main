@@ -30,6 +30,7 @@
 #include "CMboxProtocol.h"
 #include "CMboxRefList.h"
 
+#include "CAccountStarter.h"
 #include "CMboxConnector.h"
 
 #include <atomic>
@@ -145,9 +146,9 @@ public:
 		{ mHaltCheck = true; }
 
 	// While it exists, nothing off the main thread uses the accounts: the
-	// mail and calendar checks paused and waited for, the mailbox logons of
-	// CMboxConnector suspended, the SMTP send threads suspended and waited
-	// for.  Around the preferences being replaced (the old ones own the
+	// mail and calendar checks paused and waited for, the account starts of
+	// CAccountStarter and the mailbox logons of CMboxConnector suspended, the
+	// SMTP send threads suspended and waited for.  Around the preferences being replaced (the old ones own the
 	// accounts) until the accounts are synchronised.  Main thread.
 	class StPauseAccountThreads
 	{
@@ -160,6 +161,7 @@ public:
 		bool	mMailWasPaused;
 		bool	mCalendarWasPaused;
 		bool	mSMTPWasSending;
+		std::unique_ptr<CAccountStarter::StSuspend>	mStartsSuspend;
 		std::unique_ptr<CMboxConnector::StSuspend>	mSuspend;
 	};
 	void AddProtocol(CMboxProtocol* proto);				// Add a new mbox protocol
@@ -169,17 +171,20 @@ public:
 	bool HasOpenProtocols() const;					// Determine if any open protocols
 
 	void OpenProtocol(CMboxProtocol* proto);			// Open protocol
-	void StartProtocol(CMboxProtocol* proto, bool silent = true);			// Start protocol
+	// Start protocol (here, on the main thread); one starting in the
+	// background: its start waited for and installed here
+	void StartProtocol(CMboxProtocol* proto, bool silent = true);
 	void StartedProtocol(CMboxProtocol* proto);			// Started protocol
 	void RestoreTabsOf(CMboxProtocol* proto);			// Its 3-pane tabs, after a start tried again
 
 	// An account that lost its connection during the start (a network
-	// change: it waits to reconnect, logged off) misses the start's last
-	// steps: its mailboxes to open at login (StartedProtocol) and its saved
-	// 3-pane tabs (skipped by the tab restore: MarkMissedTabs).  They are done
-	// once, when it is logged on again: after a reconnect (ReconnectedAccount,
-	// posted by CMailControl::MboxServerReconnect) or a start of it
-	// (StartedProtocol).  Main thread
+	// change: it waits to reconnect, logged off), or still starting in the
+	// background, misses the start's last steps: its mailboxes to open at
+	// login (StartedProtocol) and its saved 3-pane tabs (skipped by the tab
+	// restore: MarkMissedTabs).  They are done once, when it is logged on
+	// again: after a reconnect (ReconnectedAccount, posted by
+	// CMailControl::MboxServerReconnect) or a start of it (StartedProtocol).
+	// Main thread
 	void MarkMissedTabs(const cdstring& account);
 	void ReconnectedAccount(const cdstring& account);
 
@@ -289,6 +294,22 @@ public:
 	void	Resume();
 
 private:
+	// An account started in the background (async plan 9.7, step 3): an IMAP
+	// account, connected and online; its open and logon on a thread of its own
+	// (CAccountStarter), then installed on the main thread when it is free
+	// (BeginINETAfter, its list, the auto-creates) with what follows a start
+	// (StartedProtocol: open at login, its saved tabs; a mail check).  A
+	// failure for a network reason tried again later (CLogonRetry::
+	// StartFailed), the tries in the background too; another one's alert
+	// shown.  False: not handed over (another kind of account, offline,
+	// disconnected), to be started here.  ended: called once when it is
+	// installed or stopped (the timing of a set of starts).  Main thread
+	bool StartInBackground(CMboxProtocol* proto, std::function<void()> ended = std::function<void()>());
+
+	// A start's last part, here or in the background: its list and the
+	// auto-creates (its logon done)
+	void ListStartedProtocol(CMboxProtocol* proto);
+
 	CMboxProtocolList			mProtos;
 	unsigned long				mProtoCount;
 	cdstrset					mMissedOpenAtLogin;	// accounts whose mailboxes to open at login were missed (main thread)

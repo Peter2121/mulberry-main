@@ -26,8 +26,10 @@
 #include "COAuth2Providers.h"
 #include "CPasswordManager.h"
 #include "CSecretForms.h"
+#include "CTimingLog.h"
 #include "IoContext.h"
 #include "MainLoop.h"
+#include "ThreadStop.h"
 #include "WaitPumping.h"
 
 #include "oauth2/Sasl.h"
@@ -36,6 +38,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <condition_variable>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -51,7 +54,55 @@ COAuth2Tokens::SignInHandler sSignIn;
 std::unique_ptr<async::IoContext> sWaits;		// GetAccessTokenAsync()'s waits
 bool sStopped = false;
 
-// The handler of the GUI layer, read when the sign-in starts
+// One sign-in at a time (async plan 9.7).  Each provider's sign-ins run on
+// its own manager thread, so two providers may ask at once (accounts started
+// together); the sign-in dialog runs the work posted to the main thread in
+// its loop, so a second dialog would open inside the first, which could not
+// end before it.  Created once, never destroyed (used until the threads
+// are joined at quit, rule of 10.7 R11)
+struct SSignInTurn
+{
+	std::mutex						mLock;
+	std::condition_variable_any		mFree;
+	bool							mTaken = false;
+};
+
+SSignInTurn& SignInTurn()
+{
+	static SSignInTurn* sTurn = new SSignInTurn;
+	return *sTurn;
+}
+
+// Waits for the turn; false: stopped meanwhile
+bool TakeSignInTurn(std::stop_token stop, const std::string& provider)
+{
+	SSignInTurn& turn = SignInTurn();
+	const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+	bool waited = false;
+	{
+		std::unique_lock<std::mutex> lock(turn.mLock);
+		waited = turn.mTaken;
+		if (!turn.mFree.wait(lock, stop, [&turn]() { return !turn.mTaken; }))
+			return false;
+		turn.mTaken = true;
+	}
+	if (waited)
+		timinglog::Write("oauth2", "sign-in turn", std::chrono::steady_clock::now() - start,
+			"provider \"" + provider + "\": waited for another sign-in");
+	return true;
+}
+
+void GiveSignInTurn()
+{
+	SSignInTurn& turn = SignInTurn();
+	{
+		std::lock_guard<std::mutex> lock(turn.mLock);
+		turn.mTaken = false;
+	}
+	turn.mFree.notify_all();
+}
+
+// The handler of the GUI layer, read when the sign-in starts; one at a time
 bool SignIn(const COAuth2Manager::Request& request, std::stop_token stop, oauth2::TokenResponse& response,
 	oauth2::TokenError& error)
 {
@@ -66,6 +117,19 @@ bool SignIn(const COAuth2Manager::Request& request, std::stop_token stop, oauth2
 		error.message = "no sign-in is possible here";
 		return false;
 	}
+
+	// Stopped while another sign-in ran (quitting, the account logged off)
+	if (!TakeSignInTurn(stop, request.provider.id))
+	{
+		error = oauth2::TokenError();
+		error.kind = oauth2::TokenError::Kind::Cancelled;
+		error.message = "cancelled";
+		return false;
+	}
+	struct SGiveTurn
+	{
+		~SGiveTurn() { GiveSignInTurn(); }
+	} give_turn;
 	return handler(request, stop, response, error);
 }
 
@@ -308,9 +372,14 @@ COAuth2Manager::Result COAuth2Tokens::TokenForLogon(const COAuth2Manager::Reques
 	if (manager == NULL)
 		return Cancelled("Cancelled: the application is quitting.");
 
-	// A protocol thread waits; a sign-in's dialog is shown by the main thread
+	// A protocol thread waits; a sign-in's dialog is shown by the main thread.
+	// A background logon stopped meanwhile (async plan 9.7, step 3): the
+	// request ends at once
 	if (!async::InMainThread())
-		return Remembered(sign_in ? manager->SignIn(request) : manager->GetAccessToken(request, true));
+	{
+		const std::stop_token stop = async::ThreadStop();
+		return Remembered(sign_in ? manager->SignIn(request, stop) : manager->GetAccessToken(request, true, stop));
+	}
 
 	// The main thread: first without a sign-in, the busy machinery running
 	if (!sign_in)

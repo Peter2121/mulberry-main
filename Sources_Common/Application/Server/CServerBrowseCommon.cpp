@@ -672,6 +672,10 @@ void CServerBrowse::DoRefreshHierarchy(void)
 		DoToSelection((DoToSelectionPP) &CServerBrowse::RefreshHierarchy);
 	else if (mSingle && GetSingleServer()->FlatWD())
 	{
+		// An account starting in the background: its start waited for first
+		// (its connection is its start's until then: async plan 9.7, step 3)
+		if (GetSingleServer()->IsStarting())
+			CMailAccountManager::sMailAccountManager->StartProtocol(GetSingleServer());
 		GetSingleServer()->GetHierarchies().at(1)->Refresh();
 		GetSingleServer()->LoadList();
 	}

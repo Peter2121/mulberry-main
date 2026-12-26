@@ -2037,15 +2037,18 @@ void CSMTPSender::SMTPAuthenticate()
 			if (found1 != mAUTHTypes.end())
 			{
 				// Form buffer of plain text SASL response
-				// \0userid\0pswd
-				size_t buflen = auth->GetUID().length() + auth->GetPswd().length() + 2;
+				// \0userid\0pswd (each read once: another thread may
+				// change them, and the lengths must be the copied ones)
+				const cdstring uid = auth->GetUID();
+				const cdstring pswd = auth->GetPswd();
+				size_t buflen = uid.length() + pswd.length() + 2;
 				char* buffer = new char[buflen];
 				char* p = buffer;
 				*p++ = 0;
-				::memcpy(p, auth->GetUID().c_str(), auth->GetUID().length());
-				p += auth->GetUID().length();
+				::memcpy(p, uid.c_str(), uid.length());
+				p += uid.length();
 				*p++ = 0;
-				::memcpy(p, auth->GetPswd().c_str(), auth->GetPswd().length());
+				::memcpy(p, pswd.c_str(), pswd.length());
 
 				// Base64 encode it
 				cdstring b64;

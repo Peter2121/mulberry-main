@@ -40,6 +40,7 @@
 #endif
 #include "CPreferences.h"
 #include "CTextListChoice.h"
+#include "CTimingLog.h"
 #include "CXStringResources.h"
 #include "C3PaneWindow.h"
 
@@ -341,7 +342,10 @@ void CCalendarStoreManager::SyncAccounts()
 
 	// Make sure 3-pane is told to re-instate previously open calendars
 	if (C3PaneWindow::s3PaneWindow)
+	{
+		timinglog::Scope timing("start", "3-pane calendars restored");
 		C3PaneWindow::s3PaneWindow->DoneInitCalendarAccounts();
+	}
     
 	// Unpause calendar check after account changes
 	CCalendarCheckThread::Pause(false);
@@ -362,9 +366,21 @@ void CCalendarStoreManager::StartProtocol(CCalendarProtocol* proto, bool silent)
 	try
 	{
 		// Open protocol and get Calendars
-		if (CMulberryApp::sApp->BeginINET(proto))
+		const std::string account = timinglog::Enabled() ?
+			std::string("account \"") + proto->GetAccountName().c_str() + "\"" : std::string();
+		bool begun = false;
 		{
-			proto->Logon();
+			timinglog::Scope timing("start", "calendar logon");
+			timing.SetDetails(account + ": failed");
+			begun = CMulberryApp::sApp->BeginINET(proto);
+			if (begun)
+				proto->Logon();
+			timing.SetDetails(account + (begun ? ": logged on" : ": not logged on"));
+		}
+		if (begun)
+		{
+			timinglog::Scope timing("start", "calendar list");
+			timing.SetDetails(account);
 			proto->LoadList();
 			proto->SyncList();
 		}

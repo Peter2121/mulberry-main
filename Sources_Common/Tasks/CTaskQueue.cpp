@@ -16,6 +16,8 @@
 
 #include "CTaskQueue.h"
 
+#include "ThreadStop.h"
+
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 #include <LThread.h>
 #endif
@@ -138,6 +140,9 @@ unsigned long CTaskSync::Go()
 	{
 		// Safe to clear condition since no other thread knows about us yet
 		_done.clear();
+
+		// The asking thread's work may be stopped before the queue runs it
+		mStop = mulberry::async::ThreadStop();
 		
 		// Queue it to run at idle time in main thread
 		CTaskQueue::sTaskQueue.Enqueue(this);
@@ -159,8 +164,12 @@ void CTaskSync::DoWork()
 	// Signal that the queue is running us
 	_working = true;
 
-	// Do work when run from queue
-	Work();
+	// Do work when run from queue; not for a thread's work stopped meanwhile
+	// (no dialog for a logon aborted: answered with Cancel)
+	if (mStop.stop_requested())
+		mResult = StoppedResult();
+	else
+		Work();
 
 	// Signal that we are done - will wake child thread
 	_done.signal();

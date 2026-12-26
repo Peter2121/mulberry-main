@@ -243,8 +243,8 @@ public:
 		{ return mCloneOwner; }
 			bool	NeedsReconnect() const					// Waiting to reconnect after losing the connection
 		{ return mFlags.IsSet(eNeedsReconnect); }
-			bool	IsLogonIntended() const					// Logged on or waiting to reconnect
-		{ return IsLoggedOn() || NeedsReconnect(); }
+			bool	IsLogonIntended() const					// Logged on, starting or waiting to reconnect
+		{ return IsLoggedOn() || IsStarting() || NeedsReconnect(); }
 
 			bool UsingACLs() const							// Indicates that client can use ACLs
 		{ return GetHasACL() && !GetACLDisabled(); }
@@ -257,6 +257,7 @@ public:
 	// L O G I N  &  L O G O U T
 	virtual void	Close();							// Close connection to protocol server
 	virtual void	Logon();							// Logon to protocol server
+	virtual void	LogonInstall();						// The protocol logged on, what follows a new logon (CINETProtocol)
 	virtual void	Logoff();							// Logoff from protocol server
 	virtual void	Forceon();							// Forced reconnect
 	virtual void	Forceoff();							// Forced close
@@ -369,6 +370,8 @@ public:
 			bool	HasPreparedAnswers() const;
 
 protected:
+			void	AfterLogon();						// The namespace and the disconnected support, after any logon
+
 	// Whether a lost connection's server answered the mail check thread
 	enum EReconnectCheck
 	{
@@ -384,7 +387,7 @@ protected:
 	CMbox*				mCurrent_mbox;						// Currently selected mbox
 	CMboxClient*		mClient;							// The client
 	CQuotaRootList		mRoots;								// List of quota roots known about on this server
-	uint64_t			mAppendLimit;						// Global APPENDLIMIT (UINT64_MAX = unknown)
+	std::atomic<uint64_t>	mAppendLimit;					// Global APPENDLIMIT (UINT64_MAX = unknown; written by a logon, also in the background)
 	time_t				mReconnectTime;						// Last reconnect attempt
 	time_t				mReconnectDelay;					// Delay before next reconnect attempt
 	std::atomic<int>	mReconnectCheck;					// Whether the server answered the mail check thread

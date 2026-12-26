@@ -30,6 +30,9 @@
 #include "CXStringResources.h"
 #include "char_stream.h"
 
+#include <mutex>
+#include <shared_mutex>
+
 extern const char* cSpace;
 extern const char* cValueBoolTrue;
 extern const char* cValueBoolFalse;
@@ -360,12 +363,55 @@ bool CAuthenticatorNone::SetInfo(char_stream& txt, NumVersion vers_prefs)
 
 unsigned long CAuthenticatorUserPswd::sPasswordsRead = 0;
 
+CAuthenticatorUserPswd::CAuthenticatorUserPswd(const CAuthenticatorUserPswd& copy)
+	: CAuthenticator(copy), mFuture(copy.mFuture)
+{
+	{
+		std::shared_lock<std::shared_mutex> lock(copy.mCredentialsLock);
+		mUID = copy.mUID;
+		mPswd = copy.mPswd;
+	}
+	mSaveUID = copy.mSaveUID;
+	mSavePswd = copy.mSavePswd;
+}
+
+cdstring CAuthenticatorUserPswd::GetUID(void) const
+{
+	std::shared_lock<std::shared_mutex> lock(mCredentialsLock);
+	return mUID;
+}
+
+void CAuthenticatorUserPswd::SetUID(const cdstring& uid)
+{
+	std::unique_lock<std::shared_mutex> lock(mCredentialsLock);
+	if (mUID != uid)
+	{
+		mUID = uid;
+		mPswd = cdstring::null_str;
+	}
+}
+
+cdstring CAuthenticatorUserPswd::GetPswd(void) const
+{
+	std::shared_lock<std::shared_mutex> lock(mCredentialsLock);
+	return mPswd;
+}
+
+void CAuthenticatorUserPswd::SetPswd(const cdstring& pswd)
+{
+	{
+		std::unique_lock<std::shared_mutex> lock(mCredentialsLock);
+		mPswd = pswd;
+	}
+	secretforms::Remember(pswd);
+}
+
 cdstring CAuthenticatorUserPswd::GetInfo(void) const
 {
 	// Create string list of items
 	cdstring info;
 
-	cdstring temp = mUID;
+	cdstring temp = GetUID();
 	temp.quote();
 	info += temp;
 	info += cSpace;
@@ -393,16 +439,23 @@ bool CAuthenticatorUserPswd::SetInfo(char_stream& txt, NumVersion vers_prefs)
 {
 	bool result = true;
 
-	txt.get(mUID);
-	txt.get(mPswd);
-	mPswd.Decrypt(cdstring::eEncryptSimplemUTF7);
+	cdstring uid;
+	cdstring pswd;
+	txt.get(uid);
+	txt.get(pswd);
+	pswd.Decrypt(cdstring::eEncryptSimplemUTF7);
 
 	txt.get(mSaveUID);
 	txt.get(mSavePswd);
 
 	if (!mSavePswd)
-		mPswd = cdstring::null_str;
-	CountReadPassword(mPswd);
+		pswd = cdstring::null_str;
+	CountReadPassword(pswd);
+	{
+		std::unique_lock<std::shared_mutex> lock(mCredentialsLock);
+		mUID = uid;
+		mPswd = pswd;
+	}
 
 	mFuture.SetInfo(txt, vers_prefs);
 
@@ -467,6 +520,40 @@ bool CAuthenticatorOAuth2::SetInfo(char_stream& txt, NumVersion vers_prefs)
 
 #pragma mark ____________________________CAuthenticatorKerberos
 
+CAuthenticatorKerberos::CAuthenticatorKerberos(const CAuthenticatorKerberos& copy)
+	: CAuthenticator(copy), mFuture(copy.mFuture)
+{
+	mDefaultPrincipal = copy.mDefaultPrincipal;
+	mServerPrincipal = copy.mServerPrincipal;
+	mDefaultUID = copy.mDefaultUID;
+	// The user recovered by a logon is not copied (as before)
+	mUID = copy.GetUID();
+}
+
+cdstring CAuthenticatorKerberos::GetUID(void) const
+{
+	std::shared_lock<std::shared_mutex> lock(mCredentialsLock);
+	return mUID;
+}
+
+void CAuthenticatorKerberos::SetUID(const cdstring& uid)
+{
+	std::unique_lock<std::shared_mutex> lock(mCredentialsLock);
+	mUID = uid;
+}
+
+cdstring CAuthenticatorKerberos::GetRecoveredUID() const
+{
+	std::shared_lock<std::shared_mutex> lock(mCredentialsLock);
+	return mRecoveredUID;
+}
+
+void CAuthenticatorKerberos::SetRecoveredUID(const cdstring& uid)
+{
+	std::unique_lock<std::shared_mutex> lock(mCredentialsLock);
+	mRecoveredUID = uid;
+}
+
 cdstring CAuthenticatorKerberos::GetInfo(void) const
 {
 	// Create string list of items
@@ -483,7 +570,7 @@ cdstring CAuthenticatorKerberos::GetInfo(void) const
 	info += (mDefaultUID ? cValueBoolTrue : cValueBoolFalse);
 	info += cSpace;
 
-	temp = mUID;
+	temp = GetUID();
 	temp.quote();
 	info += temp;
 
@@ -499,7 +586,9 @@ bool CAuthenticatorKerberos::SetInfo(char_stream& txt, NumVersion vers_prefs)
 	txt.get(mDefaultPrincipal);
 	txt.get(mServerPrincipal);
 	txt.get(mDefaultUID);
-	txt.get(mUID);
+	cdstring uid;
+	txt.get(uid);
+	SetUID(uid);
 
 	mFuture.SetInfo(txt, vers_prefs);
 

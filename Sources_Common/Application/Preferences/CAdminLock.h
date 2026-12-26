@@ -47,8 +47,6 @@ public:
 	cdstring			mLockedHeader;						// Header lines that always appear
 	cdstring			mLoginID;							// Login id for Originator-Info
 	cdstring			mServerID;							// Server id for Originator-Info
-	
-	cdstring			mInitialPswd;						// Password typed in MU dialog
 
 	CAdminLock();
 	~CAdminLock() {}
@@ -80,6 +78,14 @@ public:
 	bool CanSend(const CMessage* msg) const;
 	bool CanDownload(const CMIMEContent& content) const;
 
+	// The password typed in the multi-user dialog: given once, to the first
+	// logon asking for a password, whatever its thread (several accounts
+	// may log on at once, async plan 9.7); empty afterwards
+	void	SetInitialPswd(const cdstring& pswd);
+	cdstring TakeInitialPswd();
+
+private:
+	cdstring			mInitialPswd;						// Password typed in MU dialog
 };
 
 #endif

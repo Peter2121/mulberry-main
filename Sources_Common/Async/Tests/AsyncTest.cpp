@@ -339,11 +339,38 @@ void TestAppScope()
 	main.Poll();
 	CHECK(reported == "posted work failed");
 
+	// The free queue (async plan 9.7, step 3): not run by PollMain (the
+	// waits and dialogs), only by PollMainWhenFree; not from inside its own
+	// work; its exceptions to the handler
+	int free_runs = 0;
+	std::thread other_free([&] { async::PostWhenFree([&free_runs] { ++free_runs; }); });
+	other_free.join();
+	async::PostWhenFree([&free_runs]
+	{
+		++free_runs;
+		async::PostWhenFree([&free_runs] { ++free_runs; });
+		CHECK(async::PollMainWhenFree() == 0);
+	});
+	CHECK(async::PollMain() == 0);
+	CHECK(free_runs == 0);
+	CHECK(async::PollMainWhenFree() == 2);
+	CHECK(free_runs == 2);
+	CHECK(async::PollMainWhenFree() == 1);
+	CHECK(free_runs == 3);
+	std::size_t from_other = 1;
+	std::thread polling([&from_other] { from_other = async::PollMainWhenFree(); });
+	polling.join();
+	CHECK(from_other == 0);
+	async::PostWhenFree([] { throw std::runtime_error("free work failed"); });
+	async::PollMainWhenFree();
+	CHECK(reported == "free work failed");
+
 	// Shutdown: queued work stops, blocking work sees its stop token, and
 	// nothing runs afterwards
 	async::IoContext io("test-shutdown");
 	int never = 0;
 	async::PostToMain([&never] { ++never; });
+	async::PostWhenFree([&never] { ++never; });
 	std::atomic<bool> stopped_blocking{false};
 	std::atomic<bool> started{false};
 	mx::spawn(mx::starts_on(io.GetScheduler(), async::Blocking([&](std::stop_token stop)
@@ -358,10 +385,12 @@ void TestAppScope()
 		std::this_thread::sleep_for(2ms);
 	const auto start = std::chrono::steady_clock::now();
 	async::Shutdown();
-	CHECK(never == 0 && stopped_blocking && main.IsFinished());
+	CHECK(never == 0 && stopped_blocking && main.IsFinished() && async::MainWhenFree().IsFinished());
 	CHECK(std::chrono::steady_clock::now() - start < 2s);
 	async::PostToMain([&never] { ++never; });
+	async::PostWhenFree([&never] { ++never; });
 	main.Poll();
+	async::PollMainWhenFree();
 	CHECK(never == 0);
 	async::SetExceptionHandler(nullptr);
 }

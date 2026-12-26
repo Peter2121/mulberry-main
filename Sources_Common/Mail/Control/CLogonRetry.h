@@ -34,6 +34,10 @@
 // connection, task C8).  Tried again the same way (StepFailed): the same
 // pauses and status line, brought forward by NetworkBack(); its outcome
 // comes later, and the last try's failure is shown.
+//
+// A start done in the background (async plan 9.7, step 3) is tried again the
+// same way too (StartFailed): its tries in the background, their outcome
+// later.
 
 #ifndef __CLOGONRETRY__MULBERRY__
 #define __CLOGONRETRY__MULBERRY__
@@ -101,6 +105,15 @@ public:
 	// running.  True: the failure is the last try's, its alert to be shown by
 	// the caller.  step: used when the first failure schedules it
 	static bool StepFailed(CINETProtocol* proto, const SStep& step);
+
+	// A start in the background failed for a network reason (main thread, at
+	// its install): tried again later from Poll(), after the pauses of a
+	// start, while its account is not logged on (mPending); a try is over when
+	// no longer running (mRunning: still starting), logged on ("logged on"
+	// shown: mDone) or not (another failure, shown by its install).  True:
+	// the failure is the last try's, its alert to be shown by the caller.
+	// start: used when the first failure schedules it
+	static bool StartFailed(CINETProtocol* proto, const SStep& start);
 
 	// The protocol deleted: nothing more for it
 	static void Cancel(CINETProtocol* proto);

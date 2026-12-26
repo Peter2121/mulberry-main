@@ -236,7 +236,7 @@ public:
 		{ mRunDemo = demo; }
 	bool		LoadedPrefs() const
 		{ return mPrefsLoaded; }
-	bool		MUPrefsUsed()							// Set run demo flag
+	bool		MUPrefsUsed()							// Multi-user preferences in use, their user not configured yet (read by logon threads)
 		{ return mMUPrefsUsed; }
 	bool		DoDefaultPrefsFile();				// Load prefs file from System Folder
 
@@ -258,6 +258,26 @@ public:
 
 	// Opening/creating mailboxes
 	bool	BeginINET(CINETProtocol* proto);	// Begin protocol
+
+	// BeginINET in three parts (ASYNC-HARMONIZATION-PLAN.md 9.7, step 2):
+	// before (main thread: closed if its server changed; true: to be
+	// opened), the network part (any thread: opened, the connection logged
+	// on, nothing else changed), after (main thread: the protocol logged
+	// on, the bookkeeping of a logon; true: not cancelled)
+	enum EINETConnected
+	{
+		eINETOpenFailed,						// Open() failed
+		eINETNotOpened,							// not opened (not allowed: admin, offline)
+		eINETLoggedOnAlready,					// logged on before
+		eINETLogonNotAllowed,					// open, its logon not allowed (nothing done)
+		eINETLogonFailed,						// the connection's logon failed
+		eINETConnectionLoggedOn					// the connection logged on, the protocol not yet
+	};
+	bool	BeginINETBefore(CINETProtocol* proto);
+	// network_failed (if given): a failure for a network reason (to try again
+	// later: CLogonRetry)
+	static EINETConnected BeginINETConnect(CINETProtocol* proto, bool do_open, bool* network_failed = NULL);
+	bool	BeginINETAfter(CINETProtocol* proto, bool do_open, EINETConnected connected);
 	bool	BeginRemote(CPreferences* prefs);	// Begin protocol
 	JBoolean HandleCustomEvent();
 
@@ -294,7 +314,7 @@ private:
 	bool				mFailedProtect;		// Protection test
 	bool				mStartInit;			// App started
 	bool				mPrefsLoaded;		// Has at least one set of prefs been loaded
-	bool				mMUPrefsUsed;		// Has an MU prefs been used rather than file
+	std::atomic<bool>	mMUPrefsUsed;		// Has an MU prefs been used rather than file (read by logon threads)
 	bool				mRunDemo;			// Running as demo
 	std::atomic<bool>	mPaused;			// Periodics paused (ErrorPause from any thread)
 	bool				mSleeping;			// Computer asleep

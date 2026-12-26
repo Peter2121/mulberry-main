@@ -29,6 +29,15 @@
 // The application (GUI layer): AttachMainThread() at start, PollMain() from
 // its event loop (with JX: CPeriodicCheck, where CTaskQueue is drained),
 // Shutdown() at quit.
+//
+// PollMain() also runs inside waits and dialogs (WaitRunningTasks, the OAuth2
+// sign-in's loop).  Work that must not run there (it opens mailboxes,
+// installs an account, shows its alerts) goes to the main thread's free
+// queue instead (async plan 9.7, step 3):
+// - PostWhenFree(fn): fn runs on the main thread when it is free;
+// - PollMainWhenFree(): called by the GUI layer only from its idle time at
+//   the first level (no dialog, busy dialog or nested wait); a call from
+//   inside that work's run does nothing.
 
 #ifndef __MAINTHREAD__MULBERRY__
 #define __MAINTHREAD__MULBERRY__
@@ -42,10 +51,12 @@ namespace mulberry::async
 
 void PostToMain(std::function<void()> fn);
 void RunOnMain(std::function<void()> fn);
+void PostWhenFree(std::function<void()> fn);
 
 void AttachMainThread();
 bool InMainThread();
 std::size_t PollMain();
+std::size_t PollMainWhenFree();
 
 // Where an exception of posted work goes; by default a line on standard
 // error.  Set by the application (its log) at start.
@@ -53,8 +64,9 @@ void SetExceptionHandler(std::function<void(std::exception_ptr)> handler);
 void ReportException(std::exception_ptr error) noexcept;
 
 // At quit, on the main thread: stop requested on the application's scope, the
-// main loop finished (what is queued for it completes as stopped), then a
-// wait for the scope's work (blocking work ends when it sees its stop token)
+// main loop and the free queue finished (what is queued for them completes as
+// stopped), then a wait for the scope's work (blocking work ends when it sees
+// its stop token)
 void Shutdown();
 
 } // namespace mulberry::async

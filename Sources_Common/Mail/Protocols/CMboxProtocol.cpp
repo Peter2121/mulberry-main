@@ -27,6 +27,7 @@
 #include "CIdentity.h"
 #include "CIMAPClient.h"
 #include "CMbox.h"
+#include "CAccountStarter.h"
 #include "CMboxConnector.h"
 #include "CMboxEnvelopeLoader.h"
 #include "CStoredAnswer.h"
@@ -113,7 +114,7 @@ CMboxProtocol::CMboxProtocol(const CMboxProtocol& copy, bool force_local, bool f
 	mCloneOwner = &copy;		// Do not destroy mailboxes on delete
 	mAccount = NULL;			// Clones never have an account but rely on their owner's account
 	mCurrent_mbox = NULL;
-	mAppendLimit = copy.mAppendLimit;
+	mAppendLimit = copy.mAppendLimit.load();
 	mReconnectTime = 0;
 	mReconnectDelay = 0;
 	mReconnectCheck = eReconnectUnchecked;
@@ -147,10 +148,14 @@ CMboxProtocol::CMboxProtocol(const CMboxProtocol& copy, bool force_local, bool f
 // Default destructor
 CMboxProtocol::~CMboxProtocol()
 {
-	// Mailbox logons in the background for this account: ended (their
-	// connections use it)
+	// Its start and the mailbox logons in the background for this account:
+	// ended (their threads use it; done before by RemoveProtocol, outside a
+	// destructor)
 	if (!IsCloned())
+	{
+		CAccountStarter::Stop(this);
 		CMboxConnector::Stop(this, true);
+	}
 
 	// Delete lists
 	delete mINBOX;
@@ -682,24 +687,39 @@ void CMboxProtocol::Logon()
 	if (!IsOpenAllowed())
 		return;
 
-	bool was_logged_on = IsLoggedOn();
+	// A new logon: the connection's, then the protocol's (LogonInstall, with
+	// what follows a new logon)
+	if (!IsLoggedOn())
+	{
+		CINETProtocol::Logon();
+		return;
+	}
 
+	// Logged on already: no command but the namespace's, as before
+	if (!IsCloned())
+		mCurrent_mbox = NULL;
+	AfterLogon();
+
+} // CMboxProtocol::Logon
+
+// The protocol logged on, then what follows a new logon
+void CMboxProtocol::LogonInstall()
+{
 	// Do inherited
-	CINETProtocol::Logon();
+	CINETProtocol::LogonInstall();
 
 	// Do not reset current mbox for clone
 	if (!IsCloned())
 		mCurrent_mbox = NULL;
 
 	// Do visual updates
-	if (!was_logged_on)
-		Broadcast_Message(eBroadcast_MailLogon, this);
+	Broadcast_Message(eBroadcast_MailLogon, this);
 
 	// Attempt hierarchy character descovery - not if disconnected as that will get
 	// the local OS character NOT the proper server character.  Only at a real
 	// logon: a connection logged on already asked at its logon (and a command
 	// here would come before the opening's prepared ones, task C8)
-	if (!was_logged_on && !GetMailAccount()->GetDirDelim() && !IsDisconnected())
+	if (!GetMailAccount()->GetDirDelim() && !IsDisconnected())
 	{
 		FindAllMbox(NULL);
 
@@ -713,6 +733,13 @@ void CMboxProtocol::Logon()
 				std::string("account \"") + GetMailAccount()->GetName().c_str() + "\": still unknown after LIST \"\" \"\"");
 	}
 
+	AfterLogon();
+
+} // CMboxProtocol::LogonInstall
+
+// The namespace and the disconnected support, after any logon
+void CMboxProtocol::AfterLogon()
+{
 	// Attempt init namespace if requested (not for clones)
 	if (!IsCloned() && GetMailAccount()->GetInitNamespace())
 		InitNamespace();
@@ -731,17 +758,20 @@ void CMboxProtocol::Logon()
 		SetFlags(eCanDisconnect, false);
 	}
 
-} // CMboxProtocol::Logon
+} // CMboxProtocol::AfterLogon
 
 // Logoff server
 void CMboxProtocol::Logoff()
 {
-	// Mailbox logons in the background for this account: stopped; its
+	// Its start in the background stopped (async plan 9.7, step 3: its
+	// thread aborted and waited for, its connection closed: it was not logged
+	// on).  Mailbox logons in the background for this account: stopped; its
 	// mailboxes' envelope loaders too, and waited for (task C4: their batches
 	// use the account's connections), before its mailboxes and connections
 	// close
 	if (!IsCloned())
 	{
+		CAccountStarter::Stop(this);
 		CMboxConnector::Stop(this);
 		if (mulberry::async::InMainThread())
 			CMboxEnvelopeLoader::StopAccount(this, true);

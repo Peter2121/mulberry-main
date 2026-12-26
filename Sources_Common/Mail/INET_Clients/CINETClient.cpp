@@ -55,6 +55,7 @@
 
 #include "CStoredAnswer.h"
 #include "MainThread.h"
+#include "ThreadStop.h"
 
 #include "CPRECIS.h"
 #include "base64.h"
@@ -1015,7 +1016,9 @@ void CINETClient::OAuth2LogonFailure(const cdstring& message, bool silent)
 }
 
 // Waits before a new connection, the user interface alive on the main
-// thread (the busy dialog after a few seconds, with its Cancel)
+// thread (the busy dialog after a few seconds, with its Cancel); a
+// background logon stopped meanwhile ends it at once (async plan 9.7, step
+// 3, B1.7), as a Cancel
 bool CINETClient::PauseBeforeReconnect(unsigned long seconds)
 {
 	CBusyContext busy;
@@ -1023,11 +1026,12 @@ bool CINETClient::PauseBeforeReconnect(unsigned long seconds)
 	desc += GetAccount()->GetServerIP();
 	StMailBusy busy_lock(&busy, &desc);
 
+	const std::stop_token stop = mulberry::async::ThreadStop();
 	const std::chrono::steady_clock::time_point end =
 		std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
 	while (std::chrono::steady_clock::now() < end)
 	{
-		if (CMailControl::ProcessBusy(&busy))
+		if (CMailControl::ProcessBusy(&busy) || stop.stop_requested())
 			return false;
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
@@ -1411,9 +1415,20 @@ bool CINETClient::DoAuthentication()
 				continue;
 			}
 
-			// Display error to user
+			// Display error to user: shown also when alerts are held (a logon
+			// in the background, async plan 9.7 step 3), as the user is asked
+			// again at once and must see why
 			if (!ex.handled())
+			{
+				struct StShown
+				{
+					bool&	mHold;
+					bool	mWas;
+					explicit StShown(bool& hold) : mHold(hold), mWas(hold) { mHold = false; }
+					~StShown() { mHold = mWas; }
+				} shown(mHoldAlerts);
 				INETDisplayError(ex, "Error::INET::OSErrLogon", "Error::INET::NoBadLogon");
+			}
 
 			// Force it to recycle
 			done = false;
@@ -3487,8 +3502,16 @@ void CINETClient::INETHandleError(std::exception& ex, const char* err_id, const 
 		}
 	}
 
+	// A logon running off the main thread (an account's start or a mailbox's
+	// logon in the background: async plan 9.7 step 3, task C1): its owner is
+	// not logged on, so there is nothing to recover; the logon fails, and its
+	// starter deals with it on the main thread.  Neither the owner's wait to
+	// reconnect nor the windows' clean-up after a disconnection (main thread
+	// only) is done from here
+	const bool background_logon = (mOwner != NULL) && !mOwner->IsLoggedOn() && !mulberry::async::InMainThread();
+
 	// Connection lost to the network - owner may wait to reconnect rather than disconnect
-	if (connection_lost && INETRecoverWait())
+	if (connection_lost && !background_logon && INETRecoverWait())
 	{
 		// Kill the connection if one present
 		if (mStream && (mStream->TCPGetState() >= CTCPSocket::TCPConnected))
@@ -3520,7 +3543,8 @@ void CINETClient::INETHandleError(std::exception& ex, const char* err_id, const 
 			// Force disconnect cleanup
 			if (mOwner)
 				mOwner->SetState(CINETProtocol::eINETNotOpen);
-			INETRecoverDisconnect();
+			if (!background_logon)
+				INETRecoverDisconnect();
 
 			// Flag exception as diconnected
 			if (nex)

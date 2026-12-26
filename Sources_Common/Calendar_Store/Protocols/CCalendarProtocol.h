@@ -158,7 +158,7 @@ public:
 
 	virtual void	Open();								// Open connection to protocol server
 	virtual void	Close();							// Close connection to protocol server
-	virtual void	Logon();							// Logon to protocol server
+	virtual void	LogonConnection();					// The connection logged on, its cache's client too
 	virtual void	Logoff();							// Logoff from protocol server
 
 	void CreateCalendar(const CCalendarStoreNode& node);

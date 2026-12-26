@@ -56,6 +56,8 @@ struct SRetry
 
 	// A step (StepFailed), not a start
 	bool					mStep = false;
+	// A start in the background (StartFailed): its tries' outcome later
+	bool					mBackground = false;
 	EStepState				mState = eStepWaiting;
 	bool					mLast = false;	// the try running is the last
 	cdstring				mDone;
@@ -79,7 +81,8 @@ void BringForward()
 	const Clock::time_point now = Clock::now();
 	for (SRetry& retry : sRetries)
 	{
-		if (retry.mEarly || (now >= retry.mNext) || (retry.mStep && (retry.mState != eStepWaiting)))
+		if (retry.mEarly || (now >= retry.mNext) ||
+			((retry.mStep || retry.mBackground) && (retry.mState != eStepWaiting)))
 			continue;
 		retry.mEarly = true;
 		retry.mNext = now;
@@ -262,6 +265,54 @@ bool CLogonRetry::StepFailed(CINETProtocol* proto, const SStep& step)
 	return false;
 }
 
+bool CLogonRetry::StartFailed(CINETProtocol* proto, const SStep& start)
+{
+	const std::chrono::milliseconds total(cTotalSeconds * 1000 / Scale());
+	for (SRetry& retry : sRetries)
+	{
+		if (!retry.mBackground || (retry.mProto != proto))
+			continue;
+
+		// Waiting already, or this try's failure counted
+		if (retry.mState != eStepTrying)
+			return false;
+
+		// The last try: its failure shown, removed once it is over
+		if (retry.mLast)
+		{
+			retry.mState = eStepEnded;
+			timinglog::Write("net", "logon retry", Clock::duration::zero(),
+				std::string(retry.mName.c_str()) + ": no network, the last try failed");
+			return true;
+		}
+
+		// Again later; may be brought forward again
+		retry.mTries++;
+		retry.mEarly = false;
+		retry.mState = eStepWaiting;
+		retry.mNext = Clock::now() + Pause(retry.mTries);
+		ShowRetry(retry, retry.mNext - retry.mFirst + Pause(retry.mTries + 1) > total);
+		return false;
+	}
+
+	// The first failure
+	SRetry retry;
+	retry.mProto = proto;
+	retry.mName = start.mName;
+	retry.mStart = start.mRetry;
+	retry.mTries = 0;
+	retry.mFirst = Clock::now();
+	retry.mNext = retry.mFirst + Pause(0);
+	retry.mBackground = true;
+	retry.mDone = start.mDone;
+	retry.mPending = start.mPending;
+	retry.mRunning = start.mRunning;
+	sRetries.push_back(retry);
+	Counted();
+	ShowRetry(sRetries.back(), false);
+	return false;
+}
+
 void CLogonRetry::Cancel(CINETProtocol* proto)
 {
 	for (std::list<SRetry>::iterator it = sRetries.begin(); it != sRetries.end(); )
@@ -284,6 +335,59 @@ void CLogonRetry::Poll()
 	const std::chrono::milliseconds total(cTotalSeconds * 1000 / Scale());
 	for (std::list<SRetry>::iterator it = sRetries.begin(); it != sRetries.end(); )
 	{
+		// A start in the background
+		if (it->mBackground)
+		{
+			// Logged on (by its try: shown; or by the user meanwhile): over
+			if (!it->mPending())
+			{
+				if (it->mState == eStepTrying)
+					ShowDone(*it, it->mDone.c_str());
+				it = sRetries.erase(it);
+				Counted();
+				continue;
+			}
+
+			// Started meanwhile (its try, or the accounts synchronised
+			// again): its outcome to come
+			if (it->mRunning())
+			{
+				++it;
+				continue;
+			}
+
+			// A try over, not logged on: failed otherwise (shown by its
+			// install), or the last one's (shown): over
+			if (it->mState != eStepWaiting)
+			{
+				it = sRetries.erase(it);
+				Counted();
+				continue;
+			}
+			if (now < it->mNext)
+			{
+				++it;
+				continue;
+			}
+
+			// Tried again (one per call): its outcome comes later
+			// (StartFailed, or the try over)
+			it->mLast = (now - it->mFirst + Pause(it->mTries + 1) > total);
+			it->mState = eStepTrying;
+			const std::function<void()> retry_start = it->mStart;
+			timinglog::Write("net", "logon retry", Clock::duration::zero(),
+				std::string(it->mName.c_str()) + (it->mLast ? ": the last try" : ": tried again"));
+			try
+			{
+				retry_start();
+			}
+			catch (...)
+			{
+				CLOG_LOGCATCH(...);
+			}
+			break;
+		}
+
 		// A step
 		if (it->mStep)
 		{

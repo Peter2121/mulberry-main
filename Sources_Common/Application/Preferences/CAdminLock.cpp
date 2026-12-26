@@ -36,7 +36,36 @@
 #include <JRect.h>
 #endif
 
+#include <mutex>
+
 CAdminLock CAdminLock::sAdminLock;
+
+namespace
+{
+
+// mInitialPswd's lock: created once, never destroyed (logons may run until
+// the threads are joined at quit, rule of async plan 10.7 R11)
+std::mutex& InitialPswdLock()
+{
+	static std::mutex* sLock = new std::mutex;
+	return *sLock;
+}
+
+}
+
+void CAdminLock::SetInitialPswd(const cdstring& pswd)
+{
+	std::lock_guard<std::mutex> guard(InitialPswdLock());
+	mInitialPswd = pswd;
+}
+
+cdstring CAdminLock::TakeInitialPswd()
+{
+	std::lock_guard<std::mutex> guard(InitialPswdLock());
+	cdstring pswd;
+	pswd.steal(mInitialPswd.release());
+	return pswd;
+}
 
 CAdminLock::CAdminLock()
 {

@@ -192,6 +192,13 @@ inline MainLoop::Scheduler MainLoop::GetScheduler() noexcept
 // The application's main loop
 MainLoop& Main();
 
+// The main thread's work to run only when it is free (async plan 9.7, step
+// 3): the GUI adapter polls it from its idle time at the first level, never
+// inside a dialog, a busy dialog or a nested wait (PollMainWhenFree,
+// MainThread.h).  For completions that open mailboxes, install accounts or
+// show their alerts: not in the middle of another command.
+MainLoop& MainWhenFree();
+
 } // namespace mulberry::async
 
 #endif

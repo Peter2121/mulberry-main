@@ -22,6 +22,7 @@
 #include "cdcond.h"
 
 #include <queue>
+#include <stop_token>
 
 #if __dest_os == __linux_os
 #include <ace/Thread.h>
@@ -103,7 +104,10 @@ public:
 	virtual unsigned long Go();
 };
 
-// Does a task synchronously (at main thread idle time)
+// Does a task synchronously (at main thread idle time).  Asked from a thread
+// whose work is stopped meanwhile (a background logon aborted: logoff, quit,
+// the preferences, async plan 9.7 step 3; async::ThreadStop), it is not
+// done: its result is StoppedResult(), the one of its Cancel
 class CTaskSync : public CTaskAsync
 {
 public:
@@ -111,10 +115,15 @@ public:
 	virtual unsigned long Go();
 
 protected:
-	bool	_working;
-	cdcond	_done;
+	bool			_working;
+	cdcond			_done;
+	std::stop_token	mStop;			// the asking thread's work's
 
 	virtual void DoWork();
+
+	// The result of a task not done (its Cancel)
+	virtual unsigned long StoppedResult() const
+		{ return 0; }
 };
 
 #endif

@@ -122,4 +122,10 @@ MainLoop& Main()
 	return sMain;
 }
 
+MainLoop& MainWhenFree()
+{
+	static MainLoop sMainWhenFree;
+	return sMainWhenFree;
+}
+
 } // namespace mulberry::async

@@ -1036,14 +1036,24 @@ void CLetterWindow::OnDraftSendMail()
 			{
 				CMboxProtocol* proto = append_mbox->GetProtocol();
 
-				// Begin IMAP
-				if (CMulberryApp::sApp->BeginINET(proto))
+				// Begin IMAP; one starting in the background: its start waited
+				// for, then installed with its list (async plan 9.7, step 3: its
+				// connection is its start's until then)
+				bool begun = false;
+				if (proto->IsStarting())
 				{
-
+					CMailAccountManager::sMailAccountManager->StartProtocol(proto);
+					begun = proto->IsLoggedOn();
+				}
+				else if (CMulberryApp::sApp->BeginINET(proto))
+				{
 					// Now find the mailboxes
 					proto->SetSorted(true);
 					proto->LoadList();
-
+					begun = true;
+				}
+				if (begun)
+				{
 					// Get mailbox again as list will change after logon
 					GetAppendPopup()->GetSelectedMbox(append_mbox);
 				}

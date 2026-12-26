@@ -55,6 +55,22 @@ void PostToMain(std::function<void()> fn)
 	mx::spawn(std::move(work), AppScope().get_token());
 }
 
+void PostWhenFree(std::function<void()> fn)
+{
+	auto work = mx::schedule(MainWhenFree().GetScheduler()) | mx::then([fn = std::move(fn)]() noexcept
+	{
+		try
+		{
+			fn();
+		}
+		catch (...)
+		{
+			ReportException(std::current_exception());
+		}
+	});
+	mx::spawn(std::move(work), AppScope().get_token());
+}
+
 void RunOnMain(std::function<void()> fn)
 {
 	if (Main().InMainThread() && !Main().IsFinished())
@@ -75,6 +91,7 @@ void RunOnMain(std::function<void()> fn)
 void AttachMainThread()
 {
 	Main().AttachToThisThread();
+	MainWhenFree().AttachToThisThread();
 }
 
 bool InMainThread()
@@ -85,6 +102,19 @@ bool InMainThread()
 std::size_t PollMain()
 {
 	return Main().Poll();
+}
+
+std::size_t PollMainWhenFree()
+{
+	// Not from inside its own work (a nested idle time): that work is not
+	// over, the main thread is not free
+	static bool sPolling = false;
+	if (sPolling || !Main().InMainThread())
+		return 0;
+	sPolling = true;
+	const std::size_t count = MainWhenFree().Poll();		// its operations are noexcept
+	sPolling = false;
+	return count;
 }
 
 void SetExceptionHandler(std::function<void(std::exception_ptr)> handler)
@@ -123,6 +153,7 @@ void Shutdown()
 {
 	AppScope().request_stop();
 	Main().Finish();
+	MainWhenFree().Finish();
 	// Allowed on the main thread here (rule R5's exception): the main loop is
 	// finished, so nothing the scope waits for needs it any more
 	mx::this_thread::sync_wait(AppScope().join());

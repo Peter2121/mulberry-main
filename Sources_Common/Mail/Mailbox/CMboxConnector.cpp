@@ -22,22 +22,22 @@
 #include "MainLoop.h"
 #include "MainThread.h"
 #include "MxExecution.h"
+#include "ThreadStop.h"
 
 #include "CINETAccount.h"
 #include "CLog.h"
 #include "CLogonRetry.h"
 #include "CMbox.h"
 #include "CMboxProtocol.h"
+#include "CServerLogons.h"
 #include "CTimingLog.h"
 
 #include "CMailControl.h"
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <exception>
 #include <list>
-#include <map>
 #include <memory>
 #include <stop_token>
 #include <string>
@@ -62,12 +62,13 @@ struct Job
 	CMboxProtocol*						proto = nullptr;	// the account's own protocol
 	cdstring							name;				// the mailbox, found again by name
 	std::vector<Opening>				opens;				// the openings asked, in order
-	std::string							server;				// the logons of one server are limited
+	std::string							server;				// the logons of one server are limited (CServerLogons)
 	CMboxProtocol*						conn = nullptr;		// the connection being logged on
 	CMboxProtocol::SOpeningData			opening;			// what its opening's commands are built from (task C8)
 	std::stop_source					stop;
 	std::shared_ptr<async::IoContext>	io;					// its own thread
 	bool								running = false;
+	bool								finishing = false;	// nothing to log on: its completion posted, not started again
 	bool								detached = false;	// ended by Stop(): its completion does nothing
 	// Set by the logon's thread when its work is over (joining is then quick)
 	std::shared_ptr<std::atomic<bool>>	finished = std::make_shared<std::atomic<bool>>(false);
@@ -75,7 +76,6 @@ struct Job
 };
 
 std::list<std::shared_ptr<Job>>	sJobs;					// waiting or running, in request order
-std::map<std::string, unsigned int>	sRunning;				// logons running per server
 bool								sSynchronous = false;	// nothing deferred (StSynchronous)
 unsigned int						sSuspended = 0;			// no logon started (StSuspend)
 
@@ -101,13 +101,13 @@ std::list<Prepared>::iterator FindPrepared(const CMboxProtocol* proto, const cds
 }
 
 // The openings told the mailbox will not be opened (later, on the main
-// thread: not from inside a logoff)
+// thread when it is free: not from inside a logoff, a wait or a dialog)
 void Drop(const std::shared_ptr<Job>& job)
 {
 	std::vector<Opening> opens;
 	opens.swap(job->opens);
 	if (!opens.empty())
-		async::PostToMain([opens]()
+		async::PostWhenFree([opens]()
 		{
 			for (const Opening& opening : opens)
 			{
@@ -123,29 +123,21 @@ void Drop(const std::shared_ptr<Job>& job)
 		});
 }
 
-// "imap.gmail.com": the server field's host, without port, in lower case
+// "imap.gmail.com": the account's server, for the logons per server
 std::string ServerKey(CMboxProtocol* proto)
 {
-	std::string host = (proto->GetAccount() != nullptr) ? proto->GetAccount()->GetServerIP().c_str() : "";
-	const std::string::size_type bracket = host.find(']');
-	const std::string::size_type colon = host.rfind(':');
-	if ((colon != std::string::npos) && ((bracket == std::string::npos) || (colon > bracket)))
-		host.erase(colon);
-	for (char& c : host)
-		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-	return host;
+	return CServerLogons::Key((proto->GetAccount() != nullptr) ? proto->GetAccount()->GetServerIP().c_str() : "");
 }
 
 void StartNext();
 
-// A job no longer running: its server's count, and out of the list
+// A job no longer running: its server's logon given back, and out of the list
 void Unlist(const std::shared_ptr<Job>& job)
 {
 	if (job->running)
 	{
 		job->running = false;
-		if (sRunning[job->server] > 0)
-			sRunning[job->server]--;
+		CServerLogons::Give(job->server);
 	}
 	sJobs.remove(job);
 }
@@ -317,17 +309,20 @@ void Finish(const std::shared_ptr<Job>& job, EJobResult result)
 		}
 	}
 
-	StartNext();
+	// The next logons of this server, the account starts' first
+	CServerLogons::Wake();
 }
 
+// Its server under its limit (StartNext)
 void Start(const std::shared_ptr<Job>& job)
 {
 	job->conn = static_cast<CMboxProtocol*>(job->proto->NewConnection());
 
-	// Nothing to log on (the usual opening shows why): the opening, at once
+	// Nothing to log on (the usual opening shows why): the opening, soon
 	if (job->conn == nullptr)
 	{
-		async::PostToMain([job]() { Finish(job, eJobNotLoggedOn); });
+		job->finishing = true;
+		async::PostWhenFree([job]() { Finish(job, eJobNotLoggedOn); });
 		return;
 	}
 
@@ -335,7 +330,7 @@ void Start(const std::shared_ptr<Job>& job)
 	const bool logged_on_already = job->conn->IsLoggedOn();
 
 	job->running = true;
-	sRunning[job->server]++;
+	CServerLogons::Take(job->server);
 
 	// Errors are not shown from the logon's thread (the dialog code is not
 	// thread-safe): their alerts held; a network failure's is shown by
@@ -357,9 +352,13 @@ void Start(const std::shared_ptr<Job>& job)
 				~SetFinished() { mFlag = true; }
 			} set_finished{*finished};
 
-			// Quitting, or the account logging off: the connection is aborted
-			std::stop_callback quitting(scope_stop, [conn]() { conn->Abort(true, false); });
-			std::stop_callback logging_off(stop, [conn]() { conn->Abort(true, false); });
+			// Quitting, or the account logging off: the connection is aborted,
+			// and what waits deep in the logon ends (a prompt not shown yet, an
+			// OAuth2 token request, the pause before a reconnect: ThreadStop)
+			std::stop_source either;
+			std::stop_callback quitting(scope_stop, [conn, &either]() { either.request_stop(); conn->Abort(true, false); });
+			std::stop_callback logging_off(stop, [conn, &either]() { either.request_stop(); conn->Abort(true, false); });
+			async::StThreadStop thread_stop(either.get_token());
 			bool logging_on = false;		// Open() done: the logon's flags are this logon's
 			try
 			{
@@ -404,7 +403,7 @@ void Start(const std::shared_ptr<Job>& job)
 			}
 		}))
 		| mx::upon_error([](std::exception_ptr) noexcept { return eJobNotLoggedOn; })
-		| mx::continues_on(async::Main().GetScheduler())
+		| mx::continues_on(async::MainWhenFree().GetScheduler())
 		| mx::then([job](EJobResult result) noexcept
 		{
 			try
@@ -446,9 +445,9 @@ void StartNext()
 		return;
 	for (const std::shared_ptr<Job>& job : std::list<std::shared_ptr<Job>>(sJobs))
 	{
-		if (job->running || job->stop.stop_requested())
+		if (job->running || job->finishing || job->stop.stop_requested())
 			continue;
-		if (sRunning[job->server] >= CMboxConnector::cMaxLogonsPerServer)
+		if (CServerLogons::Running(job->server) >= CServerLogons::cMaxPerServer)
 			continue;
 		Start(job);
 	}
@@ -460,6 +459,14 @@ bool CMboxConnector::Defer(CMbox* mbox, OpenFunction open, NetworkFailedFunction
 {
 	if (sSynchronous || (mbox == nullptr) || !async::InMainThread())
 		return false;
+
+	// Its logons woken when a logon of their server is over (once)
+	static const bool sWaiting = []()
+	{
+		CServerLogons::SetWaiting(CServerLogons::eMailboxLogons, []() { StartNext(); });
+		return true;
+	}();
+	(void) sWaiting;
 
 	// Only a remote mailbox not open yet, of an account whose own connection
 	// is logged on (its credentials are known in this run)
@@ -565,7 +572,7 @@ void CMboxConnector::Stop(CMboxProtocol* proto, bool destroying)
 		else
 			++it;
 	}
-	StartNext();
+	CServerLogons::Wake();
 }
 
 CMboxProtocol* CMboxConnector::TakePrepared(CMbox* mbox)
@@ -653,8 +660,7 @@ CMboxConnector::StSuspend::StSuspend()
 		if (job->running)
 		{
 			job->running = false;
-			if (sRunning[job->server] > 0)
-				sRunning[job->server]--;
+			CServerLogons::Give(job->server);
 		}
 		if (job->conn != nullptr)
 		{
@@ -700,7 +706,7 @@ CMboxConnector::StSuspend::~StSuspend()
 		// counted again
 		for (const std::shared_ptr<Job>& job : sJobs)
 			job->server = ServerKey(job->proto);
-		StartNext();
+		CServerLogons::Wake();
 	}
 	catch (...)
 	{

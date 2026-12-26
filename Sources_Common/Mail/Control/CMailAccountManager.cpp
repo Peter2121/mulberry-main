@@ -21,6 +21,9 @@
 
 #include "MainThread.h"
 
+#include "CAccountStarter.h"
+#include "CServerLogons.h"
+
 #include "CActionManager.h"
 #include "CAdminLock.h"
 #include "CConnectionManager.h"
@@ -28,6 +31,7 @@
 #include "CFilterManager.h"
 #include "CINETCommon.h"
 #include "CLogonRetry.h"
+#include "CTimingLog.h"
 #include "CMailAccount.h"
 #include "CMailboxInfoView.h"
 #include "CMailboxWindow.h"
@@ -55,6 +59,9 @@
 #include "CXStringResources.h"
 #include "C3PaneWindow.h"
 #include <algorithm>
+#include <chrono>
+#include <memory>
+#include <string>
 #include <typeinfo>
 
 #if __dest_os == __win32_os || __dest_os == __linux_os
@@ -219,11 +226,13 @@ void CMailAccountManager::RemoveProtocol(CMboxProtocol* proto, bool full)
 		mMissedTabs.erase(proto->GetAccountName());
 	}
 
-	// Its mailbox logons in the background ended here, while it is whole: the
-	// wait for their threads runs the task queue (CMboxConnector), which must
-	// not happen inside its destructor (whose own Stop then finds nothing)
+	// Its start and its mailbox logons in the background ended here, while
+	// it is whole: the wait for their threads runs the task queue
+	// (CAccountStarter, CMboxConnector), which must not happen inside its
+	// destructor (whose own Stop then finds nothing)
 	if (!proto->IsCloned())
 	{
+		CAccountStarter::Stop(proto);
 		CMboxEnvelopeLoader::StopAccount(proto, true);
 		CMboxConnector::Stop(proto, true);
 	}
@@ -306,6 +315,7 @@ CMailAccountManager::StPauseAccountThreads::StPauseAccountThreads()
 					(!calendar.is_locked() || calendar.is_locked_by_current_thread());
 		});
 
+		mStartsSuspend = std::make_unique<CAccountStarter::StSuspend>();
 		mSuspend = std::make_unique<CMboxConnector::StSuspend>();
 
 		// The envelope loaders stopped, the mailboxes staying open (task C4:
@@ -327,6 +337,7 @@ CMailAccountManager::StPauseAccountThreads::StPauseAccountThreads()
 		// The destructor will not run: the checks must not stay paused
 		CMboxEnvelopeLoader::ResumeAll();
 		mSuspend.reset();
+		mStartsSuspend.reset();
 		CCalendarCheckThread::Pause(mCalendarWasPaused);
 		CMailCheckThread::Pause(mMailWasPaused);
 		CLOG_LOGRETHROW;
@@ -345,6 +356,7 @@ CMailAccountManager::StPauseAccountThreads::~StPauseAccountThreads()
 			CSMTPAccountManager::sSMTPAccountManager->Resume();
 
 		CMboxEnvelopeLoader::ResumeAll();
+		mStartsSuspend.reset();
 		mSuspend.reset();
 	}
 	catch (...)
@@ -506,15 +518,71 @@ void CMailAccountManager::SyncAccounts(const CMailAccountList& accts)
 	// Inform listeners of end to global change to accounts
 	Broadcast_Message(eBroadcast_EndMailAccountChange, nil);
 
-	// Now try starting those proto that were opened (one without network:
-	// tried again later, with what follows a start)
+	// Now try starting those proto that were opened: in the background (async
+	// plan 9.7, step 3; installed later, with what follows their start), or
+	// here (one without network: tried again later, with what follows a
+	// start); timed as a whole (async plan 9.4, B0).  With multi-user
+	// preferences, the default account first and here: its logon configures
+	// the user of every account (MultiuserConfigure), which the others'
+	// logons need, and the calendars' and address books' starts after this
+	timinglog::Scope timing_starts("start", "mail accounts started");
+	CMboxProtocolList ordered;
 	for(CMboxProtocolList::const_iterator iter = started.begin(); iter != started.end(); iter++)
 	{
-		CLogonRetry::StAttempt attempt;
-		StartProtocol(*iter);
-		if (!(*iter)->IsLoggedOn() && attempt.NetworkFailed())
+		const bool mu_default = CMulberryApp::sApp->MUPrefsUsed() &&
+								((*iter)->GetAccount() == CPreferences::sPrefs->mMailAccounts.GetValue().front());
+		if (mu_default)
+			ordered.insert(ordered.begin(), *iter);
+		else
+			ordered.push_back(*iter);
+	}
+	size_t background = 0;
+
+	// The background starts of this set, timed until the last one ends
+	// (installed or stopped)
+	struct SStarts
+	{
+		std::chrono::steady_clock::time_point	mSince = std::chrono::steady_clock::now();
+		size_t									mCount = 0;
+		size_t									mLeft = 0;
+	};
+	std::shared_ptr<SStarts> starts = std::make_shared<SStarts>();
+	const std::function<void()> ended = [starts]()
+	{
+		if ((starts->mLeft == 0) || (--starts->mLeft != 0) || !timinglog::Enabled())
+			return;
+		timinglog::Write("start", "mail accounts ready", std::chrono::steady_clock::now() - starts->mSince,
+			std::to_string(starts->mCount) + " accounts started in the background, the last one installed or stopped");
+	};
+	for(CMboxProtocolList::const_iterator iter = ordered.begin(); iter != ordered.end(); iter++)
+	{
+		CMboxProtocol* proto = *iter;
+		const bool mu_default = CMulberryApp::sApp->MUPrefsUsed() &&
+								(proto->GetAccount() == CPreferences::sPrefs->mMailAccounts.GetValue().front());
+		if (!mu_default && !proto->IsStarting())
 		{
-			CMboxProtocol* proto = *iter;
+			// Counted first: its start may end at once (its part before failing)
+			starts->mCount++;
+			starts->mLeft++;
+			if (StartInBackground(proto, ended))
+			{
+				background++;
+				continue;
+			}
+			starts->mCount--;
+			starts->mLeft--;
+		}
+		else if (proto->IsStarting())
+		{
+			// Starting already (the preferences changed meanwhile): left to it
+			background++;
+			continue;
+		}
+
+		CLogonRetry::StAttempt attempt;
+		StartProtocol(proto);
+		if (!proto->IsLoggedOn() && attempt.NetworkFailed())
+		{
 			CLogonRetry::Schedule(proto, proto->GetAccountName(), [this, proto]()
 			{
 				StartProtocol(proto);
@@ -526,6 +594,8 @@ void CMailAccountManager::SyncAccounts(const CMailAccountList& accts)
 			});
 		}
 	}
+	timing_starts.SetDetails(std::to_string(started.size()) + " accounts, " + std::to_string(background) +
+		" handed to the background (installed later), with what follows the others' start");
 
 	// Now try post-processing those proto that were opened; one that lost its
 	// connection meanwhile (waiting to reconnect) gets it when logged on again
@@ -538,7 +608,10 @@ void CMailAccountManager::SyncAccounts(const CMailAccountList& accts)
 
 	// Make sure 3-pane is told to re-instate previously open mailboxes
 	if (C3PaneWindow::s3PaneWindow)
+	{
+		timinglog::Scope timing("start", "3-pane mailboxes restored");
 		C3PaneWindow::s3PaneWindow->DoneInitMailAccounts();
+	}
 
 	// Unpause mail check after account changes
 	CMailCheckThread::Pause(false);
@@ -596,6 +669,23 @@ void CMailAccountManager::StartProtocol(CMboxProtocol* proto, bool silent)
 	if (proto->IsLoggedOn())
 		return;
 
+	const std::string account = timinglog::Enabled() ?
+		std::string("account \"") + proto->GetAccountName().c_str() + "\"" : std::string();
+
+	// Being started in the background (async plan 9.7, step 3): its start
+	// waited for (dialogs and tasks run, the busy dialog after a delay, its
+	// Cancel stopping the logon), then installed here with what follows a
+	// start; its outcome is the caller's, as a start here
+	if (proto->IsStarting())
+	{
+		timinglog::Scope timing("start", "account start waited");
+		CAccountStarter::Wait(proto);
+		if (timinglog::Enabled())
+			timing.SetDetails(account + (proto->IsLoggedOn() ? ": logged on" :
+										 proto->IsStarting() ? ": still starting (accounts being replaced)" : ": not logged on"));
+		return;
+	}
+
 	// Check for a non-disconnectable proto when disconnected
 	if (!CConnectionManager::sConnectionManager.IsConnected() &&
 		!proto->IsOffline() && !proto->CanDisconnect())
@@ -603,37 +693,16 @@ void CMailAccountManager::StartProtocol(CMboxProtocol* proto, bool silent)
 
 	try
 	{
-		// Begin IMAP
-		if (CMulberryApp::sApp->BeginINET(proto))
+		// Begin IMAP (its phases timed: async plan 9.4, B0)
+		bool begun = false;
 		{
-			// Now find the mailboxes
-			proto->SetSorted(true);
-			proto->LoadList();
-
-			// Do any auto creates of copy/move to items
-			if (CAdminLock::sAdminLock.mAutoCreateMailbox)
-			{
-				if (CPreferences::sPrefs->mIdentities.GetValue().front().UseCopyTo())
-					proto->AutoCreate(CPreferences::sPrefs->mIdentities.GetValue().front().GetCopyTo(), CAdminLock::sAdminLock.mSubcribeAutoCreate);
-				if (CPreferences::sPrefs->mDoMailboxClear.GetValue())
-					proto->AutoCreate(CPreferences::sPrefs->clear_mailbox.GetValue(), CAdminLock::sAdminLock.mSubcribeAutoCreate);
-			}
-			
-			// Do other auto-creates
-			if (CAdminLock::sAdminLock.mAutoCreateMailboxes.size() != 0)
-			{
-				for(cdstrvect::const_iterator iter = CAdminLock::sAdminLock.mAutoCreateMailboxes.begin(); iter != CAdminLock::sAdminLock.mAutoCreateMailboxes.end(); iter++)
-				{
-					// The names from the admin tool do not include the account prefix - we add it here
-					cdstring temp = proto->GetAccountName();
-					temp += cMailAccountSeparator;
-					temp += *iter;
-					
-					// Now auto create it
-					proto->AutoCreate(temp, CAdminLock::sAdminLock.mSubcribeAutoCreate);
-				}
-			}
+			timinglog::Scope timing("start", "account logon");
+			timing.SetDetails(account + ": failed");
+			begun = CMulberryApp::sApp->BeginINET(proto);
+			timing.SetDetails(account + (begun ? ": logged on" : ": not logged on"));
 		}
+		if (begun)
+			ListStartedProtocol(proto);
 	}
 	catch (...)
 	{
@@ -645,6 +714,245 @@ void CMailAccountManager::StartProtocol(CMboxProtocol* proto, bool silent)
 			throw;
 		}
 	}
+}
+
+// A start's last part: its list, then the auto-creates
+void CMailAccountManager::ListStartedProtocol(CMboxProtocol* proto)
+{
+	// Now find the mailboxes
+	{
+		timinglog::Scope timing("start", "account list");
+		if (timinglog::Enabled())
+			timing.SetDetails(std::string("account \"") + proto->GetAccountName().c_str() + "\"");
+		proto->SetSorted(true);
+		proto->LoadList();
+	}
+
+	// Do any auto creates of copy/move to items
+	if (CAdminLock::sAdminLock.mAutoCreateMailbox)
+	{
+		if (CPreferences::sPrefs->mIdentities.GetValue().front().UseCopyTo())
+			proto->AutoCreate(CPreferences::sPrefs->mIdentities.GetValue().front().GetCopyTo(), CAdminLock::sAdminLock.mSubcribeAutoCreate);
+		if (CPreferences::sPrefs->mDoMailboxClear.GetValue())
+			proto->AutoCreate(CPreferences::sPrefs->clear_mailbox.GetValue(), CAdminLock::sAdminLock.mSubcribeAutoCreate);
+	}
+
+	// Do other auto-creates
+	if (CAdminLock::sAdminLock.mAutoCreateMailboxes.size() != 0)
+	{
+		for(cdstrvect::const_iterator iter = CAdminLock::sAdminLock.mAutoCreateMailboxes.begin(); iter != CAdminLock::sAdminLock.mAutoCreateMailboxes.end(); iter++)
+		{
+			// The names from the admin tool do not include the account prefix - we add it here
+			cdstring temp = proto->GetAccountName();
+			temp += cMailAccountSeparator;
+			temp += *iter;
+
+			// Now auto create it
+			proto->AutoCreate(temp, CAdminLock::sAdminLock.mSubcribeAutoCreate);
+		}
+	}
+}
+
+namespace
+{
+
+// A mail account's start in the background: what its connect found, for its
+// install.  Written on the main thread before the connect, and by its thread
+// before its work is over; read on the main thread after it
+struct SMailStart
+{
+	bool							mDoOpen = false;		// BeginINETBefore: to be opened
+	CMulberryApp::EINETConnected	mConnected = CMulberryApp::eINETLogonFailed;
+	bool							mNetworkFailed = false;	// failed for a network reason
+	bool							mNoErrorAlert = false;	// as before the start (an abort changes it)
+};
+
+// "account \"Name\"" for the timing log (empty when it is off)
+std::string TimingAccount(const cdstring& name)
+{
+	return timinglog::Enabled() ? std::string("account \"") + name.c_str() + "\"" : std::string();
+}
+
+} // namespace
+
+bool CMailAccountManager::StartInBackground(CMboxProtocol* proto, std::function<void()> ended)
+{
+	if (!mulberry::async::InMainThread() || proto->IsCloned())
+		return false;
+	if (proto->IsStarting())
+		return true;
+	if (proto->IsLoggedOn())
+		return false;
+
+	// An IMAP account, connected and online: a POP3 or local account's start
+	// is local work, a disconnected one's has no network, one not allowed to
+	// open (admin) does nothing; one waiting to reconnect belongs to the
+	// reconnection (idle time, main thread)
+	if ((proto->GetAccountType() != CINETAccount::eIMAP) ||
+		!CConnectionManager::sConnectionManager.IsConnected() ||
+		proto->IsOffline() || proto->IsDisconnected() || !proto->IsOpenAllowed() ||
+		proto->NeedsReconnect())
+		return false;
+
+	const cdstring name = proto->GetAccountName();
+	std::shared_ptr<SMailStart> state = std::make_shared<SMailStart>();
+	CAccountStarter::SStart start;
+	start.mServer = CServerLogons::Key(proto->GetAccount()->GetServerIP().c_str());
+
+	// Main thread, before its connect: closed if its server changed; its
+	// error alerts held (one is shown at its install, or by the last retry)
+	start.mBefore = [proto, state]()
+	{
+		state->mDoOpen = CMulberryApp::sApp->BeginINETBefore(proto);
+		state->mNoErrorAlert = proto->GetNoErrorAlert();
+		proto->HoldErrorAlerts(true);
+	};
+
+	// Its thread: open and logon (BeginINETConnect), nothing else changed
+	start.mConnect = [proto, state, name](std::stop_token)
+	{
+		timinglog::Scope timing("start", "account logon (background)");
+		state->mConnected = CMulberryApp::BeginINETConnect(proto, state->mDoOpen, &state->mNetworkFailed);
+		if (timinglog::Enabled())
+		{
+			const char* outcome = "logged on";
+			switch (state->mConnected)
+			{
+			case CMulberryApp::eINETOpenFailed:
+				outcome = state->mNetworkFailed ? "not opened, no network" : "not opened";
+				break;
+			case CMulberryApp::eINETNotOpened:
+				outcome = "not opened (not allowed)";
+				break;
+			case CMulberryApp::eINETLoggedOnAlready:
+				outcome = "logged on already";
+				break;
+			case CMulberryApp::eINETLogonNotAllowed:
+				outcome = "logon not allowed";
+				break;
+			case CMulberryApp::eINETLogonFailed:
+				outcome = state->mNetworkFailed ? "logon failed, no network" :
+						  proto->LogonWasCancelled() ? "logon cancelled" : "logon failed";
+				break;
+			case CMulberryApp::eINETConnectionLoggedOn:
+				break;
+			}
+			timing.SetDetails(TimingAccount(name) + ": " + outcome);
+		}
+	};
+
+	// Any thread, when stopped while it connects
+	start.mAbort = [proto]() { proto->Abort(true, false); };
+
+	// Main thread, a connect not installed (stopped, suspended): its
+	// connection closed, its alerts dropped, as before the start
+	start.mClose = [proto, state]()
+	{
+		proto->TakeHeldErrorAlert();
+		proto->HoldErrorAlerts(false);
+		try
+		{
+			proto->Close();
+		}
+		catch (...)
+		{
+			CLOG_LOGCATCH(...);
+		}
+		proto->SetNoErrorAlert(state->mNoErrorAlert);
+	};
+
+	// Main thread: stopped for good (logged off, removed, offline, quitting)
+	start.mStopped = [proto, name, ended]()
+	{
+		proto->SetStarting(false);
+		if (timinglog::Enabled())
+			timinglog::Write("start", "account start stopped", std::chrono::steady_clock::duration::zero(), TimingAccount(name));
+		if (ended)
+			ended();
+	};
+
+	// Main thread, when it is free (or for a command waiting for it): the
+	// account installed, then what follows a start; a failure tried again
+	// later (network) or shown
+	start.mInstall = [this, proto, state, name, ended]()
+	{
+		proto->SetStarting(false);
+		struct StEnded
+		{
+			const std::function<void()>& mEnded;
+			~StEnded() { if (mEnded) mEnded(); }
+		} tell_ended{ended};
+
+		// The alert held by its logon (taken before the hold ends, which drops it)
+		const std::function<void()> alert = proto->TakeHeldErrorAlert();
+		proto->HoldErrorAlerts(false);
+		const bool cancelled = proto->LogonWasCancelled();
+
+		{
+			timinglog::Scope timing("start", "account installed");
+			timing.SetDetails(TimingAccount(name) + ": failed");
+			try
+			{
+				if (CMulberryApp::sApp->BeginINETAfter(proto, state->mDoOpen, state->mConnected))
+					ListStartedProtocol(proto);
+			}
+			catch (...)
+			{
+				CLOG_LOGCATCH(...);
+			}
+			if (timinglog::Enabled())
+				timing.SetDetails(TimingAccount(name) + (proto->IsLoggedOn() ? ": logged on" :
+					state->mNetworkFailed ? ": no network, tried again later" :
+					cancelled ? ": cancelled" : ": not logged on"));
+		}
+
+		// Logged on: its mailboxes to open at login and its saved tabs
+		// (missed by the 3-pane's restore), a mail check
+		if (proto->IsLoggedOn())
+		{
+			StartedProtocol(proto);
+			ForceMailCheck();
+			return;
+		}
+
+		// No network: tried again later, in the background; the last try's
+		// failure shown
+		if (state->mNetworkFailed)
+		{
+			CLogonRetry::SStep retry;
+			retry.mName = name;
+			retry.mDone = "logged on";
+			retry.mRetry = [this, proto]()
+			{
+				if (!StartInBackground(proto))
+				{
+					// Not to be started in the background any more (offline,
+					// disconnected meanwhile): here, as before
+					StartProtocol(proto);
+					StartedProtocol(proto);
+				}
+			};
+			retry.mPending = [proto]() { return !proto->IsLoggedOn(); };
+			retry.mRunning = [proto]() { return proto->IsStarting(); };
+			if (CLogonRetry::StartFailed(proto, retry) && alert)
+				alert();
+			return;
+		}
+
+		// Another failure: its alert, unless the user cancelled
+		if (alert && !cancelled)
+			alert();
+	};
+
+	// (Its saved tabs skipped by the 3-pane's restore while it starts are
+	// marked missed there, and restored by StartedProtocol at its install)
+	proto->SetStarting(true);
+	if (!CAccountStarter::Start(proto, std::move(start)))
+	{
+		proto->SetStarting(false);
+		return false;
+	}
+	return true;
 }
 
 // The 3-pane tabs of this account saved at the last quit, restored after a
@@ -681,6 +989,9 @@ void CMailAccountManager::StartedProtocol(CMboxProtocol* proto)
 	// Only carry on if already logged on
 	if (!proto->IsLoggedOn())
 		return;
+	timinglog::Scope timing("start", "account open at login");
+	if (timinglog::Enabled())
+		timing.SetDetails(std::string("account \"") + proto->GetAccountName().c_str() + "\"");
 
 	// Done now, if it was missed (see MarkMissedTabs)
 	mMissedOpenAtLogin.erase(proto->GetAccountName());
@@ -2534,6 +2845,10 @@ bool CMailAccountManager::HasDisconnectedProtocols() const
 
 void CMailAccountManager::GoOffline(bool force, bool sync, bool fast, bool partial, unsigned long size, bool sync_list, CProgress* progress)
 {
+	// The accounts starting in the background stopped: each one's connection
+	// is switched below (async plan 9.7, step 3)
+	CAccountStarter::Stop(std::vector<const CINETProtocol*>(mProtos.begin(), mProtos.end()));
+
 	// Must stop any mail checks in progress
 	CMailCheckThread::Pause(true);
 	mHaltCheck = true;
@@ -2643,6 +2958,10 @@ void CMailAccountManager::DoOfflineSync(bool fast, bool partial, unsigned long s
 
 void CMailAccountManager::GoOnline(bool playback, bool update, bool do_pop3, CProgress* acct_progress, CProgress* item_progress)
 {
+	// The accounts starting in the background stopped: each one's connection
+	// is switched below, and the starts are done here (async plan 9.7, step 3)
+	CAccountStarter::Stop(std::vector<const CINETProtocol*>(mProtos.begin(), mProtos.end()));
+
 	// Must stop any mail checks in progress
 	CMailCheckThread::Pause(true);
 	mHaltCheck = true;

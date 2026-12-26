@@ -132,6 +132,15 @@ public:
 	virtual bool	IsLoggedOff() const
 		{ return mMPState == eINETLoggedOff; }
 
+	// Handed to the starter (CAccountStarter, async plan 9.7 step 3): until it
+	// is installed, its connection belongs to its start's thread, and the
+	// main thread waits for it or stops it before using the protocol.  Set and
+	// cleared on the main thread, read anywhere
+			void	SetStarting(bool starting)
+		{ mStarting = starting; }
+			bool	IsStarting() const
+		{ return mStarting; }
+
 	virtual bool	IsSecure() const;
 
 	virtual void	SetErrorProcess(bool errorProcess)
@@ -176,6 +185,17 @@ public:
 	virtual void	Forceon();							// Forced reconnect
 	virtual void	Forceoff();							// Forced close
 	static  void	ClearUserPswdCache();				// Clear user/pswd cache
+
+	// The logon in two parts (ASYNC-HARMONIZATION-PLAN.md 9.7, step 2);
+	// Logon() does both when not logged on, nothing between them.
+	// LogonConnection: the connection logged on (network; any thread: it
+	// changes the connection, the atomic flags, the password caches and the
+	// keyring, nothing else the main thread reads); the protocol is not
+	// logged on yet.  LogonInstall: the protocol logged on (main thread: its
+	// state, its registration for the idle work, broadcasts, and what a
+	// new logon of its kind does then)
+	virtual void	LogonConnection();
+	virtual void	LogonInstall();
 	virtual void	Abort(bool silent = true,			// Porgram initiated abort
 							bool recover = false);
 			bool	LogonWasCancelled() const;			// The last logon ended by the user
@@ -241,6 +261,7 @@ protected:
 	cdstring			mAccountUniqueness;				// Account uniqueness
 	cdstring			mAuthenticatorUniqueness;		// Current authenticator uniqueness
 	std::atomic<EINETState>	mMPState;					// Current state of protocol (several threads)
+	std::atomic<bool>	mStarting{false};				// Handed to the starter (SetStarting)
 	cdstring			mDescriptor;					// Protocol description
 	cdstring			mType;							// Type of server as string
 	CINETClient*		mClient;						// The client
@@ -255,6 +276,8 @@ protected:
 	cdstring			mOfflineCWD;						// Directory for offline
 
 			bool	TryIdleLock();						// Lock for idle time work if no command in progress
+
+			void	RecacheUserPswd();					// After a logon: the password kept (cache, keyring)
 };
 
 // Stack based class to do nested protocol logins/logouts

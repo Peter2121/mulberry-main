@@ -37,8 +37,11 @@
 //   preparation that fails: as a failed logon (the connection closed).
 // - The opening must be synchronous: it takes the connection just freed
 //   before the next logon of the server can.
-// - Logons to one server go one at a time (cMaxLogonsPerServer: not a burst
-//   of AUTHENTICATEs; to become a preference with the new GUI toolkit).
+// - Logons to one server go one at a time, the account starts' counted too
+//   (CServerLogons: not a burst of AUTHENTICATEs).
+// - Its completions run on the main thread when it is free (async::
+//   PostWhenFree): never inside a dialog (an OAuth2 sign-in), a busy dialog
+//   or another command's wait.
 // - Errors are not shown from the logon's thread: their alerts are held.  A
 //   logon that fails for a network reason (no route, refused, timed out,
 //   reset, name lookup, an OAuth2 token request without network; the
@@ -103,9 +106,6 @@ public:
 
 	// A mailbox of this account (its own protocol) being connected for
 	static bool IsConnecting(const CMboxProtocol* proto);
-
-	// The logons of one server at a time
-	static const unsigned int cMaxLogonsPerServer = 1;
 
 	// While it exists, nothing is deferred (the opening after a logon: a
 	// failed one is tried again on the main thread)

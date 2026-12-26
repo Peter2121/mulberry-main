@@ -814,11 +814,12 @@ CMbox* FindTabMbox(const STabRestore::SEntry& entry)
 }
 
 // A tab skipped: if its account only waits to reconnect (its connection lost,
-// e.g. a network change), restored when it is logged on again
+// e.g. a network change) or is starting in the background (async plan 9.7,
+// step 3), restored when it is logged on
 void MissTab(const STabRestore::SEntry& entry)
 {
 	CMbox* mbox = FindEntryMbox(entry);
-	if (mbox && mbox->GetProtocol()->NeedsReconnect())
+	if (mbox && (mbox->GetProtocol()->NeedsReconnect() || mbox->GetProtocol()->IsStarting()))
 		CMailAccountManager::sMailAccountManager->MarkMissedTabs(mbox->GetProtocol()->GetAccountName());
 }
 

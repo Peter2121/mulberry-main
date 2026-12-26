@@ -445,40 +445,58 @@ void CINETProtocol::Logon()
 
 	if (IsOpenAllowed() && !IsLoggedOn())
 	{
-		// Recovering after a failure should be on here as it can be turned off
-		// at logoff
-		SetNoRecovery(false);
-
-		// Get client to logon
-		mClient->Logon();
-
-		// Recache user id & password after successful logon
-		if (GetAccount()->GetAuthenticator().RequiresUserPswd())
-		{
-			CAuthenticatorUserPswd* auth = GetAccount()->GetAuthenticatorUserPswd();
-
-			// Only bother if it contains something
-			if (!auth->GetPswd().empty())
-			{
-				CINETProtocol::SetCachedPswd(auth->GetUID(), auth->GetPswd());
-				CPasswordManager::GetManager()->AddPassword(GetAccount(), auth->GetPswd());
-			}
-		}
-
-		// Make copy of current authenticator
-		SetAuthenticatorUniqueness(GetAccount()->GetAuthenticator().GetUniqueness());
-
-		// Add to list of periodic items
-		CMailControl::RegisterPeriodic(this, true);
-
-		mMPState = eINETLoggedOn;
-		SetErrorProcess(false);
-
-		// Broadcast change in state
-		Broadcast_Message(eBroadcast_Logon, this);
+		LogonConnection();
+		LogonInstall();
 	}
 
 } // CINETProtocol::Logon
+
+// The connection logged on (any thread)
+void CINETProtocol::LogonConnection()
+{
+	// Recovering after a failure should be on here as it can be turned off
+	// at logoff
+	SetNoRecovery(false);
+
+	// Get client to logon
+	mClient->Logon();
+
+	// Recache user id & password after successful logon
+	RecacheUserPswd();
+}
+
+// The protocol logged on (main thread, except a connection's own logon)
+void CINETProtocol::LogonInstall()
+{
+	// Make copy of current authenticator
+	SetAuthenticatorUniqueness(GetAccount()->GetAuthenticator().GetUniqueness());
+
+	// Add to list of periodic items
+	CMailControl::RegisterPeriodic(this, true);
+
+	mMPState = eINETLoggedOn;
+	SetErrorProcess(false);
+
+	// Broadcast change in state
+	Broadcast_Message(eBroadcast_Logon, this);
+}
+
+// Recache user id & password after successful logon
+void CINETProtocol::RecacheUserPswd()
+{
+	if (GetAccount()->GetAuthenticator().RequiresUserPswd())
+	{
+		CAuthenticatorUserPswd* auth = GetAccount()->GetAuthenticatorUserPswd();
+
+		// Only bother if it contains something (read once: copies)
+		const cdstring pswd = auth->GetPswd();
+		if (!pswd.empty())
+		{
+			CINETProtocol::SetCachedPswd(auth->GetUID(), pswd);
+			CPasswordManager::GetManager()->AddPassword(GetAccount(), pswd);
+		}
+	}
+}
 
 // Logoff server
 void CINETProtocol::Logoff()

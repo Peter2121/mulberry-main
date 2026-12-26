@@ -37,12 +37,14 @@
 #include "CCommands.h"
 #include "CCopyToMenu.h"
 #include "CDisconnectDialog.h"
+#include "CAccountStarter.h"
 #include "CErrorDialog.h"
 #include "CErrorHandler.h"
 #include "CFilterItem.h"
 #include "CFindReplaceWindow.h"
 #include "CLetterWindow.h"
 #include "CLog.h"
+#include "CLogonRetry.h"
 #include "CMacroEditDialog.h"
 #include "CMailAccountManager.h"
 #include "CMailCheckThread.h"
@@ -168,6 +170,10 @@ CMulberryApp::CMulberryApp(int *argc, char* argv[])
 			CLOG_LOGERROR("work for the main thread failed");
 		}
 	});
+
+	// The accounts started in the background are waited for as the other
+	// threads' work (dialogs and tasks run, the busy dialog after a delay)
+	CAccountStarter::SetWait([](const std::function<bool()>& done) { CMailControl::WaitRunningTasks(done); });
 
 	mNotificationOn = false;
 	mDemoTimeout = 0;
@@ -1711,6 +1717,7 @@ void CMulberryApp::InitConnection(CPreferences& prefs)
 // Start the network mail controllers
 void CMulberryApp::StartNetworkMail()
 {
+	timinglog::Scope timing("start", "mail started");
 	// Only if not already there
 	if (CStatusWindow::sStatusWindow)
 		CStatusWindow::sStatusWindow->ResetState();
@@ -1801,6 +1808,7 @@ void CMulberryApp::StopNetworkMail(bool quitting)
 // Start address book management
 void CMulberryApp::StartAddressBooks()
 {
+	timinglog::Scope timing("start", "address books started");
 	// Only do once!
 	if (!CAddressBookManager::sAddressBookManager)
 	{
@@ -1837,6 +1845,7 @@ void CMulberryApp::StartCalendars()
 	// Don't allow this if admin locks it out
 	if (CAdminLock::sAdminLock.mPreventCalendars)
 		return;
+	timinglog::Scope timing("start", "calendars started");
 
 	// Only do once!
 	if (calstore::CCalendarStoreManager::sCalendarStoreManager == NULL)
@@ -1864,13 +1873,20 @@ void CMulberryApp::StopCalendars(bool quitting)
 	calstore::CCalendarStoreManager::sCalendarStoreManager = NULL;
 }
 
-// Begin IMAP - dopassword if required
+// Begin IMAP - dopassword if required: the three parts at once (async plan
+// 9.7, step 2)
 bool CMulberryApp::BeginINET(CINETProtocol* proto)
 {
-	bool rmail = (typeid(*proto) == typeid(CMboxProtocol));
-	bool canceled = false;
-	bool do_open = false;
+	const bool do_open = BeginINETBefore(proto);
+	const EINETConnected connected = BeginINETConnect(proto, do_open);
+	return BeginINETAfter(proto, do_open, connected);
+}
 
+// Main thread: closed if its server changed; true: to be opened (its
+// descriptor set: the main thread reads it)
+bool CMulberryApp::BeginINETBefore(CINETProtocol* proto)
+{
+	bool do_open = false;
 	if (proto->IsNotOpen())
 		do_open = true;
 
@@ -1881,50 +1897,132 @@ bool CMulberryApp::BeginINET(CINETProtocol* proto)
 		proto->Close();
 		do_open = true;
 	}
-	
+
+	if (do_open)
+		proto->SetDescriptor(proto->GetAccount()->GetServerIP());
+	return do_open;
+}
+
+// The network part (any thread): opened if needed, the connection logged
+// on; nothing else changed (BeginINETAfter does it).  A failure for a network
+// reason told apart (its exception says it, or an OAuth2 token request had
+// no network), as the background mailbox logons do
+CMulberryApp::EINETConnected CMulberryApp::BeginINETConnect(CINETProtocol* proto, bool do_open, bool* network_failed)
+{
+	if (network_failed != NULL)
+		*network_failed = false;
+
 	// Must open/re-open
 	if (do_open)
 	{
-		bool failed = false;
-
 		try
 		{
-			proto->SetDescriptor(proto->GetAccount()->GetServerIP());
 			proto->Open();
-			
-			if (rmail)
-			{
-				// Server name lookup may have taken place
-				// Use canonical name in server window
-				CServerWindow* wnd = CMailAccountManager::sMailAccountManager->GetProtocolWindow((CMboxProtocol*) proto);
-				if (wnd)
-					wnd->GetWindow()->SetTitle(proto->GetDescriptor());
-			}
+		}
+		catch (const std::exception& ex)
+		{
+			CLOG_LOGCATCH(std::exception&);
+			if (network_failed != NULL)
+				*network_failed = CLogonRetry::IsNetworkError(ex);
+			return eINETOpenFailed;
 		}
 		catch (...)
 		{
 			CLOG_LOGCATCH(...);
-
-			// Must reload default mailboxes as server's mailbox list now deleted
-			if (rmail)
-				((CMboxProtocol*) proto)->InitProtocol();
-
-			failed = true;
+			return eINETOpenFailed;
 		}
 
 		// Proto may fail to open if locked by Admin
-		if (failed || proto->IsNotOpen())
-			return false;
+		if (proto->IsNotOpen())
+			return eINETNotOpened;
 	}
 
 	// Make sure logged on to IMAP server
+	if (proto->IsLoggedOn())
+		return eINETLoggedOnAlready;
+	if (!proto->IsOpenAllowed())
+		return eINETLogonNotAllowed;
+	try
+	{
+		// Try to logon
+		proto->LogonConnection();
+	}
+	catch (const std::exception& ex)
+	{
+		CLOG_LOGCATCH(std::exception&);
+		if (network_failed != NULL)
+			*network_failed = CLogonRetry::IsNetworkError(ex) || proto->LogonFailedWithoutNetwork();
+		return eINETLogonFailed;
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+		if (network_failed != NULL)
+			*network_failed = proto->LogonFailedWithoutNetwork();
+		return eINETLogonFailed;
+	}
+	return eINETConnectionLoggedOn;
+}
+
+// Main thread: the protocol logged on, the bookkeeping of a logon; true:
+// not cancelled
+bool CMulberryApp::BeginINETAfter(CINETProtocol* proto, bool do_open, EINETConnected connected)
+{
+	bool rmail = (typeid(*proto) == typeid(CMboxProtocol));
+	bool canceled = false;
+
+	switch (connected)
+	{
+	case eINETOpenFailed:
+		// Must reload default mailboxes as server's mailbox list now deleted
+		if (rmail)
+			((CMboxProtocol*) proto)->InitProtocol();
+		return false;
+
+	case eINETNotOpened:
+		return false;
+
+	default:;
+	}
+
+	if (do_open && rmail)
+	{
+		// Server name lookup may have taken place
+		// Use canonical name in server window
+		CServerWindow* wnd = CMailAccountManager::sMailAccountManager->GetProtocolWindow((CMboxProtocol*) proto);
+		if (wnd)
+			wnd->GetWindow()->SetTitle(proto->GetDescriptor());
+	}
+
+	// The Originator-Info of the default account cleared: its logon failed
+	auto logon_failed = [proto, rmail]()
+	{
+		if (rmail)
+		  {
+			// See whether current proto is default
+			if (proto->GetAccount() == CPreferences::sPrefs->mMailAccounts.GetValue().front())
+			  {
+				// Null Originator-Info
+				CAdminLock::sAdminLock.SetLoginID(cdstring::null_str);
+				CAdminLock::sAdminLock.SetServerID(cdstring::null_str);
+			  }
+		  }
+	};
+
+	// Logged on now (as before, also when the logon was not allowed: nothing
+	// was done then)
 	cdstring actual_uid;
-	if (!proto->IsLoggedOn())
+	if (connected == eINETLogonFailed)
+	{
+		logon_failed();
+		canceled = true;
+	}
+	else if (connected != eINETLoggedOnAlready)
 	{
 		try
 		{
-			// Try to logon
-			proto->Logon();
+			if (connected == eINETConnectionLoggedOn)
+				proto->LogonInstall();
 			
 			// Recover actual uid
 			actual_uid = proto->GetAccount()->GetAuthenticator().GetAuthenticator()->GetActualUID();
@@ -1953,17 +2051,7 @@ bool CMulberryApp::BeginINET(CINETProtocol* proto)
 		  {
 		  	CLOG_LOGCATCH(...);
 
-			if (rmail)
-			  {
-				// See whether current proto is default
-				if (proto->GetAccount() == CPreferences::sPrefs->mMailAccounts.GetValue().front())
-				  {
-					// Null Originator-Info
-					CAdminLock::sAdminLock.SetLoginID(cdstring::null_str);
-					CAdminLock::sAdminLock.SetServerID(cdstring::null_str);
-				  }
-			  }
-			
+			logon_failed();
 			canceled = true;
 		  }
 	  }

@@ -19,6 +19,7 @@
 
 #include "CMailboxPropDialog.h"
 
+#include "CMailAccountManager.h"
 #include "CMbox.h"
 #include "CMboxList.h"
 #include "CMboxProtocol.h"
@@ -273,6 +274,24 @@ void CMailboxPropDialog::SetProtocol(CMboxProtocol* proto)
 
 bool CMailboxPropDialog::PoseDialog(CMboxList* mbox_list, CMboxProtocol* proto)
 {
+	// An account starting in the background (async plan 9.7, step 3): its
+	// start waited for, as for any command that needs it (the panels read what
+	// its logon writes: its server's type, greeting, capabilities)
+	if (CMailAccountManager::sMailAccountManager != NULL)
+	{
+		if ((proto != NULL) && proto->IsStarting())
+			CMailAccountManager::sMailAccountManager->StartProtocol(proto);
+		if (mbox_list != NULL)
+		{
+			for (CMboxList::const_iterator iter = mbox_list->begin(); iter != mbox_list->end(); iter++)
+			{
+				CMboxProtocol* mbox_proto = static_cast<const CMbox*>(*iter)->GetProtocol();
+				if ((mbox_proto != NULL) && mbox_proto->IsStarting())
+					CMailAccountManager::sMailAccountManager->StartProtocol(mbox_proto);
+			}
+		}
+	}
+
 	CMailboxPropDialog* dlog = new CMailboxPropDialog(JXGetApplication());
 	dlog->OnCreate();
 	if (mbox_list)

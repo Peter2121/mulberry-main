@@ -77,6 +77,13 @@ void CPeriodicCheck::Perform(const Time delta, Time* maxSleepTime)
 		while(CTaskQueue::sTaskQueue.DoNextWork()) {}
 		mulberry::async::PollMain();
 
+		// The work for a free main thread (async plan 9.7, step 3: background
+		// logons' completions, account installs): only here, at the first
+		// level (JX runs no idle task inside a modal dialog, nor this one
+		// with a busy dialog on screen)
+		if (mCallDepth == 1)
+			mulberry::async::PollMainWhenFree();
+
 		// Check servers
 		CMailControl::SpendTime(false, mCallDepth == 1);
 		

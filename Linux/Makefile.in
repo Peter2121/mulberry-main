@@ -579,6 +579,8 @@ OBJS = \
 	../Sources_Common/Mail/Protocols/CRFC822$O \
 	../Sources_Common/Mail/Control/CMailControl$O \
 	../Sources_Common/Mail/Control/CLogonRetry$O \
+	../Sources_Common/Mail/Control/CAccountStarter$O \
+	../Sources_Common/Mail/Control/CServerLogons$O \
 	../Sources_Common/Mail/Control/CConnectionManager$O \
 	../Sources_Common/Mail/Control/CMailAccountManager$O \
 	../Sources_Common/Mail/Control/CMailCheckThread$O \
@@ -1035,7 +1037,8 @@ clean:
 		$(STORE_CHOICE_TEST) $(MX_TEST) $(ASYNC_TEST) $(OAUTH2_PROVIDERS_TEST) \
 		$(OAUTH2_ACCOUNT_CLIENT_TEST) $(OAUTH2_CLIENT_SECRETS_TEST) $(OAUTH2_MANAGER_TEST) \
 		$(OAUTH2_SIGN_IN_TEST) $(OAUTH2_SECRET_MOVE_TEST) $(TEXT_INPUT_TEST) $(OAUTH2_BEARER_TEST) $(HTTP_ERROR_BODY_TEST) \
-		$(OAUTH2_ERROR_ADVICE_TEST) $(SECRET_SCAN_TEST) $(STORED_ANSWER_TEST) $(MBOX_LOADER_TEST) $(XPM_GENERATORS) *~
+		$(OAUTH2_ERROR_ADVICE_TEST) $(SECRET_SCAN_TEST) $(STORED_ANSWER_TEST) $(MBOX_LOADER_TEST) \
+		$(ACCOUNT_STARTER_TEST) $(XPM_GENERATORS) *~
 
 #
 # Tests of the keyring file (CKeyringFile, OAUTH2-PLAN.md task 2.3): built
@@ -1136,7 +1139,7 @@ ASYNC_SOURCES = ../Sources_Common/Async/MainLoop.cpp ../Sources_Common/Async/IoC
 	../Sources_Common/Async/AppScope.cpp
 ASYNC_HEADERS = ../Sources_Common/Async/MxExecution.h ../Sources_Common/Async/MainLoop.h \
 	../Sources_Common/Async/MainThread.h ../Sources_Common/Async/AppScope.h ../Sources_Common/Async/IoContext.h \
-	../Sources_Common/Async/Blocking.h ../Sources_Common/Async/WaitPumping.h
+	../Sources_Common/Async/Blocking.h ../Sources_Common/Async/WaitPumping.h ../Sources_Common/Async/ThreadStop.h
 
 $(ASYNC_TEST): ../Sources_Common/Async/Tests/AsyncTest.cpp $(ASYNC_SOURCES) $(ASYNC_HEADERS)
 	$(CXX) @CXXFLAGS@ -Wall -Wextra $(MX_CPPFLAGS) -o $@ ../Sources_Common/Async/Tests/AsyncTest.cpp \
@@ -1347,10 +1350,26 @@ $(MBOX_LOADER_TEST): $(MBOX_LOADER_SOURCES) ../Sources_Common/Mail/Mailbox/CMbox
 check-mbox-loader: $(MBOX_LOADER_TEST)
 	./$(MBOX_LOADER_TEST)
 
+#
+# The account starter with fake starts (CAccountStarter, CServerLogons,
+# ASYNC-HARMONIZATION-PLAN.md 9.7, step 3; no Mulberry or GUI dependencies)
+#
+ACCOUNT_STARTER_TEST = account-starter-test$E
+ACCOUNT_STARTER_SOURCES = ../Sources_Common/Mail/Control/Tests/CAccountStarterTest.cpp \
+	../Sources_Common/Mail/Control/CAccountStarter.cpp ../Sources_Common/Mail/Control/CServerLogons.cpp $(ASYNC_SOURCES)
+
+$(ACCOUNT_STARTER_TEST): $(ACCOUNT_STARTER_SOURCES) ../Sources_Common/Mail/Control/CAccountStarter.h \
+		../Sources_Common/Mail/Control/CServerLogons.h $(ASYNC_HEADERS)
+	$(CXX) @CXXFLAGS@ -Wall -Wextra $(MX_CPPFLAGS) -I../Sources_Common/Mail/Control -o $@ $(ACCOUNT_STARTER_SOURCES) \
+		-lpthread @OAUTH2_TOOL_LIBS@
+
+check-account-starter: $(ACCOUNT_STARTER_TEST)
+	./$(ACCOUNT_STARTER_TEST)
+
 check: check-keyring check-store-choice check-secret-service check-mx-execution check-async check-oauth2-providers \
 	check-oauth2-account-client check-oauth2-client-secrets check-oauth2-manager check-oauth2-sign-in \
 	check-oauth2-secret-move check-text-input check-oauth2-bearer check-http-error-body \
-	check-oauth2-error-advice check-secret-scan check-stored-answer check-mbox-loader
+	check-oauth2-error-advice check-secret-scan check-stored-answer check-mbox-loader check-account-starter
 
 distclean:
 	-$(MAKE) clean

@@ -83,6 +83,7 @@ protected:
 	const cdstrvect& mErrors;
 
 	virtual void Work();
+	virtual unsigned long StoppedResult() const;
 };
 
 // Force close a server at idle time
@@ -634,6 +635,7 @@ protected:
 	const char*	mRsrcID;
 
 	virtual void Work();
+	virtual unsigned long StoppedResult() const;
 };
 
 // Error dialog alert - must be sync as a result is required before continuing
@@ -657,6 +659,7 @@ protected:
 	cdstring						mExtra1;
 
 	virtual void Work();
+	virtual unsigned long StoppedResult() const;
 };
 
 // Update IMAP status

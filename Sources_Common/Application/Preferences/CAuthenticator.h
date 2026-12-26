@@ -26,6 +26,8 @@
 #include "CFutureItems.h"
 #include "cdstring.h"
 
+#include <shared_mutex>
+
 class CAuthPlugin;
 class CINETAccount;
 
@@ -74,7 +76,8 @@ public:
 	virtual cdstring GetUniqueness(void) const									// Get string that defines 'uniqueness' of authenticator
 		{ return mAuthenticator->GetUniqueness(); }
 
-	virtual const cdstring& GetActualUID() const
+	// A copy (the user may change meanwhile, on another thread)
+	virtual cdstring GetActualUID() const
 		{ return cdstring::null_str; }
 
 	virtual cdstring GetInfo(void) const;
@@ -118,19 +121,24 @@ private:
 	CFutureItems	mFuture;
 };
 
+// The user and the password are read and written by logons on any thread
+// (the main thread, background mailbox logons, the mail check's
+// reconnects; several accounts at once, async plan 9.7) while other
+// threads read them: both under mCredentialsLock, shared to read, exclusive
+// to write, and read as copies (a reference would be read after the lock
+// is released).  The lock is held only to copy, never across a network
+// call or a dialog.
 class CAuthenticatorUserPswd : public CAuthenticator
 {
 public:
 			CAuthenticatorUserPswd()
 				: CAuthenticator(true)
 				{ mSaveUID = false; mSavePswd = false; }
-			CAuthenticatorUserPswd(const CAuthenticatorUserPswd& copy)
-				: CAuthenticator(copy), mFuture(copy.mFuture)
-				{ mUID = copy.mUID; mPswd = copy.mPswd; mSaveUID = copy.mSaveUID; mSavePswd = copy.mSavePswd; }
+			CAuthenticatorUserPswd(const CAuthenticatorUserPswd& copy);
 	virtual	~CAuthenticatorUserPswd() {}
 
 	int operator==(const CAuthenticatorUserPswd& comp) const				// Compare with same type
-		{ return (mUID == comp.mUID) &&
+		{ return (GetUID() == comp.GetUID()) &&
 					(mSaveUID == comp.mSaveUID) && (mSavePswd == comp.mSavePswd); }
 
 	virtual bool RequiresUserPswd(void) const
@@ -138,15 +146,11 @@ public:
 	virtual bool RequiresKerberos(void) const
 		{ return false; }
 
-	virtual const cdstring& GetUID(void) const
-		{ return mUID; }
-	virtual void SetUID(const cdstring& uid)
-		{ if (mUID != uid) {mUID = uid; mPswd = cdstring::null_str; }}		// Reset password if UID changes
+	virtual cdstring GetUID(void) const;
+	virtual void SetUID(const cdstring& uid);				// Reset password if UID changes
 
-	virtual const cdstring& GetPswd(void) const
-		{ return mPswd; }
-	virtual void SetPswd(const cdstring& pswd)
-		{ mPswd = pswd; secretforms::Remember(pswd); }		// never written in the preferences (task 2.9a)
+	virtual cdstring GetPswd(void) const;
+	virtual void SetPswd(const cdstring& pswd);				// never written in the preferences (task 2.9a)
 	
 	virtual bool GetSaveUID(void) const
 		{ return mSaveUID; }
@@ -159,10 +163,10 @@ public:
 		{ mSavePswd = save_pswd; }
 
 	virtual cdstring GetUniqueness(void) const									// Get string that defines 'uniqueness' of authenticator
-		{ return mUID; }
+		{ return GetUID(); }
 
-	virtual const cdstring& GetActualUID() const
-		{ return mUID; }
+	virtual cdstring GetActualUID() const
+		{ return GetUID(); }
 
 	virtual cdstring GetInfo(void) const;
 	virtual bool SetInfo(char_stream& info, NumVersion vers_prefs);
@@ -179,6 +183,7 @@ public:
 
 private:
 	static unsigned long	sPasswordsRead;
+	mutable std::shared_mutex	mCredentialsLock;		// mUID, mPswd
 	cdstring 		mUID;
 	cdstring 		mPswd;
 	bool 			mSaveUID;
@@ -267,15 +272,12 @@ class CAuthenticatorKerberos : public CAuthenticator
 public:
 			CAuthenticatorKerberos()
 				: CAuthenticator(true) { mDefaultPrincipal = true; mDefaultUID = true; }
-			CAuthenticatorKerberos(const CAuthenticatorKerberos& copy)
-				: CAuthenticator(copy), mFuture(copy.mFuture)
-				{ mDefaultPrincipal = copy.mDefaultPrincipal; mServerPrincipal = copy.mServerPrincipal;
-					mDefaultUID = copy.mDefaultUID; mUID = copy.mUID; }
+			CAuthenticatorKerberos(const CAuthenticatorKerberos& copy);
 	virtual	~CAuthenticatorKerberos() {}
 
 	int operator==(const CAuthenticatorKerberos& comp) const						// Compare with same type
 		{ return (mDefaultPrincipal == comp.mDefaultPrincipal) && (mServerPrincipal == comp.mServerPrincipal) &&
-					(mDefaultUID == comp.mDefaultUID) && (mUID == comp.mUID); }
+					(mDefaultUID == comp.mDefaultUID) && (GetUID() == comp.GetUID()); }
 
 	virtual bool RequiresUserPswd(void) const
 		{ return false; }
@@ -297,21 +299,19 @@ public:
 	virtual void SetUseUID(bool use_default)
 		{ mDefaultUID = use_default; }
 
-	virtual const cdstring& GetUID(void) const
-		{ return mUID; }
-	virtual void SetUID(const cdstring& uid)
-		{ mUID = uid; }
+	// As CAuthenticatorUserPswd's: copies, under mCredentialsLock (the user
+	// recovered is written by a logon, on any thread)
+	virtual cdstring GetUID(void) const;
+	virtual void SetUID(const cdstring& uid);
 
-	virtual const cdstring& GetRecoveredUID() const
-		{ return mRecoveredUID; }
-	virtual void SetRecoveredUID(const cdstring& uid)
-		{ mRecoveredUID = uid; }
+	virtual cdstring GetRecoveredUID() const;
+	virtual void SetRecoveredUID(const cdstring& uid);
 
 	virtual cdstring GetUniqueness(void) const									// Get string that defines 'uniqueness' of authenticator
-		{ return mServerPrincipal + (mDefaultPrincipal ? "1" : "0") + mUID + (mDefaultUID ? "1" : "0"); }
+		{ return mServerPrincipal + (mDefaultPrincipal ? "1" : "0") + GetUID() + (mDefaultUID ? "1" : "0"); }
 
-	virtual const cdstring& GetActualUID() const
-		{ return mRecoveredUID; }
+	virtual cdstring GetActualUID() const
+		{ return GetRecoveredUID(); }
 
 	virtual cdstring GetInfo(void) const;
 	virtual bool SetInfo(char_stream& info, NumVersion vers_prefs);
@@ -320,6 +320,7 @@ private:
 	bool			mDefaultPrincipal;		// Use default principal?
 	cdstring		mServerPrincipal;		// Kerberos Principal
 	bool			mDefaultUID;			// Use default user id?
+	mutable std::shared_mutex	mCredentialsLock;	// mUID, mRecoveredUID
 	cdstring		mUID;					// Server user ID
 	cdstring		mRecoveredUID;			// UID returned by plugin
 	CFutureItems	mFuture;				// Future preference items

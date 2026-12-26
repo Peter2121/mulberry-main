@@ -131,9 +131,11 @@ void CMailControl::MboxServerReconnect(CMboxProtocol* server)
 
 		// An account logged on again: the start's steps it missed while it
 		// waited (CMailAccountManager::ReconnectedAccount), on the main
-		// thread once this reconnect is over; by name (the account may go)
+		// thread once this reconnect is over and it is free (they open
+		// mailboxes: not inside a dialog or a wait); by name (the account
+		// may go)
 		const cdstring account = server->GetAccountName();
-		mulberry::async::PostToMain([account]()
+		mulberry::async::PostWhenFree([account]()
 		{
 			if (CMailAccountManager::sMailAccountManager != NULL)
 				CMailAccountManager::sMailAccountManager->ReconnectedAccount(account);
@@ -1083,12 +1085,10 @@ bool CMailControl::DoUserIDPassword(CAuthenticatorUserPswd* auth,
 	// Flag for first time through
 	bool save_MUPrefsUsed = CMulberryApp::sApp->MUPrefsUsed() && first;
 
-	// check for admin pswd
-	if (!CAdminLock::sAdminLock.mInitialPswd.empty())
-	{
-		auth->SetPswd(CAdminLock::sAdminLock.mInitialPswd);
-		CAdminLock::sAdminLock.mInitialPswd = cdstring::null_str;
-	}
+	// check for admin pswd (taken once, whatever the thread)
+	const cdstring initial_pswd = CAdminLock::sAdminLock.TakeInitialPswd();
+	if (!initial_pswd.empty())
+		auth->SetPswd(initial_pswd);
 
 	// Need special case for first time through Match User ID and Password
 	bool first_save_user = first || save_user;
@@ -1272,24 +1272,31 @@ bool CMailControl::DoUserIDPassword(CAuthenticatorUserPswd* auth,
 				return false;
 
 			// Look for change to uid & pswd and force change and prefs update
+			// (the preferences marked on the main thread, which owns them: a
+			// logon may run on another, async plan 9.7 step 3)
 			if ((old_uid != uid) || (old_pswd != pswd))
 			{
 				if (old_uid != uid)
 					auth->SetUID(uid);
 				if (old_pswd != pswd)
 					auth->SetPswd(pswd);
-				if (rmail)
-					CPreferences::sPrefs->mMailAccounts.SetDirty();
-				else if (rsmtp)
-					CPreferences::sPrefs->mSMTPAccounts.SetDirty();
-				else if (rprefs)
-					CPreferences::sPrefs->mRemoteAccounts.SetDirty();
-				else if (radbk)
-					CPreferences::sPrefs->mAddressAccounts.SetDirty();
-				else if (rfilter)
-					CPreferences::sPrefs->mSIEVEAccounts.SetDirty();
-				else if (rhttp)
-					CPreferences::sPrefs->mCalendarAccounts.SetDirty();
+				mulberry::async::RunOnMain([rmail, rsmtp, rprefs, radbk, rfilter, rhttp]()
+				{
+					if (CPreferences::sPrefs == NULL)
+						return;
+					if (rmail)
+						CPreferences::sPrefs->mMailAccounts.SetDirty();
+					else if (rsmtp)
+						CPreferences::sPrefs->mSMTPAccounts.SetDirty();
+					else if (rprefs)
+						CPreferences::sPrefs->mRemoteAccounts.SetDirty();
+					else if (radbk)
+						CPreferences::sPrefs->mAddressAccounts.SetDirty();
+					else if (rfilter)
+						CPreferences::sPrefs->mSIEVEAccounts.SetDirty();
+					else if (rhttp)
+						CPreferences::sPrefs->mCalendarAccounts.SetDirty();
+				});
 			}
 		}
 	}

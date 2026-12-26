@@ -56,6 +56,11 @@ void CAcceptCertTask::Work()
 	mResult = CAcceptCertDialog::PoseDialog(mCert, mErrors);
 }
 
+unsigned long CAcceptCertTask::StoppedResult() const
+{
+	return CAcceptCertDialog::eNoAccept;
+}
+
 #pragma mark ____________________________CServerForceoffTask
 
 void CServerForceoffTask::Work()
@@ -603,11 +608,22 @@ void CCautionAlertTxtTask::Work()
 		mResult = CErrorHandler::PutCautionAlertRsrc(mYesNo, mRsrcID);
 }
 
+unsigned long CCautionAlertTxtTask::StoppedResult() const
+{
+	return CErrorHandler::Cancel;
+}
+
 #pragma mark ____________________________CErrorDialogTask
 
 void CErrorDialogTask::Work()
 {
 	mResult = CErrorDialog::PoseDialog(mType, mBtn1, mBtn2, mBtn3, mBtn4, mStrId, mCancelID, mExtra1.length() ? mExtra1.c_str() : NULL);
+}
+
+// What the dialog returns when closed by its cancel button or Escape
+unsigned long CErrorDialogTask::StoppedResult() const
+{
+	return CErrorDialog::eBtn2;
 }
 
 #pragma mark ____________________________CIMAPStatusTask

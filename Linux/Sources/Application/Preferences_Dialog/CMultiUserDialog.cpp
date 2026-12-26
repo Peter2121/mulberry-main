@@ -578,7 +578,7 @@ void CMultiUserDialog::UpdatePrefs(void)
 	CPreferences::sPrefs->MultiuserConfigure(str, real_name, false);
 
 	// Store password
-	CAdminLock::sAdminLock.mInitialPswd = mPassword->GetText().GetCString();
+	CAdminLock::sAdminLock.SetInitialPswd(mPassword->GetText().GetCString());
 
 	// Now do any config update of prefs - this will override default MU startup
 	if (CPluginManager::sPluginManager.HasConfig())
