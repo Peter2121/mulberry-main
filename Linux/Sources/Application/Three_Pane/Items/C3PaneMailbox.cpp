@@ -117,9 +117,11 @@ void C3PaneMailbox::SetOpenItems(const cdstrvect& items)
 
 void C3PaneMailbox::DoClose()
 {
-	// Get the list of mailboxes currently open
+	// Get the list of mailboxes currently open, with those still to come (a
+	// restore running, tabs of an account not logged on yet): kept for the
+	// next start
 	cdstrvect opened;
-	mMailboxView->GetSubstituteItems(opened);
+	mMailboxView->GetSavedSubstituteItems(opened);
 	CPreferences::sPrefs->m3PaneOpenMailboxes.SetValue(opened);
 
 	// Close the mailbox view

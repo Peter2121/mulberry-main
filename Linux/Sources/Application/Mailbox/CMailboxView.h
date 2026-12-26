@@ -221,6 +221,7 @@ public:
 			void	SetSubstitute(unsigned long index);							// Set this as the current substitute view
 			void	CycleSubstitute(bool forward);								// Cycle to next tab in the list
 			void	GetSubstituteItems(cdstrvect& items) const;					// Get list of current items
+			void	GetSavedSubstituteItems(cdstrvect& items) const;			// The tabs to save: those shown, then those still to come
 			void	SetSubstituteItems(const cdstrvect& items);					// Set list of items
 			void	AddSubstituteItems(const cdstrvect& items);					// Add items (to a restore running)
 			void	EndSubstituteItems(bool use_dynamic);						// SetSubstituteItems' tabs all added

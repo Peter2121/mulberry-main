@@ -1102,6 +1102,24 @@ Effort: about 6–9 days with the tests. Then calendars and address books.
 - Built clean; `gmake check` 20 suites passed.  `tmp/LIVE-TESTS.md`
   section AD, steps 1 and 6.
 
+#### Tabs saved at quit (2026-12-26, found in the tests)
+
+- **Problem:** the 3-pane saved at its close (quit) only the tabs shown
+  (`GetSubstituteItems`).  Tabs still to come were lost for good: those of a
+  restore running (since C1; longer with steps 3-4: a tab waits for its
+  account's start and for the tabs before it) and those missed by an account
+  not logged on (no network, a prompt cancelled, logged off while starting;
+  kept in memory only, since C1c).
+- **Fix:** `CMailboxView::GetSavedSubstituteItems` (used by
+  `C3PaneMailbox::DoClose`): the tabs shown, then the restore's entries not
+  added yet (not those skipped) and the saved tabs of accounts whose tabs
+  are missed (`CMailAccountManager::HasMissedTabs`), each in its saved
+  place: after the nearest one before it in the list saved last that is
+  kept, or first; tabs the user opened stay where they are.  An account not
+  set to log on at start keeps the original behaviour (its tabs not
+  restored).  The offline and online switch keeps its own copy, unchanged.
+- `tmp/LIVE-TESTS.md` section AD, steps 13-14.
+
 ## 10. Message lists loaded in the background
 
 *Added 2026-12-13, on branch `async-harmonization`. Not started.*

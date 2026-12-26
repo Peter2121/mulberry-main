@@ -1038,6 +1038,113 @@ void DeferTabEntries(const std::shared_ptr<STabRestore>& restore, size_t first)
 
 } // namespace
 
+// The tabs to save (the 3-pane closed: quit): those shown, then those still
+// to come, so that a quit before they come does not lose them: the entries of
+// a restore running not added yet, and the saved tabs of an account whose
+// tabs are missed (restored at its next logon: MarkMissedTabs).  Each one in
+// its saved place: after the nearest one before it in the list saved last
+// that is kept, or first; one not in that list, last
+void CMailboxView::GetSavedSubstituteItems(cdstrvect& items) const
+{
+	GetSubstituteItems(items);
+
+	// The tabs (name, locked, dynamic) shown, and those saved last
+	struct STab
+	{
+		cdstring	mName;
+		cdstring	mLocked;
+		cdstring	mDynamic;
+	};
+	const auto read = [](const cdstrvect& list, std::vector<STab>& tabs)
+	{
+		if (list.empty() || ((list.size() - 1) % 3 != 0))
+			return;
+		for(cdstrvect::size_type i = 1; i + 2 < list.size(); i += 3)
+			tabs.push_back(STab{list[i], list[i + 1], list[i + 2]});
+	};
+	const auto position = [](const std::vector<STab>& tabs, const cdstring& name)
+	{
+		for(size_t i = 0; i < tabs.size(); i++)
+		{
+			if (tabs[i].mName == name)
+				return static_cast<long>(i);
+		}
+		return -1L;
+	};
+	std::vector<STab> tabs;
+	read(items, tabs);
+	std::vector<STab> saved;
+	read(CPreferences::sPrefs->m3PaneOpenMailboxes.GetValue(), saved);
+
+	// Those still to come, not shown
+	std::vector<STab> to_come;
+	const auto still_to_come = [&tabs, &to_come, &position](const STab& tab)
+	{
+		if ((position(tabs, tab.mName) < 0) && (position(to_come, tab.mName) < 0))
+			to_come.push_back(tab);
+	};
+	std::map<const CMailboxView*, std::shared_ptr<STabRestore> >::const_iterator found = sTabRestores.find(this);
+	if ((found != sTabRestores.end()) && !found->second->mEnded)
+	{
+		const STabRestore& restore = *found->second;
+		for(size_t i = restore.mNext; i < restore.mEntries.size(); i++)
+		{
+			const STabRestore::SEntry& entry = restore.mEntries[i];
+			if (entry.mState != STabRestore::eSkipped)
+				still_to_come(STab{entry.mAccountName, entry.mLocked ? cValueBoolTrue : cValueBoolFalse,
+									entry.mDynamic ? cValueBoolTrue : cValueBoolFalse});
+		}
+	}
+	for(std::vector<STab>::const_iterator tab = saved.begin(); tab != saved.end(); tab++)
+	{
+		STabRestore::SEntry entry;
+		entry.mAccountName = (*tab).mName;
+		CMboxProtocol* proto = FindEntryProtocol(entry);
+		if (proto && CMailAccountManager::sMailAccountManager->HasMissedTabs(proto->GetAccountName()))
+			still_to_come(*tab);
+	}
+	if (to_come.empty())
+		return;
+
+	// In the order of the list saved last (those not in it last), each after
+	// the nearest one before it there that is kept, or first
+	std::stable_sort(to_come.begin(), to_come.end(), [&saved, &position](const STab& a, const STab& b)
+	{
+		const long pa = position(saved, a.mName);
+		const long pb = position(saved, b.mName);
+		return (pa >= 0) && ((pb < 0) || (pa < pb));
+	});
+	for(std::vector<STab>::const_iterator tab = to_come.begin(); tab != to_come.end(); tab++)
+	{
+		const long in_saved = position(saved, (*tab).mName);
+		if (in_saved < 0)
+		{
+			tabs.push_back(*tab);
+			continue;
+		}
+		size_t at = 0;
+		for(long j = in_saved - 1; j >= 0; j--)
+		{
+			const long kept = position(tabs, saved[j].mName);
+			if (kept >= 0)
+			{
+				at = kept + 1;
+				break;
+			}
+		}
+		tabs.insert(tabs.begin() + at, *tab);
+	}
+
+	// Written back after the use-dynamic flag
+	items.erase(items.begin() + 1, items.end());
+	for(std::vector<STab>::const_iterator tab = tabs.begin(); tab != tabs.end(); tab++)
+	{
+		items.push_back((*tab).mName);
+		items.push_back((*tab).mLocked);
+		items.push_back((*tab).mDynamic);
+	}
+}
+
 // Set list of items
 void CMailboxView::SetSubstituteItems(const cdstrvect& items)
 {

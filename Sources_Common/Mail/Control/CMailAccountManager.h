@@ -186,6 +186,8 @@ public:
 	// CMailControl::MboxServerReconnect) or a start of it (StartedProtocol).
 	// Main thread
 	void MarkMissedTabs(const cdstring& account);
+	bool HasMissedTabs(const cdstring& account) const				// Its saved tabs still to restore
+		{ return mMissedTabs.count(account) != 0; }
 	void ReconnectedAccount(const cdstring& account);
 
 	// A saved tab skipped because its mailbox's own connection failed for a
