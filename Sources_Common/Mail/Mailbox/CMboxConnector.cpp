@@ -68,6 +68,8 @@ struct Job
 	std::stop_source					stop;
 	std::shared_ptr<async::IoContext>	io;					// its own thread
 	bool								running = false;
+	bool								waiting_account = false;	// its account still starting: no logon until StartEnded
+	bool								waited_account = false;		// it did wait for its account's start (timing log)
 	bool								finishing = false;	// nothing to log on: its completion posted, not started again
 	bool								detached = false;	// ended by Stop(): its completion does nothing
 	// Set by the logon's thread when its work is over (joining is then quick)
@@ -121,6 +123,48 @@ void Drop(const std::shared_ptr<Job>& job)
 				}
 			}
 		});
+}
+
+// The openings run with the mailbox found again by name, as the callers
+// would have run them had nothing been deferred (the mailbox open meanwhile
+// in another place, or a connection kept for it); later, on the main thread
+// when it is free.  Listed meanwhile (finishing): its account logging off or
+// removed tells its openings instead (Stop)
+void OpenLater(const std::shared_ptr<Job>& job)
+{
+	job->finishing = true;
+	async::PostWhenFree([job]()
+	{
+		if (std::find(sJobs.begin(), sJobs.end(), job) == sJobs.end())
+			return;
+		sJobs.remove(job);
+		CMbox* mbox = job->proto->IsLoggedOn() ? job->proto->FindMbox(job->name) : nullptr;
+		std::vector<Opening> opens;
+		opens.swap(job->opens);
+		CMboxConnector::StSynchronous synchronous;
+		for (const Opening& opening : opens)
+		{
+			try
+			{
+				opening.open(mbox);
+			}
+			catch (...)
+			{
+				CLOG_LOGCATCH(...);
+			}
+		}
+	});
+}
+
+// What the opening's commands are built from, as CMbox::Open will have it
+// (the deferred openings select: Open's default; no message known)
+void SetOpening(const std::shared_ptr<Job>& job, CMbox* mbox)
+{
+	job->opening.mName = mbox->GetName();
+	job->opening.mExamine = false;
+	job->opening.mUIDValidity = mbox->GetUIDValidity();
+	job->opening.mModSeq = mbox->GetHighestModSeq();
+	job->opening.mUsesACLs = job->proto->UsingACLs();
 }
 
 // "imap.gmail.com": the account's server, for the logons per server
@@ -208,7 +252,8 @@ std::string OutcomeDetails(const std::shared_ptr<Job>& job, EJobResult result, b
 	else if (!found)
 		details += cancelled_by_user ? "sign-in cancelled, not opened" : "the mailbox gone, not opened";
 	else if (result == eJobReady)
-		details += "ready, handed to its openings";
+		details += job->waited_account ? "ready after its account's start, handed to its openings" :
+										 "ready, handed to its openings";
 	else if (result == eJobPrepareFailed)
 		details += "preparation failed, tried again on the main thread";
 	else
@@ -445,7 +490,7 @@ void StartNext()
 		return;
 	for (const std::shared_ptr<Job>& job : std::list<std::shared_ptr<Job>>(sJobs))
 	{
-		if (job->running || job->finishing || job->stop.stop_requested())
+		if (job->running || job->finishing || job->waiting_account || job->stop.stop_requested())
 			continue;
 		if (CServerLogons::Running(job->server) >= CServerLogons::cMaxPerServer)
 			continue;
@@ -455,11 +500,15 @@ void StartNext()
 
 } // namespace
 
-bool CMboxConnector::Defer(CMbox* mbox, OpenFunction open, NetworkFailedFunction network_failed)
+namespace
 {
-	if (sSynchronous || (mbox == nullptr) || !async::InMainThread())
-		return false;
 
+// A deferred opening of proto's mailbox name (main thread): mbox, the
+// mailbox when its account is logged on; none while it starts (its list may
+// not have it yet).  False: nothing deferred, the caller opens now
+bool DeferOpening(CMboxProtocol* proto, const cdstring& name, CMbox* mbox,
+	CMboxConnector::OpenFunction open, CMboxConnector::NetworkFailedFunction network_failed)
+{
 	// Its logons woken when a logon of their server is over (once)
 	static const bool sWaiting = []()
 	{
@@ -468,12 +517,60 @@ bool CMboxConnector::Defer(CMbox* mbox, OpenFunction open, NetworkFailedFunction
 	}();
 	(void) sWaiting;
 
-	// Only a remote mailbox not open yet, of an account whose own connection
-	// is logged on (its credentials are known in this run)
-	CMboxProtocol* proto = mbox->GetProtocol();
-	if ((proto == nullptr) || mbox->IsOpen() || mbox->IsLocalMbox() ||
-		proto->IsOffline() || proto->IsDisconnected() || !proto->IsLoggedOn())
+	// Asked again meanwhile: one logon, the openings in order
+	for (const std::shared_ptr<Job>& job : sJobs)
+	{
+		if ((job->proto == proto) && (job->name == name) && !job->stop.stop_requested())
+		{
+			job->opens.push_back(Opening{std::move(open), std::move(network_failed)});
+			return true;
+		}
+	}
+
+	// Also with a free connection logged on (task C8): its opening prepared
+	// first, the opening taking it then.  For an account still starting: kept
+	// until its start ends (StartEnded)
+	std::shared_ptr<Job> job = std::make_shared<Job>();
+	job->proto = proto;
+	job->name = name;
+	job->opens.push_back(Opening{std::move(open), std::move(network_failed)});
+	job->server = ServerKey(proto);
+	if (mbox != nullptr)
+		SetOpening(job, mbox);
+	else
+	{
+		job->waiting_account = true;
+		job->waited_account = true;
+	}
+	sJobs.push_back(job);
+	StartNext();
+	return true;
+}
+
+// Neither offline nor disconnected (no network logon), logged on (its
+// credentials are known in this run) or starting in the background (async
+// plan 9.7, step 4)
+bool Deferrable(CMboxProtocol* proto)
+{
+	return (proto != nullptr) && !proto->IsOffline() && !proto->IsDisconnected() &&
+			(proto->IsLoggedOn() || proto->IsStarting());
+}
+
+} // namespace
+
+bool CMboxConnector::Defer(CMbox* mbox, OpenFunction open, NetworkFailedFunction network_failed)
+{
+	if (sSynchronous || (mbox == nullptr) || !async::InMainThread())
 		return false;
+
+	// Only a remote mailbox not open yet
+	CMboxProtocol* proto = mbox->GetProtocol();
+	if (mbox->IsOpen() || mbox->IsLocalMbox() || !Deferrable(proto))
+		return false;
+
+	// Its account starting: by name (its list is loaded at its install)
+	if (!proto->IsLoggedOn())
+		return DeferOpening(proto, mbox->GetName(), nullptr, std::move(open), std::move(network_failed));
 
 	// Open already in another place (another instance of it)
 	if (proto->FindOpenMbox(mbox->GetName()) != nullptr)
@@ -483,34 +580,66 @@ bool CMboxConnector::Defer(CMbox* mbox, OpenFunction open, NetworkFailedFunction
 	if (FindPrepared(proto, mbox->GetName()) != sPrepared.end())
 		return false;
 
-	// Asked again meanwhile: one logon, the openings in order
-	for (const std::shared_ptr<Job>& job : sJobs)
+	return DeferOpening(proto, mbox->GetName(), mbox, std::move(open), std::move(network_failed));
+}
+
+bool CMboxConnector::DeferByName(CMboxProtocol* proto, const cdstring& name, OpenFunction open,
+	NetworkFailedFunction network_failed)
+{
+	if (sSynchronous || !async::InMainThread() || !Deferrable(proto))
+		return false;
+
+	// Logged on: as Defer() for the mailbox, if it is listed
+	if (proto->IsLoggedOn())
 	{
-		if ((job->proto == proto) && (job->name == mbox->GetName()) && !job->stop.stop_requested())
-		{
-			job->opens.push_back(Opening{std::move(open), std::move(network_failed)});
-			return true;
-		}
+		CMbox* mbox = proto->FindMbox(name);
+		return (mbox != nullptr) && Defer(mbox, std::move(open), std::move(network_failed));
 	}
+	return DeferOpening(proto, name, nullptr, std::move(open), std::move(network_failed));
+}
 
-	// Also with a free connection logged on (task C8): its opening prepared
-	// first, the opening taking it then
-	std::shared_ptr<Job> job = std::make_shared<Job>();
-	job->proto = proto;
-	job->name = mbox->GetName();
+void CMboxConnector::StartEnded(CMboxProtocol* proto)
+{
+	if (!async::InMainThread())
+		return;
+	const bool logged_on = proto->IsLoggedOn();
+	for (const std::shared_ptr<Job>& job : std::list<std::shared_ptr<Job>>(sJobs))
+	{
+		if ((job->proto != proto) || !job->waiting_account)
+			continue;
+		job->waiting_account = false;
 
-	// What the opening's commands are built from, as CMbox::Open will have
-	// it (the deferred openings select: Open's default; no message known)
-	job->opening.mName = mbox->GetName();
-	job->opening.mExamine = false;
-	job->opening.mUIDValidity = mbox->GetUIDValidity();
-	job->opening.mModSeq = mbox->GetHighestModSeq();
-	job->opening.mUsesACLs = proto->UsingACLs();
-	job->opens.push_back(Opening{std::move(open), std::move(network_failed)});
-	job->server = ServerKey(proto);
-	sJobs.push_back(job);
+		// Not logged on (no network, refused, cancelled, stopped): not opened,
+		// and not tried again on the main thread (it would log on there, and
+		// ask again); the start shows its error, or tries again
+		const size_t openings = job->opens.size();
+		CMbox* mbox = logged_on ? proto->FindMbox(job->name) : nullptr;
+		if (mbox == nullptr)
+		{
+			sJobs.remove(job);
+			Drop(job);
+			if (timinglog::Enabled())
+				timinglog::Write("net", "mailbox opening deferred", std::chrono::steady_clock::duration::zero(),
+					std::string("mailbox \"") + job->name.c_str() + "\": " +
+					(logged_on ? "the mailbox gone after its account's start" : "its account not started") +
+					", not opened (" + std::to_string(openings) + ((openings == 1) ? " opening)" : " openings)"));
+			continue;
+		}
+
+		// Open meanwhile in another place, or a connection kept for it: the
+		// usual openings, as when nothing is deferred
+		if (mbox->IsOpen() || (proto->FindOpenMbox(job->name) != nullptr) ||
+			(FindPrepared(proto, job->name) != sPrepared.end()))
+		{
+			OpenLater(job);
+			continue;
+		}
+
+		// Its logon and preparation now, in request order
+		SetOpening(job, mbox);
+		job->server = ServerKey(proto);
+	}
 	StartNext();
-	return true;
 }
 
 void CMboxConnector::Stop(CMboxProtocol* proto, bool destroying)

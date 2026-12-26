@@ -28,8 +28,14 @@
 //
 // - Only when the account's own connection is logged on (its credentials are
 //   known in this run: a dialog is unlikely; if one comes, it is shown on the
-//   main thread, as for any logon off it); otherwise the opening is done at
+//   main thread, as for any logon off it), or while it starts in the
+//   background (async plan 9.7, step 4: the opening waits, by the mailbox's
+//   name, until its start ends: StartEnded); otherwise the opening is done at
 //   once, as before.
+// - An account's start that ends without a logon (no network, refused,
+//   cancelled, stopped): its waiting openings are told the mailbox will not
+//   be opened, and not tried on the main thread (the start shows its error,
+//   or tries again).
 // - Then the opening is prepared on that thread (task C8, ASYNC-HARMONIZATION-
 //   PLAN.md 10.13): its SELECT, SEARCHes and MYRIGHTS sent ahead, their
 //   answers stored; the opening takes them instead of the network.  Also for
@@ -59,6 +65,8 @@
 #ifndef __CMBOXCONNECTOR__MULBERRY__
 #define __CMBOXCONNECTOR__MULBERRY__
 
+#include "cdstring.h"
+
 #include <functional>
 
 class CMbox;
@@ -85,6 +93,18 @@ public:
 	// network failure network_failed() is called; without it, the error is
 	// shown (an opening the user asked for)
 	static bool Defer(CMbox* mbox, OpenFunction open, NetworkFailedFunction network_failed = NetworkFailedFunction());
+
+	// The same for a mailbox known by its name (a saved tab): one of an
+	// account still starting, which may not be listed yet; for an account
+	// logged on, Defer() for the mailbox found (false when it is not listed)
+	static bool DeferByName(CMboxProtocol* proto, const cdstring& name, OpenFunction open,
+		NetworkFailedFunction network_failed = NetworkFailedFunction());
+
+	// The account's start in the background has ended (main thread, at its
+	// install or its stop): its waiting openings logged on and prepared in
+	// request order, the mailbox found by name; when it is not logged on, or
+	// the mailbox is not listed, told it will not be opened
+	static void StartEnded(CMboxProtocol* proto);
 
 	// The connection kept for this mailbox, out of the keeping (CMbox::Open,
 	// main thread); nullptr when none

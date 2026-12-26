@@ -1027,6 +1027,47 @@ Effort: about 6–9 days with the tests. Then calendars and address books.
 - Built clean; `gmake check` 20 suites passed.  `tmp/LIVE-TESTS.md`
   section AD.
 
+#### Implementation, step 4 (2026-12-26)
+
+- **The connector waits for a starting account** (`CMboxConnector`): an
+  opening of an account starting in the background is kept, by its
+  mailbox's name (its list is loaded at its install: before it, only INBOX
+  exists), not counted in any limit (`waiting_account`).  `Defer(mbox)`
+  takes it; `DeferByName(proto, name)` for the saved tabs (an account logged
+  on: `Defer` of the mailbox listed).
+- **`StartEnded(proto)`**, called by the mail start's install and its stop
+  (every end: logged on, failed, stopped, a command that waited for it):
+  logged on, each waiting opening finds its mailbox again, its opening's
+  data built from it (UIDVALIDITY, CONDSTORE, rights), and becomes a usual
+  job, in request order; the mailbox open meanwhile elsewhere, or a
+  connection kept for it: the usual openings, when the main thread is free
+  (`OpenLater`, listed meanwhile so that a logoff tells them instead);
+  not listed, or the account not logged on: not opened (`Drop`), and not
+  tried again on the main thread (that would log on there and ask again;
+  the start shows its error or tries again).
+- **Saved tabs in their saved order** (`CMailboxViewCommon`): the restore
+  keeps the tabs of an account starting in their place
+  (`FindEntryProtocol`: the account by the tab's name), hands them over by
+  name; each added once those before it are ready (as C1).  A tab not
+  opened because its account's start ended without a logon is marked missed:
+  restored by the account's next logon (a retry, or the user's).
+- **Fixed from step 3:** a tab of a starting account was marked missed
+  through its mailbox, found only when listed (INBOX): the others were lost
+  until a later logon.  `MissTab` now finds the account by the tab's name
+  (kept for a starting account the connector cannot take: inside its own
+  synchronous openings).
+- Clicks on a starting account's mailbox (3-pane preview, mailbox window, a
+  recycled view) wait in the connector, without a busy dialog; the commands
+  that need the account at once still wait in `StartProtocol`.
+- Open at login unchanged (per account, at its install): wildcard entries
+  need the account's list; across accounts, the order has been set by the
+  connector's logons since C1.
+- Timing: `mailbox opening deferred ... ready after its account's start`,
+  `... its account not started, not opened`, `... the mailbox gone after
+  its account's start`.
+- Built clean; `gmake check` 20 suites passed.  `tmp/LIVE-TESTS.md`
+  section AD updated (steps 2, 3, 11).
+
 ## 10. Message lists loaded in the background
 
 *Added 2026-12-13, on branch `async-harmonization`. Not started.*

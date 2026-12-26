@@ -865,6 +865,9 @@ bool CMailAccountManager::StartInBackground(CMboxProtocol* proto, std::function<
 	start.mStopped = [proto, name, ended]()
 	{
 		proto->SetStarting(false);
+
+		// The openings that waited for it: not opened
+		CMboxConnector::StartEnded(proto);
 		if (timinglog::Enabled())
 			timinglog::Write("start", "account start stopped", std::chrono::steady_clock::duration::zero(), TimingAccount(name));
 		if (ended)
@@ -906,8 +909,13 @@ bool CMailAccountManager::StartInBackground(CMboxProtocol* proto, std::function<
 					cancelled ? ": cancelled" : ": not logged on"));
 		}
 
+		// The openings that waited for it (its saved tabs, a preview, a
+		// window): logged on and prepared now, in their order, before those
+		// that follow; or not opened
+		CMboxConnector::StartEnded(proto);
+
 		// Logged on: its mailboxes to open at login and its saved tabs
-		// (missed by the 3-pane's restore), a mail check
+		// missed by the 3-pane's restore, a mail check
 		if (proto->IsLoggedOn())
 		{
 			StartedProtocol(proto);

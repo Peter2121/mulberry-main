@@ -813,14 +813,31 @@ CMbox* FindTabMbox(const STabRestore::SEntry& entry)
 	return (mbox && mbox->GetProtocol()->IsLoggedOn()) ? mbox : NULL;
 }
 
+// The tab's account, logged on or not, found by the name before the
+// separator (its list may not be loaded yet: an account starting); name: its
+// mailbox's name in it
+CMboxProtocol* FindEntryProtocol(const STabRestore::SEntry& entry, cdstring* name = NULL)
+{
+	CMboxProtocol* proto = CMailAccountManager::sMailAccountManager->GetProtocol(entry.mAccountName);
+	if (proto == NULL)
+		return NULL;
+	cdstring prefix = proto->GetAccountName();
+	prefix += cMailAccountSeparator;
+	if (::strncmp(entry.mAccountName.c_str(), prefix.c_str(), prefix.length()) != 0)
+		return NULL;
+	if (name != NULL)
+		*name = entry.mAccountName.c_str() + prefix.length();
+	return proto;
+}
+
 // A tab skipped: if its account only waits to reconnect (its connection lost,
-// e.g. a network change) or is starting in the background (async plan 9.7,
-// step 3), restored when it is logged on
+// e.g. a network change) or is starting in the background without the
+// connector (async plan 9.7, step 3), restored when it is logged on
 void MissTab(const STabRestore::SEntry& entry)
 {
-	CMbox* mbox = FindEntryMbox(entry);
-	if (mbox && (mbox->GetProtocol()->NeedsReconnect() || mbox->GetProtocol()->IsStarting()))
-		CMailAccountManager::sMailAccountManager->MarkMissedTabs(mbox->GetProtocol()->GetAccountName());
+	CMboxProtocol* proto = FindEntryProtocol(entry);
+	if (proto && (proto->NeedsReconnect() || proto->IsStarting()))
+		CMailAccountManager::sMailAccountManager->MarkMissedTabs(proto->GetAccountName());
 }
 
 // Ended: the connections still kept for its tabs given back
@@ -947,9 +964,12 @@ void AppendTabEntries(const std::shared_ptr<STabRestore>& restore, const cdstrve
 		entry.mState = STabRestore::eWaiting;
 
 		// Add as substitute if it exists (do not select it)
-		// Only do this if the protocol is already logged in (i.e. login at startup is on);
+		// Only do this if the protocol is already logged in (i.e. login at startup is on),
+		// or starting in the background (its mailbox found by name once it is
+		// installed, the tab keeping its place: async plan 9.7, step 4);
 		// one that only waits to reconnect gets its tabs when logged on again
-		if (!FindTabMbox(entry))
+		CMboxProtocol* proto = FindEntryProtocol(entry);
+		if (!FindTabMbox(entry) && !(proto && proto->IsStarting()))
 		{
 			MissTab(entry);
 			continue;
@@ -971,8 +991,7 @@ void DeferTabEntries(const std::shared_ptr<STabRestore>& restore, size_t first)
 {
 	for(size_t i = first; i < restore->mEntries.size(); i++)
 	{
-		CMbox* mbox = FindTabMbox(restore->mEntries[i]);
-		const bool deferred = CMboxConnector::Defer(mbox, [restore, i](CMbox* found)
+		const CMboxConnector::OpenFunction open = [restore, i](CMbox* found)
 		{
 			STabRestore::SEntry& entry = restore->mEntries[i];
 			if (entry.mState != STabRestore::eWaiting)
@@ -980,19 +999,36 @@ void DeferTabEntries(const std::shared_ptr<STabRestore>& restore, size_t first)
 			entry.mState = found ? STabRestore::eReady : STabRestore::eSkipped;
 			if (found && !restore->mEnded)
 				CMboxConnector::Hold(found);
+
+			// Not opened because its account's start ended without a logon (no
+			// network, refused, cancelled, logged off): restored when it is
+			// logged on
+			if (!found && !restore->mEnded)
+			{
+				CMboxProtocol* proto = FindEntryProtocol(entry);
+				if (proto && !proto->IsLoggedOn())
+					CMailAccountManager::sMailAccountManager->MarkMissedTabs(proto->GetAccountName());
+			}
 			AdvanceTabRestore(restore);
-		},
-		[restore, i](const std::function<void()>& show_error)
+		};
+		const CMboxConnector::NetworkFailedFunction network_failed = [restore, i](const std::function<void()>& show_error)
 		{
 			// No network for its connection: skipped (those after it are not
 			// held up), restored later; not for a restore ended (the view
 			// closed, or restoring its tabs anew)
 			if (restore->mEnded || (restore->mEntries[i].mState != STabRestore::eWaiting))
 				return;
-			CMbox* found = FindEntryMbox(restore->mEntries[i]);
-			if (found != NULL)
-				CMailAccountManager::sMailAccountManager->TabMissedWithoutNetwork(found->GetProtocol(), show_error);
-		});
+			CMboxProtocol* proto = FindEntryProtocol(restore->mEntries[i]);
+			if (proto != NULL)
+				CMailAccountManager::sMailAccountManager->TabMissedWithoutNetwork(proto, show_error);
+		};
+
+		// Its account starting: by name (its list is loaded at its install)
+		cdstring name;
+		CMboxProtocol* proto = FindEntryProtocol(restore->mEntries[i], &name);
+		const bool deferred = (proto && proto->IsStarting()) ?
+								CMboxConnector::DeferByName(proto, name, open, network_failed) :
+								CMboxConnector::Defer(FindTabMbox(restore->mEntries[i]), open, network_failed);
 		if (!deferred)
 			restore->mEntries[i].mState = STabRestore::eReady;
 	}
