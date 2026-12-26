@@ -39,9 +39,11 @@
 #include "templs.h"
 
 #include <atomic>
+#include <cstddef>
 #include <exception>
 #include <functional>
 #include <stop_token>
+#include <vector>
 #include <time.h>
 
 // Consts
@@ -287,6 +289,20 @@ public:
 			void	ClearList();							// Clear mbox list after account change
 			void	LoadList(bool deep = false);			// Load mbox list from server
 			void	LoadRemoteList(bool deep = false);
+
+			// The commands that list a hierarchy other than the subscribed
+			// one (LoadRemoteList, and a start's list prepared ahead: async plan
+			// 9.7, step 5): each pattern listed, then its children (the pattern,
+			// the delimiter and %) when the hierarchy has a delimiter by then
+			struct SListStep
+			{
+				bool		mSubscribed = false;	// the subscribed list (no pattern)
+				cdstring	mRoot;					// the pattern listed
+				bool		mChildren = false;		// then its children
+				bool		mDeepenName = false;	// a deep list of a root ending with %: its name ends with * from then on
+				char		mDelimiter = 0;			// for a list prepared: the delimiter expected (0: not known)
+			};
+			void	ListSteps(const CMboxList* list, bool deep, std::vector<SListStep>& steps) const;
 			void	LoadSubList(const CMbox* mbox,
 								bool deep);					// Load mbox sublist from server
 			void	LoadRemoteSubList(const CMbox* mbox,
@@ -368,6 +384,35 @@ public:
 			EOpeningPrepared	PrepareOpening(const SOpeningData& data, std::stop_token stop);
 			// Any thread: answers prepared and not taken yet
 			bool	HasPreparedAnswers() const;
+
+			// The list a start loads, prepared ahead (async plan 9.7, step 5):
+			// the plan taken on the main thread before the start's connect
+			// (ListPlan: what its install will send, in order: the delimiter's
+			// LIST "" "" while it is not known, NAMESPACE when asked, the list,
+			// not deep), then its commands sent ahead and their answers stored
+			// on the start's thread once the connection is logged on
+			// (PrepareList), answered from storage at its install
+			// (LogonInstall, AfterLogon, LoadList).  Not the list after the
+			// namespace's dialog (its answer may change the hierarchies)
+			struct SListPlan
+			{
+				bool					mDelimiter = false;	// LIST "" "" first
+				bool					mNamespace = false;	// NAMESPACE then
+				std::vector<SListStep>	mSteps;				// then the list
+			};
+			SListPlan	ListPlan() const;
+			enum EListPrepared
+			{
+				eListPrepared,			// the commands sent ahead, all or the first ones (stored: how many)
+				eListNotPrepared,		// nothing stored: the install sends them, as before
+				eListFailed,			// an error: the connection out of step
+				eListLost				// the connection lost on a network failure (its alert shown, or held)
+			};
+			EListPrepared	PrepareList(const SListPlan& plan, std::stop_token stop, std::size_t& stored);
+
+			// Main thread, after a start's install: what it prepared and the
+			// install did not take, dropped (a timing line says so)
+			void	DropPreparedAnswers(const char* why);
 
 protected:
 			void	AfterLogon();						// The namespace and the disconnected support, after any logon

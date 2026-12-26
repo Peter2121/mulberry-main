@@ -1385,7 +1385,7 @@ void CIMAPClient::_Namespace(CMboxProtocol::SNamespace* names)
 	{
 		// Issue command
 		INETStartSend("Status::IMAP::Namespace", "Error::IMAP::OSErrFindAll", "Error::IMAP::NoBadFindAll");
-		INETSendString(cNAMESPACE);
+		SendNamespaceText();
 		INETFinishSend();
 
 		// Clean up
@@ -1884,6 +1884,42 @@ void CIMAPClient::_FindAllSubsMbox(CMboxList* mboxes)
 
 	// Depends on server version
 	INETStartSend("Status::IMAP::FindingAllSubs", "Error::IMAP::OSErrFindAll", "Error::IMAP::NoBadFindAll");
+	SendSubsListText();
+	INETFinishSend();
+
+} // CIMAPClient::_FindAllSubsMbox
+
+// Find all mboxes
+void CIMAPClient::_FindAllMbox(CMboxList* mboxes)
+{
+	// Unset flag to stop adding subscribed flag
+	mFindingSubs = false;
+	InitItemCtr();
+
+	// Get the WD (NULL => do hierarchy character descovery)
+	mCurrentWD = mboxes;
+
+	// Turn on/off flag for hierarchy delimiter search
+	const bool discovery = (mboxes == NULL);
+	StValueChanger<bool> _delimiter(mFindingHier, discovery);
+
+	// Depends on server version; a LIST's statuses (not the delimiter's
+	// discovery) reset before it is sent
+	INETStartSend("Status::IMAP::FindingAll", "Error::IMAP::OSErrFindAll", "Error::IMAP::NoBadFindAll");
+	if (!discovery && ((mVersion == eIMAP4) || (mVersion == eIMAP4rev2) || (mVersion == eIMAP4rev1)))
+		mListStatusDone = false;
+	SendListText(mboxes ? mboxes->GetRoot() : cdstring::null_str, discovery);
+	INETFinishSend();
+
+	if (mHasListExtended && mHasListStatus && !discovery)
+		mListStatusDone = true;
+
+} // CIMAPClient::_FindAllMbox
+
+// The subscribed list's text: FIND MAILBOX, LIST (SUBSCRIBED) with RETURN
+// options, or LSUB, as the server allows
+void CIMAPClient::SendSubsListText()
+{
 	switch(mVersion)
 	{
 	case eIMAP2bis:
@@ -1930,28 +1966,15 @@ void CIMAPClient::_FindAllSubsMbox(CMboxList* mboxes)
 		}
 		break;
 	}
-	INETFinishSend();
+}
 
-} // CIMAPClient::_FindAllSubsMbox
-
-// Find all mboxes
-void CIMAPClient::_FindAllMbox(CMboxList* mboxes)
+// A LIST's text (FIND ALL.MAILBOX for IMAP2bis): root, the pattern (not
+// encoded yet); discovery: the hierarchy delimiter's, the plain LIST "" ""
+void CIMAPClient::SendListText(const cdstring& root, bool discovery)
 {
-	// Unset flag to stop adding subscribed flag
-	mFindingSubs = false;
-	InitItemCtr();
-
-	// Get the WD (NULL => do hierarchy character descovery)
-	mCurrentWD = mboxes;
-	cdstring wd = (mboxes ? mboxes->GetRoot() : cdstring::null_str);
+	cdstring wd = root;
 	EncodeMailboxName(wd);
 
-	// Turn on/off flag for hierarchy delimiter search
-	const bool discovery = (mboxes == NULL);
-	StValueChanger<bool> _delimiter(mFindingHier, discovery);
-
-	// Depends on server version
-	INETStartSend("Status::IMAP::FindingAll", "Error::IMAP::OSErrFindAll", "Error::IMAP::NoBadFindAll");
 	switch(mVersion)
 	{
 	case eIMAP2bis:
@@ -1986,8 +2009,6 @@ void CIMAPClient::_FindAllMbox(CMboxList* mboxes)
 			// discovery is the plain LIST "" "" (RFC 3501 6.3.8, RFC 9051
 			// 6.3.9): with RETURN options servers take "" as a mailbox name
 			// and answer no line (GMail, Dovecot), nor does it get statuses
-			if (!discovery)
-				mListStatusDone = false;
 			INETSendString(cLIST);
 			INETSendString(cSpace);
 			INETSendString(list_spec);
@@ -2013,12 +2034,65 @@ void CIMAPClient::_FindAllMbox(CMboxList* mboxes)
 			break;
 		}
 	}
-	INETFinishSend();
+}
 
-	if (mHasListExtended && mHasListStatus && !discovery)
-		mListStatusDone = true;
+// The NAMESPACE command's text
+void CIMAPClient::SendNamespaceText()
+{
+	INETSendString(cNAMESPACE);
+}
 
-} // CIMAPClient::_FindAllMbox
+// A start's list prepared ahead (async plan 9.7, step 5): the plan's commands,
+// their texts built by the code that sends them at the install, sent in its
+// order up to one whose text is not known (a delimiter not known yet), their
+// answers stored
+CINETClient::EPrepared CIMAPClient::PrepareList(const CMboxProtocol::SListPlan& plan, std::size_t& stored)
+{
+	stored = 0;
+	std::vector<std::string> commands;
+	const auto add = [this, &commands](const std::function<void()>& pieces)
+	{
+		std::string text;
+		if (!INETCollectText(pieces, text))
+			return false;
+		commands.push_back(text);
+		return true;
+	};
+
+	// LogonInstall: the delimiter; AfterLogon: the namespace (when the server
+	// has it: none sent otherwise)
+	bool known = true;
+	if (plan.mDelimiter)
+		known = add([this]() { SendListText(cdstring::null_str, true); });
+	if (known && plan.mNamespace && mHasNamespace)
+		known = add([this]() { SendNamespaceText(); });
+
+	// LoadRemoteList: each step, its children when a delimiter is expected
+	for(std::vector<CMboxProtocol::SListStep>::const_iterator step = plan.mSteps.begin(); known && (step != plan.mSteps.end()); step++)
+	{
+		if ((*step).mSubscribed)
+		{
+			known = add([this]() { SendSubsListText(); });
+			continue;
+		}
+		const cdstring root = (*step).mRoot;
+		known = add([this, &root]() { SendListText(root, false); });
+		if (known && (*step).mChildren)
+		{
+			if (!(*step).mDelimiter)
+				break;
+			cdstring children = root;
+			children += (*step).mDelimiter;
+			children += cWILDCARD_NODIR;
+			known = add([this, &children]() { SendListText(children, false); });
+		}
+	}
+
+	if (commands.empty())
+		return ePreparedRefused;
+	return INETPrepareCommands(commands, "Status::IMAP::FindingAll", "Error::IMAP::OSErrFindAll",
+								"Error::IMAP::NoBadFindAll", stored);
+}
 
 // Find only special-use mailboxes (RFC 6154)
 void CIMAPClient::_FindSpecialUseMbox(CMboxList* mboxes)

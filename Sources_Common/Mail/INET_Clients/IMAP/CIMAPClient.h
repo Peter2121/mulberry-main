@@ -199,6 +199,7 @@ protected:
 	virtual void	_SelectMbox(CMbox* mbox,
 								bool examine = false);	// Do Selection
 	virtual EPrepared	PrepareOpening(const CMboxProtocol::SOpeningData& data);	// task C8
+	virtual EPrepared	PrepareList(const CMboxProtocol::SListPlan& plan, std::size_t& stored);	// async plan 9.7, step 5
 	virtual void	_Deselect(CMbox* mbox);				// Unselect
 
 	virtual void	_CheckMbox(CMbox* mbox,				// Do check
@@ -407,6 +408,12 @@ protected:
 									CSequence* known_uids, CSequence* seq_set, CSequence* uid_set);
 	void			SendSearchText(const CSearchItem* spec, bool uids, bool save);
 	void			SendMyRightsText(const cdstring& name);
+	// The list commands' texts (their pieces, sent or collected): LIST of a
+	// pattern (root: not encoded; discovery: the delimiter's, without RETURN
+	// options), the subscribed list, NAMESPACE
+	void			SendListText(const cdstring& root, bool discovery);
+	void			SendSubsListText();
+	void			SendNamespaceText();
 
 	// The opening prepared on this connection (task C8): what its SELECT was
 	// built from.  Written before the connection is handed to the main

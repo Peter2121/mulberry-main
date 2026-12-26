@@ -1068,6 +1068,40 @@ Effort: about 6–9 days with the tests. Then calendars and address books.
 - Built clean; `gmake check` 20 suites passed.  `tmp/LIVE-TESTS.md`
   section AD updated (steps 2, 3, 11).
 
+#### Implementation, step 5 (2026-12-26)
+
+- **One list plan for the install and its preparation:** `LoadRemoteList`'s
+  choice of commands per hierarchy (a root with `*`, with `%` then its
+  children, without wildcard, `%` alone, any other name) moved into
+  `CMboxProtocol::ListSteps`; `LoadRemoteList` runs its steps (the same
+  commands, the children when the hierarchy has a delimiter by then, the
+  deep list's name change kept).
+- **`ListPlan()`** (main thread, in the start's `mBefore`, a copy for the
+  thread): the delimiter's `LIST "" ""` while not known, `NAMESPACE` when
+  asked (initial or automatic), then the list's steps (not deep, as
+  `LoadList`'s default; skipped as `LoadRemoteList` skips: shown, loaded),
+  each with the delimiter expected (its hierarchy's, or the account's); not
+  the list after the namespace's dialog (its answer may change the
+  hierarchies).
+- **`PrepareList()`** (the start's thread, once its connection is logged on,
+  the protocol's lock held): the IMAP client builds the texts with the code
+  that sends them (`SendListText`, `SendSubsListText`, `SendNamespaceText`,
+  split from `_FindAllMbox`, `_FindAllSubsMbox`, `_Namespace` as C8 split
+  `SendSelectText`; their processing state stays with the commands), up to
+  a child whose delimiter is not known, and sends them ahead
+  (`INETPrepareCommands`): answers stored, answered from storage at the
+  install, unchanged code.
+- **Its outcome:** a refusal: what was stored before it kept, the rest sent
+  at the install (its error shown as usual); the connection lost: closed at
+  the install, a network failure (tried again later); out of step: closed
+  at the install, and the start done there synchronously, its errors shown
+  as usual.  What the install did not take is dropped after it
+  (`DropPreparedAnswers`, a timing line).
+- Timing: `account list prepared (background) ...: N answers stored`; the
+  install's list commands `(answered from storage)`.
+- Built clean; `gmake check` 20 suites passed.  `tmp/LIVE-TESTS.md`
+  section AD, steps 1 and 6.
+
 ## 10. Message lists loaded in the background
 
 *Added 2026-12-13, on branch `async-harmonization`. Not started.*

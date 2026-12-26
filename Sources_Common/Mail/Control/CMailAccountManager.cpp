@@ -765,6 +765,9 @@ struct SMailStart
 	CMulberryApp::EINETConnected	mConnected = CMulberryApp::eINETLogonFailed;
 	bool							mNetworkFailed = false;	// failed for a network reason
 	bool							mNoErrorAlert = false;	// as before the start (an abort changes it)
+	CMboxProtocol::SListPlan		mPlan;					// what its install will list (step 5)
+	bool							mListOutOfStep = false;	// its list's preparation put the connection out of step
+	bool							mListLost = false;		// its list's preparation lost the connection (network)
 };
 
 // "account \"Name\"" for the timing log (empty when it is off)
@@ -805,40 +808,72 @@ bool CMailAccountManager::StartInBackground(CMboxProtocol* proto, std::function<
 	{
 		state->mDoOpen = CMulberryApp::sApp->BeginINETBefore(proto);
 		state->mNoErrorAlert = proto->GetNoErrorAlert();
+		state->mPlan = proto->ListPlan();
+		state->mListOutOfStep = false;
+		state->mListLost = false;
 		proto->HoldErrorAlerts(true);
 	};
 
 	// Its thread: open and logon (BeginINETConnect), nothing else changed
-	start.mConnect = [proto, state, name](std::stop_token)
+	start.mConnect = [proto, state, name](std::stop_token stop)
 	{
-		timinglog::Scope timing("start", "account logon (background)");
-		state->mConnected = CMulberryApp::BeginINETConnect(proto, state->mDoOpen, &state->mNetworkFailed);
-		if (timinglog::Enabled())
+		// Open and logon
 		{
-			const char* outcome = "logged on";
-			switch (state->mConnected)
+			timinglog::Scope timing("start", "account logon (background)");
+			state->mConnected = CMulberryApp::BeginINETConnect(proto, state->mDoOpen, &state->mNetworkFailed);
+			if (timinglog::Enabled())
 			{
-			case CMulberryApp::eINETOpenFailed:
-				outcome = state->mNetworkFailed ? "not opened, no network" : "not opened";
-				break;
-			case CMulberryApp::eINETNotOpened:
-				outcome = "not opened (not allowed)";
-				break;
-			case CMulberryApp::eINETLoggedOnAlready:
-				outcome = "logged on already";
-				break;
-			case CMulberryApp::eINETLogonNotAllowed:
-				outcome = "logon not allowed";
-				break;
-			case CMulberryApp::eINETLogonFailed:
-				outcome = state->mNetworkFailed ? "logon failed, no network" :
-						  proto->LogonWasCancelled() ? "logon cancelled" : "logon failed";
-				break;
-			case CMulberryApp::eINETConnectionLoggedOn:
-				break;
+				const char* outcome = "logged on";
+				switch (state->mConnected)
+				{
+				case CMulberryApp::eINETOpenFailed:
+					outcome = state->mNetworkFailed ? "not opened, no network" : "not opened";
+					break;
+				case CMulberryApp::eINETNotOpened:
+					outcome = "not opened (not allowed)";
+					break;
+				case CMulberryApp::eINETLoggedOnAlready:
+					outcome = "logged on already";
+					break;
+				case CMulberryApp::eINETLogonNotAllowed:
+					outcome = "logon not allowed";
+					break;
+				case CMulberryApp::eINETLogonFailed:
+					outcome = state->mNetworkFailed ? "logon failed, no network" :
+							  proto->LogonWasCancelled() ? "logon cancelled" : "logon failed";
+					break;
+				case CMulberryApp::eINETConnectionLoggedOn:
+					break;
+				}
+				timing.SetDetails(TimingAccount(name) + ": " + outcome);
 			}
-			timing.SetDetails(TimingAccount(name) + ": " + outcome);
 		}
+
+		// Its list's commands sent ahead, their answers stored for its
+		// install (async plan 9.7, step 5); a network failure: as its logon's
+		if ((state->mConnected != CMulberryApp::eINETConnectionLoggedOn) || stop.stop_requested())
+			return;
+		timinglog::Scope timing("start", "account list prepared (background)");
+		std::size_t stored = 0;
+		const CMboxProtocol::EListPrepared prepared = proto->PrepareList(state->mPlan, stop, stored);
+		switch (prepared)
+		{
+		case CMboxProtocol::eListPrepared:
+		case CMboxProtocol::eListNotPrepared:
+			break;
+		case CMboxProtocol::eListLost:
+			state->mConnected = CMulberryApp::eINETLogonFailed;
+			state->mNetworkFailed = true;
+			state->mListLost = true;
+			break;
+		case CMboxProtocol::eListFailed:
+			state->mListOutOfStep = true;
+			break;
+		}
+		if (timinglog::Enabled())
+			timing.SetDetails(TimingAccount(name) + ": " + std::to_string(stored) + " answers stored" +
+				((prepared == CMboxProtocol::eListLost) ? ", connection lost (network)" :
+				 (prepared == CMboxProtocol::eListFailed) ? ", failed (out of step)" : ""));
 	};
 
 	// Any thread, when stopped while it connects
@@ -896,17 +931,39 @@ bool CMailAccountManager::StartInBackground(CMboxProtocol* proto, std::function<
 			timing.SetDetails(TimingAccount(name) + ": failed");
 			try
 			{
-				if (CMulberryApp::sApp->BeginINETAfter(proto, state->mDoOpen, state->mConnected))
+				// Its list's preparation lost the connection, or put it out of
+				// step: closed (a try again opens a new one); out of step, the
+				// start done here, as before (its errors shown as usual)
+				if (state->mListLost || state->mListOutOfStep)
+				{
+					try
+					{
+						proto->Close();
+					}
+					catch (...)
+					{
+						CLOG_LOGCATCH(...);
+					}
+				}
+				if (state->mListOutOfStep)
+					StartProtocol(proto);
+
+				// Its list answered from storage (what was prepared)
+				else if (CMulberryApp::sApp->BeginINETAfter(proto, state->mDoOpen, state->mConnected))
 					ListStartedProtocol(proto);
 			}
 			catch (...)
 			{
 				CLOG_LOGCATCH(...);
 			}
+
+			// What it prepared and the install did not take (not expected)
+			proto->DropPreparedAnswers("not taken by the account's install");
 			if (timinglog::Enabled())
 				timing.SetDetails(TimingAccount(name) + (proto->IsLoggedOn() ? ": logged on" :
 					state->mNetworkFailed ? ": no network, tried again later" :
-					cancelled ? ": cancelled" : ": not logged on"));
+					cancelled ? ": cancelled" : ": not logged on") +
+					(state->mListOutOfStep ? " (started again here: its list's preparation failed)" : ""));
 		}
 
 		// The openings that waited for it (its saved tabs, a preview, a
@@ -947,8 +1004,9 @@ bool CMailAccountManager::StartInBackground(CMboxProtocol* proto, std::function<
 			return;
 		}
 
-		// Another failure: its alert, unless the user cancelled
-		if (alert && !cancelled)
+		// Another failure: its alert, unless the user cancelled (started again
+		// here: shown by that start)
+		if (alert && !cancelled && !state->mListOutOfStep)
 			alert();
 	};
 

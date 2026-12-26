@@ -1241,79 +1241,24 @@ void CMboxProtocol::LoadRemoteList(bool deep)
 
 			if (i)
 			{
-				if ((*iter)->IsRootName((*iter)->GetDirDelim()))
+				// Its commands (ListSteps, shared with a start's list prepared
+				// ahead)
+				std::vector<SListStep> steps;
+				ListSteps(*iter, deep, steps);
+				for(std::vector<SListStep>::const_iterator step = steps.begin(); step != steps.end(); step++)
 				{
-					// Look for roots ending with wildcards
-					char c = (*iter)->GetName()[(*iter)->GetName().length() - 1];
-
-					if (c == *cWILDCARD)
-					{
-						// Ends in '*' wildcard: just do full LIST
-						(*iter)->SetRoot((*iter)->GetName());
-						FindAllMbox(*iter);
-					}
-					else if (c == *cWILDCARD_NODIR)
-					// Ends in '%' wildcard: do LIST and then hierarchy descovery
-					{
-						cdstring new_root = (*iter)->GetName();
-
-						// Force it to go deep if required
-						if (deep)
-							const_cast<cdstring&>((*iter)->GetName()).c_str_mod()[(*iter)->GetName().length() - 1] = *cWILDCARD;
-
-						// Hierarchy descovery - boo!
-						(*iter)->SetRoot(new_root);
-						FindAllMbox(*iter);
-
-						// Only do subhierarchy if hierarchies actually exist and have not already been flagged
-						if (!deep && (*iter)->GetDirDelim() && (*iter)->NeedsHierarchyDescovery())
-						{
-							new_root += (*iter)->GetDirDelim();
-							new_root += cWILDCARD_NODIR;
-
-							// Hierarchy descovery - boo!
-							(*iter)->SetRoot(new_root);
-							FindAllMbox(*iter);
-						}
-					}
-					else
-					// Does not end in wildcard: do full hierarchy descovery
-					{
-						cdstring new_root = (*iter)->GetName();
-						new_root += (deep ? cWILDCARD : cWILDCARD_NODIR);
-
-						// Hierarchy descovery - boo!
-						(*iter)->SetRoot(new_root);
-						FindAllMbox(*iter);
-
-						// Only do subhierarchy if hierarchies actually exist
-						if (!deep && (*iter)->GetDirDelim() && (*iter)->NeedsHierarchyDescovery())
-						{
-							new_root += (*iter)->GetDirDelim();
-							new_root += cWILDCARD_NODIR;
-
-							// Hierarchy descovery - boo!
-							(*iter)->SetRoot(new_root);
-							FindAllMbox(*iter);
-						}
-					}
-
-					// Must reset to starting root
-					(*iter)->SetRoot((*iter)->GetName());
-				}
-				// Check for '%' special
-				else if (((*iter)->GetName().length() == 1) &&
-							(*(*iter)->GetName().c_str() == *cWILDCARD_NODIR))
-				{
-					cdstring new_root = (*iter)->GetName();
+					// Force it to go deep if required
+					if ((*step).mDeepenName)
+						const_cast<cdstring&>((*iter)->GetName()).c_str_mod()[(*iter)->GetName().length() - 1] = *cWILDCARD;
 
 					// Hierarchy descovery - boo!
-					(*iter)->SetRoot(new_root);
+					(*iter)->SetRoot((*step).mRoot);
 					FindAllMbox(*iter);
 
 					// Only do subhierarchy if hierarchies actually exist
-					if ((*iter)->GetDirDelim() && (*iter)->NeedsHierarchyDescovery())
+					if ((*step).mChildren && (*iter)->GetDirDelim() && (*iter)->NeedsHierarchyDescovery())
 					{
+						cdstring new_root = (*step).mRoot;
 						new_root += (*iter)->GetDirDelim();
 						new_root += cWILDCARD_NODIR;
 
@@ -1321,15 +1266,10 @@ void CMboxProtocol::LoadRemoteList(bool deep)
 						(*iter)->SetRoot(new_root);
 						FindAllMbox(*iter);
 					}
+				}
 
-					// Must reset to starting root
-					(*iter)->SetRoot((*iter)->GetName());
-				}
-				else
-				{
-					(*iter)->SetRoot((*iter)->GetName());
-					FindAllMbox(*iter);
-				}
+				// Must reset to starting root
+				(*iter)->SetRoot((*iter)->GetName());
 			}
 			else
 			{
@@ -1353,6 +1293,148 @@ void CMboxProtocol::LoadRemoteList(bool deep)
 
 	// Refresh mbox list
 	SyncMbox();
+}
+
+// The commands that list a hierarchy other than the subscribed one, as its
+// name and delimiter are now: a root name with a wildcard at its end (*: one
+// LIST; %: LIST, then its children unless deep), without (with % or * added:
+// the same), the name % alone (LIST, then its children), any other name (one
+// LIST of it)
+void CMboxProtocol::ListSteps(const CMboxList* list, bool deep, std::vector<SListStep>& steps) const
+{
+	const cdstring& name = list->GetName();
+	SListStep step;
+	if (list->IsRootName(list->GetDirDelim()))
+	{
+		// Look for roots ending with wildcards
+		const char c = name[name.length() - 1];
+		if (c == *cWILDCARD)
+		{
+			// Ends in '*' wildcard: just do full LIST
+			step.mRoot = name;
+		}
+		else if (c == *cWILDCARD_NODIR)
+		{
+			// Ends in '%' wildcard: do LIST and then hierarchy descovery (not
+			// when deep: its name ends with '*' then)
+			step.mRoot = name;
+			step.mChildren = !deep;
+			step.mDeepenName = deep;
+		}
+		else
+		{
+			// Does not end in wildcard: do full hierarchy descovery
+			step.mRoot = name;
+			step.mRoot += (deep ? cWILDCARD : cWILDCARD_NODIR);
+			step.mChildren = !deep;
+		}
+	}
+
+	// Check for '%' special
+	else if ((name.length() == 1) && (*name.c_str() == *cWILDCARD_NODIR))
+	{
+		step.mRoot = name;
+		step.mChildren = true;
+	}
+	else
+		step.mRoot = name;
+	steps.push_back(step);
+}
+
+CMboxProtocol::SListPlan CMboxProtocol::ListPlan() const
+{
+	SListPlan plan;
+	if (IsCloned() || !GetMailAccount()->IsIMAP() || IsDisconnected() ||
+		!CConnectionManager::sConnectionManager.IsConnected())
+		return plan;
+
+	// LogonInstall: the delimiter while not known; AfterLogon: the namespace
+	plan.mDelimiter = !GetMailAccount()->GetDirDelim();
+	plan.mNamespace = GetMailAccount()->GetInitNamespace() || GetMailAccount()->GetAutoNamespace();
+
+	// Not after the namespace's dialog: its answer may change the hierarchies
+	if (GetMailAccount()->GetInitNamespace())
+		return plan;
+
+	// LoadRemoteList (not deep: LoadList's default), each hierarchy's delimiter
+	// expected: its own, or the account's
+	long i = 0;
+	for(CHierarchies::const_iterator iter = mHierarchies.begin(); iter != mHierarchies.end(); iter++, i++)
+	{
+		if ((!ShowSubscribed() && !i) || (!ShowUnsubscribed() && i) || (*iter)->IsLoaded())
+			continue;
+		if (!i)
+		{
+			SListStep step;
+			step.mSubscribed = true;
+			plan.mSteps.push_back(step);
+			continue;
+		}
+		const std::size_t first = plan.mSteps.size();
+		ListSteps(*iter, false, plan.mSteps);
+		const char delimiter = (*iter)->GetDirDelim() ? (*iter)->GetDirDelim() : GetMailAccount()->GetDirDelim();
+		for(std::size_t j = first; j < plan.mSteps.size(); j++)
+			plan.mSteps[j].mDelimiter = delimiter;
+	}
+	return plan;
+}
+
+CMboxProtocol::EListPrepared CMboxProtocol::PrepareList(const SListPlan& plan, std::stop_token stop, std::size_t& stored)
+{
+	stored = 0;
+	if (!plan.mDelimiter && !plan.mNamespace && plan.mSteps.empty())
+		return eListNotPrepared;
+
+	// The lock waited for while not stopped (as PrepareOpening); nothing else
+	// uses this connection while its start owns it
+	const std::chrono::steady_clock::time_point limit = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+	for (;;)
+	{
+		if (stop.stop_requested() || (std::chrono::steady_clock::now() >= limit))
+			return eListNotPrepared;
+		if (_mutex.try_lock())
+			break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	}
+	struct SRelease
+	{
+		cdmutex& mLock;
+		~SRelease() { mLock.release(); }
+	} release{_mutex};
+
+	// The connection logged on by the start (the protocol is not, until its
+	// install), nothing stored before
+	if ((mClient == NULL) || stop.stop_requested() || mClient->INETHasPendingAnswers() ||
+		mClient->INETHasPreparedAnswers())
+		return eListNotPrepared;
+
+	switch (mClient->PrepareList(plan, stored))
+	{
+	case CINETClient::ePreparedAll:
+		return eListPrepared;
+	case CINETClient::ePreparedRefused:
+		return (stored > 0) ? eListPrepared : eListNotPrepared;
+	case CINETClient::ePreparedLost:
+		mClient->INETDropPreparedAnswers();
+		stored = 0;
+		return eListLost;
+	case CINETClient::ePreparedFailed:
+	default:
+		mClient->INETDropPreparedAnswers();
+		stored = 0;
+		return eListFailed;
+	}
+}
+
+void CMboxProtocol::DropPreparedAnswers(const char* why)
+{
+	if ((mClient == NULL) || !mClient->INETHasPreparedAnswers())
+		return;
+	if (timinglog::Enabled())
+		timinglog::Write("net", "prepared answers dropped", std::chrono::steady_clock::duration::zero(),
+			std::string("account \"") + GetAccountName().c_str() + "\": " + why + ", next \"" +
+			mClient->INETNextPreparedCommand() + "\"");
+	mClient->INETDropPreparedAnswers();
 }
 
 // Load mbox list from server

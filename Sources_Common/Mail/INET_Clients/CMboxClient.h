@@ -80,6 +80,15 @@ public:
 	// A client without it: nothing prepared
 	virtual EPrepared	PrepareOpening(const CMboxProtocol::SOpeningData& data)
 		{ return ePreparedRefused; }
+
+	// A start's list prepared ahead (async plan 9.7, step 5): off the main
+	// thread, the protocol's lock held, the connection logged on (the protocol
+	// not yet), the commands of the plan sent ahead in its order, their
+	// answers stored (INETPrepareCommands; stored: how many), up to one whose
+	// text is not known here (a delimiter not known yet).  Results as
+	// PrepareOpening's.  A client without it: nothing prepared
+	virtual EPrepared	PrepareList(const CMboxProtocol::SListPlan& plan, std::size_t& stored)
+		{ stored = 0; return ePreparedRefused; }
 	virtual void	_Deselect(CMbox* mbox) = 0;				// Unselect
 	virtual void	_CheckMbox(CMbox* mbox,					// Do check
 								bool fast = false) = 0;
