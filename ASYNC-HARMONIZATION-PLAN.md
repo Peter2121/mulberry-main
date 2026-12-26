@@ -1120,6 +1120,47 @@ Effort: about 6–9 days with the tests. Then calendars and address books.
   restored).  The offline and online switch keeps its own copy, unchanged.
 - `tmp/LIVE-TESTS.md` section AD, steps 13-14.
 
+#### Step 6: measured, and where section 9 stands (2026-12-26)
+
+Start of 2026-12-26 22:30 (`tmp/timing-start.log`, four IMAP accounts, the
+new "Lou IMAP" among them):
+
+| Part | Main thread | Before (14:57 / 13:46) |
+|---|---|---|
+| Address books | 1.11 s | 1.65 s / 1.8 s |
+| Mail | 0.54 s (window and managers; the four starts handed over in 0 ms) | 4.15 s / 8.7 s |
+| Calendars | 4.53 s (lists 1.52 s and 1.92 s) | 5.17 s / 5.1 s |
+| In all | about 6.2 s | about 12 s / 16 s |
+
+- The mail logons ran on their threads meanwhile: Lou 0.29 s, GMail 0.47 s,
+  Flytrace 1.06 s, Microsoft 4.96 s (its first AUTHENTICATE refused, a new
+  token and connection after the pause: once 5 s of frozen window).  Their
+  lists prepared there (1 to 3 answers, 41-175 ms); each install 0-4 ms,
+  every list command answered from storage, no answer dropped.
+- The installs waited for the calendars (the main thread not free) until
+  59.95, then the four saved tabs came in order within 1.7 s (each `ready
+  after its account's start`).  So the calendars' start now delays the
+  mail too: the next work.
+- Quit clean (1.4 s).
+
+Section 9's tasks (9.4) for mail:
+
+| Task | Status |
+|---|---|
+| B0 | done: timing lines per phase (steps 1, 3, 5) |
+| B1 | done for mail: B1.1-B1.5, B1.7, B1.8; B1.6 (lists) by preparing them (step 5) instead of fetching them apart (B3) |
+| B2 | not needed: the prompts come from threads through `CTaskSync`, one at a time (the OAuth2 sign-in turn), a stopped logon's not shown |
+| B3 | replaced by step 5 (prepared answers, the install's code unchanged) |
+| B4 | done as the "starting" state (`IsStarting`, waits and stops); no disabled commands: they wait |
+| B5 | done: `CAccountStarter` (mail) |
+| B6 | done: install, open at login, tabs in their saved order, a mail check per account |
+| B7 | with the new toolkit (the Logon button shows a start) |
+| B8 | tests: `account-starter-test`, `async-test` (free queue); CODING-NOTES and CHANGELOG not updated yet (no work of this branch is there yet): with the branch's merge |
+| B9 | the splash: apart, not done |
+| R17 | done: the multi-user default account first, on the main thread |
+
+Left: the calendars and address books (their own analysis, next), then B9.
+
 ## 10. Message lists loaded in the background
 
 *Added 2026-12-13, on branch `async-harmonization`. Not started.*
