@@ -32,6 +32,14 @@ namespace iCal
 	class CICalendarComponentDB;
 }
 
+namespace http
+{
+namespace caldav
+{
+	class CCalDAVReportParser;
+}
+}
+
 namespace calstore {
 
 class CCalDAVCalendarClient : public CWebDAVCalendarClient
@@ -48,6 +56,12 @@ public:
 	virtual CINETClient*	CloneConnection();			// Create duplicate, empty connection
 
 	virtual bool Initialise(const cdstring& host, const cdstring& base_uri);
+
+	// A calendar's sync prepared on this connection, off the main thread
+	// (async plan 9.8, step 2): its sync-collection support (once), the
+	// sync report (fast) or the ctag and the events' ETags (slow), then the
+	// events the sync will read (new, or their ETag changed), kept raw
+	virtual EPrepareSync	PrepareSync(const SCalendarSyncData& data, CCalendarPrepared& prepared);
 
 protected:
 	cdstring mCachedInbox;
@@ -94,11 +108,32 @@ protected:
 	virtual void	_GetFreeBusyCalendars(cdstrvect& calendars);
 	virtual void	_SetFreeBusyCalendars(const cdstrvect& calendars);
 
+	// The requests of a calendar's sync, by its URL (rurl, encoded) or its
+	// name: shared by the sync on the main thread and its preparation on a
+	// thread (async plan 9.8, step 2).  handle_errors: an error's alert shown
+	// (the sync); otherwise false returned (its preparation stops there)
+			bool	TestSyncCollection(const cdstring& rurl);
+	enum ESyncReport
+	{
+		eSyncReportDone,				// the changes and the new token
+		eSyncReportInvalidToken,		// the token refused: emptied
+		eSyncReportFailed
+	};
+			ESyncReport	SyncReport(const cdstring& rurl, cdstrmap& changed, cdstrset& removed, cdstring& synctoken, bool handle_errors);
+			bool	ComponentInfo(const cdstring& name, cdstrmap& comps, bool handle_errors);
+			bool	Multiget(const cdstring& rurl, const cdstrvect& hrefs, http::caldav::CCalDAVReportParser& parser, bool handle_errors);
+
+	// PrepareSync's parts (its thread): the events the sync will read
+	// listed (false: none), then read and kept raw
+			bool	PrepareChanges(const cdstring& rurl, const SCalendarSyncData& data, CCalendarPrepared& prepared, cdstrvect& to_read);
+			bool	PrepareRead(const cdstring& rurl, const SCalendarSyncData& data, CCalendarPrepared& prepared, cdstrvect& to_read);
+			void	PrepareEvents(const cdstring& rurl, cdstrvect& to_read, CCalendarPrepared& prepared);
+
 	virtual void ListCalendars(CCalendarStoreNode* root, const http::webdav::CWebDAVPropFindParser& parser);
 
 	virtual void ReadCalendarComponents(const CCalendarStoreNode& node, const http::webdav::CWebDAVPropFindParser& parser, iCal::CICalendar& cal);
 	virtual void ReadCalendarComponents(const CCalendarStoreNode& node, const cdstrvect& hrefs, iCal::CICalendar& cal);
-	virtual void GetCalendarComponents(const CCalendarStoreNode& node, const http::webdav::CWebDAVPropFindParser& parser, iCal::CICalendar& cal, cdstrmap& compinfo, bool last_path);
+	virtual void GetCalendarComponents(const cdstring& calendar_name, const http::webdav::CWebDAVPropFindParser& parser, cdstrmap& compinfo, bool last_path);
 	virtual iCal::CICalendarComponent* ReadCalendarComponent(const cdstring& url, iCal::CICalendar& cal);
 	
 	virtual void WriteCalendarComponents(const CCalendarStoreNode& node, iCal::CICalendar& cal, const iCal::CICalendarComponentDB& components);

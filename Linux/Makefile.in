@@ -581,11 +581,11 @@ OBJS = \
 	../Sources_Common/Mail/Control/CLogonRetry$O \
 	../Sources_Common/Mail/Control/CAccountStarter$O \
 	../Sources_Common/Mail/Control/CBackgroundStart$O \
+	../Sources_Common/Mail/Control/CBackgroundQueue$O \
 	../Sources_Common/Mail/Control/CServerLogons$O \
 	../Sources_Common/Mail/Control/CConnectionManager$O \
 	../Sources_Common/Mail/Control/CMailAccountManager$O \
 	../Sources_Common/Mail/Control/CMailCheckThread$O \
-	../Sources_Common/Mail/Control/CCalendarCheckThread$O \
 	../Sources_Common/Mail/Control/CSMTPAccountManager$O \
 	../Sources_Common/Mail/Control/CSMTPSendThread$O \
 	../Sources_Common/Mail/Control/CPasswordManager$O \
@@ -757,6 +757,7 @@ OBJS = \
 	Sources/PP_Sources/Hierarchy_List/UNX_LHierarchyTable$O \
 	Sources/PP_Sources/Hierarchy_List/UNX_LTextHierTable$O \
 	../Sources_Common/Calendar_Store/CCalendarStoreManager$O \
+	../Sources_Common/Calendar_Store/CCalendarSyncer$O \
 	../Sources_Common/Calendar_Store/CCalendarStoreNode$O \
 	../Sources_Common/Calendar_Store/CCalendarStoreWebcal$O \
 	../Sources_Common/Calendar_Store/CCalendarStoreXML$O \
@@ -767,6 +768,7 @@ OBJS = \
 	../Sources_Common/Calendar_Store/Clients/CWebDAVDefinitions$O \
 	../Sources_Common/Calendar_Store/Clients/CWebDAVCalendarClient$O \
 	../Sources_Common/Calendar_Store/Clients/CCalDAVCalendarClient$O \
+	../Sources_Common/Calendar_Store/Clients/CCalendarPrepared$O \
 	../Sources_Common/Calendar_Store/Notifications/CCalendarNotification$O \
 	../Sources_Common/Calendar_Store/Notifications/CCalendarNotifier$O \
 	../Sources_Common/HTTP/WebDAVClient/CWebDAVErrorResponseParser$O \
@@ -1039,7 +1041,7 @@ clean:
 		$(OAUTH2_ACCOUNT_CLIENT_TEST) $(OAUTH2_CLIENT_SECRETS_TEST) $(OAUTH2_MANAGER_TEST) \
 		$(OAUTH2_SIGN_IN_TEST) $(OAUTH2_SECRET_MOVE_TEST) $(TEXT_INPUT_TEST) $(OAUTH2_BEARER_TEST) $(HTTP_ERROR_BODY_TEST) \
 		$(OAUTH2_ERROR_ADVICE_TEST) $(SECRET_SCAN_TEST) $(STORED_ANSWER_TEST) $(MBOX_LOADER_TEST) \
-		$(ACCOUNT_STARTER_TEST) $(XPM_GENERATORS) *~
+		$(ACCOUNT_STARTER_TEST) $(BACKGROUND_QUEUE_TEST) $(XPM_GENERATORS) *~
 
 #
 # Tests of the keyring file (CKeyringFile, OAUTH2-PLAN.md task 2.3): built
@@ -1367,10 +1369,26 @@ $(ACCOUNT_STARTER_TEST): $(ACCOUNT_STARTER_SOURCES) ../Sources_Common/Mail/Contr
 check-account-starter: $(ACCOUNT_STARTER_TEST)
 	./$(ACCOUNT_STARTER_TEST)
 
+#
+# The background queue with fake jobs (CBackgroundQueue,
+# ASYNC-HARMONIZATION-PLAN.md 9.8, step 2; no Mulberry or GUI dependencies)
+#
+BACKGROUND_QUEUE_TEST = background-queue-test$E
+BACKGROUND_QUEUE_SOURCES = ../Sources_Common/Mail/Control/Tests/CBackgroundQueueTest.cpp \
+	../Sources_Common/Mail/Control/CBackgroundQueue.cpp $(ASYNC_SOURCES)
+
+$(BACKGROUND_QUEUE_TEST): $(BACKGROUND_QUEUE_SOURCES) ../Sources_Common/Mail/Control/CBackgroundQueue.h $(ASYNC_HEADERS)
+	$(CXX) @CXXFLAGS@ -Wall -Wextra $(MX_CPPFLAGS) -I../Sources_Common/Mail/Control -o $@ $(BACKGROUND_QUEUE_SOURCES) \
+		-lpthread @OAUTH2_TOOL_LIBS@
+
+check-background-queue: $(BACKGROUND_QUEUE_TEST)
+	./$(BACKGROUND_QUEUE_TEST)
+
 check: check-keyring check-store-choice check-secret-service check-mx-execution check-async check-oauth2-providers \
 	check-oauth2-account-client check-oauth2-client-secrets check-oauth2-manager check-oauth2-sign-in \
 	check-oauth2-secret-move check-text-input check-oauth2-bearer check-http-error-body \
-	check-oauth2-error-advice check-secret-scan check-stored-answer check-mbox-loader check-account-starter
+	check-oauth2-error-advice check-secret-scan check-stored-answer check-mbox-loader check-account-starter \
+	check-background-queue
 
 distclean:
 	-$(MAKE) clean

@@ -24,6 +24,8 @@
 #include "CCalendarProtocol.h"
 
 #include "CAccountStarter.h"
+#include "CCalendarSyncer.h"
+#include "CTimingLog.h"
 #include "CCalDAVCalendarClient.h"
 #include "CCalendarClient.h"
 #include "CCalendarRecord.h"
@@ -189,9 +191,11 @@ CCalendarProtocol::CCalendarProtocol(const CCalendarProtocol& copy, bool force_l
 
 CCalendarProtocol::~CCalendarProtocol()
 {
-	// Its start in the background ended (its thread uses it; done before by
-	// its manager's RemoveProtocol, outside a destructor)
+	// Its start and its calendars' syncs in the background ended (their
+	// threads use it; done before by its manager's RemoveProtocol, outside a
+	// destructor)
 	CAccountStarter::Stop(this);
+	CCalendarSyncer::StopAccount(this);
 
 	// Clear nodes first to ensure any active nodes write themselves out before the
 	// client is deleted
@@ -495,8 +499,9 @@ void CCalendarProtocol::Logoff()
 {
 	// Its start in the background stopped first (async plan 9.8, step 1: its
 	// thread aborted and waited for, its connection closed: it was not logged
-	// on), outside the lock
+	// on), and its calendars' syncs (step 2), outside the lock
 	CAccountStarter::Stop(this);
+	CCalendarSyncer::StopAccount(this);
 
 	// Must block
 	cdmutex::lock_cdmutex _lock(_mutex);
@@ -931,8 +936,10 @@ void CCalendarProtocol::SizeCalendar(CCalendarStoreNode& node)
 		mClient->_SizeCalendar(node);
 }
 
-void CCalendarProtocol::OpenCalendar(const CCalendarStoreNode& node, iCal::CICalendar& cal)
+bool CCalendarProtocol::OpenCalendar(const CCalendarStoreNode& node, iCal::CICalendar& cal, bool in_background)
 {
+	bool handed = false;
+
 	// See if offline or disconnected	
 	if (IsOffline() || IsDisconnected())
 	{
@@ -945,15 +952,37 @@ void CCalendarProtocol::OpenCalendar(const CCalendarStoreNode& node, iCal::CICal
 		if ((mCacheClient != NULL) && !mCacheIsPrimary)
 		{
 			// Read in the calendar cache if it exists
-			if (mCacheClient->_TestCalendar(node))
-				mCacheClient->_ReadFullCalendar(node, cal);
+			{
+				timinglog::Scope timing("start", "calendar cache read");
+				if (timinglog::Enabled())
+					timing.SetDetails(std::string("calendar \"") + node.GetName().c_str() + "\"");
+				if (mCacheClient->_TestCalendar(node))
+					mCacheClient->_ReadFullCalendar(node, cal);
+			}
 
-			// Sync cache with server doing playback if needed
-			SyncFromServer(node, cal);
+			// Sync cache with server doing playback if needed: in the
+			// background (async plan 9.8, step 2: shown from its cache
+			// meanwhile), or here (edits recorded offline: their uploads need
+			// the calendar)
+			if (in_background && CanSyncInBackground(node, cal))
+			{
+				CCalendarSyncer::Sync(node, false);
+				handed = true;
+			}
+			else
+				SyncFromServer(node, cal);
+		}
+		else if ((mCacheClient == NULL) && in_background && CanSyncInBackground(node, cal))
+		{
+			// Without a cache: read from server in the background (shown
+			// empty meanwhile: there is nothing here to show)
+			CCalendarSyncer::Sync(node, false);
+			handed = true;
 		}
 		else
 		{
-			// Just read full calendar from server
+			// Just read full calendar from server (a web calendar: from its
+			// cache, the primary)
 			ReadFullCalendar(node, cal);
 		}
 	}
@@ -963,6 +992,7 @@ void CCalendarProtocol::OpenCalendar(const CCalendarStoreNode& node, iCal::CICal
 	{
 		cal.SetName(node.GetShortName());
 	}
+	return handed;
 }
 
 bool CCalendarProtocol::SyncFromServer(const CCalendarStoreNode& node, iCal::CICalendar& cal)
@@ -981,14 +1011,115 @@ bool CCalendarProtocol::SyncFromServer(const CCalendarStoreNode& node, iCal::CIC
     return result;
 }
 
+bool CCalendarProtocol::CanSyncInBackground(const CCalendarStoreNode& node, iCal::CICalendar& cal) const
+{
+	if (IsOffline() || IsDisconnected() || !IsLoggedOn() || (mClient == NULL))
+		return false;
+
+	// Edits recorded offline: their uploads need the calendar (here)
+	if (!cal.GetRecording().empty())
+		return false;
+
+	// A web calendar subscription (its check: SubscribeFullCalendar), a
+	// CalDAV calendar, with its cache (SyncFromServer) or without one (read
+	// whole when its ctag changed), a WebDAV calendar (one file), with its
+	// cache or without one, but for local changes to write (they need the
+	// calendar, and its lock on the server: SyncFullFromServer, here)
+	if (IsWebCalendar())
+		return !node.GetRemoteURL().empty();
+	if (mCacheIsPrimary)
+		return false;
+	if (IsComponentCalendar())
+		return true;
+	return IsWebDAVCalendar() && !cal.NeedsSync();
+}
+
+SCalendarSyncData CCalendarProtocol::SyncData(const CCalendarStoreNode& node, iCal::CICalendar& cal, bool opening) const
+{
+	SCalendarSyncData data;
+	if (IsWebCalendar())
+		data.mKind = SCalendarSyncData::eFull;
+	else if (IsWebDAVCalendar())
+		data.mKind = SCalendarSyncData::eWhole;
+	else
+		data.mKind = (mCacheClient != NULL) ? SCalendarSyncData::eComponents : SCalendarSyncData::eRead;
+	data.mOpening = opening;
+	data.mName = node.GetName();
+	data.mRemoteURL = node.GetRemoteURL();
+	data.mSyncTested = GetDidSyncTest();
+	data.mHasSync = GetHasSync();
+	data.mSyncToken = cal.GetSyncToken();
+	data.mETag = cal.GetETag();
+
+	// Each event's name and ETag (what the sync compares the server's with)
+	if (data.mKind == SCalendarSyncData::eComponents)
+	{
+		iCal::CICalendarComponentDBList dbs;
+		cal.GetAllDBs(dbs);
+		for(iCal::CICalendarComponentDBList::const_iterator iter1 = dbs.begin(); iter1 != dbs.end(); iter1++)
+		{
+			for(iCal::CICalendarComponentDB::const_iterator iter2 = (*iter1)->begin(); iter2 != (*iter1)->end(); iter2++)
+				data.mEvents[(*iter2).second->GetRURL()] = (*iter2).second->GetETag();
+		}
+	}
+	return data;
+}
+
+CCalendarClient* CCalendarProtocol::NewSyncConnection() const
+{
+	CCalendarClient* client = static_cast<CCalendarClient*>(mClient->CloneConnection());
+	client->SetSyncConnection();
+
+	// A web calendar's client reads with a private account (its subscription's
+	// server set at each read), as its own
+	if (IsWebCalendar())
+	{
+		CCalendarAccount* temp = new CCalendarAccount;
+		temp->SetServerType(CCalendarAccount::eHTTPCalendar);
+		temp->SetName(GetAccount()->GetName());
+		client->SetPrivateAccount(temp);
+	}
+	return client;
+}
+
+bool CCalendarProtocol::ApplyPrepared(const CCalendarStoreNode& node, iCal::CICalendar& cal, const std::shared_ptr<CCalendarPrepared>& prepared, bool opening)
+{
+	// Its client answering from what was prepared, during this sync only
+	struct StPrepared
+	{
+		CCalendarClient*	mClient;
+		~StPrepared() { mClient->SetPrepared(std::shared_ptr<CCalendarPrepared>()); }
+	} prepared_now{mClient};
+	mClient->SetPrepared(prepared);
+
+	return SyncWithServer(node, cal, opening);
+}
+
+bool CCalendarProtocol::SyncWithServer(const CCalendarStoreNode& node, iCal::CICalendar& cal, bool opening)
+{
+	// At its opening, OpenCalendar's server part (with its cache
+	// synchronised, without one read: whatever its tag, which a WebDAV server
+	// may not give); otherwise the check (CheckCalendar)
+	if (!opening)
+		return CheckCalendar(node, cal);
+	if ((mCacheClient != NULL) && !mCacheIsPrimary)
+		return SyncFromServer(node, cal);
+	ReadFullCalendar(node, cal);
+	return true;
+}
+
 bool CCalendarProtocol::SyncFullFromServer(const CCalendarStoreNode& node, iCal::CICalendar& cal)
 {
-	// We need to do this as a proper transaction with locking
+	// We need to do this as a proper transaction with locking, when local
+	// changes are to be written (async plan 9.8, step 2): without them it
+	// only reads, the file with its ETag, and the lock protects nothing
+	// (known here, before any request: its changes are local)
+	const bool locked = !cal.GetETag().empty() && cal.NeedsSync();
     bool result = false;
 	try
 	{
-		// We need to do this as a proper transaction with locking
-		mClient->_LockCalendar(node, cal);
+		if (locked)
+			mClient->_LockCalendar(node, cal);
 
 		// Get client and server data state
 		bool server_changed = false;
@@ -1048,14 +1179,16 @@ bool CCalendarProtocol::SyncFullFromServer(const CCalendarStoreNode& node, iCal:
 		}
 
 		// Always unlock
-		mClient->_UnlockCalendar(node, cal);
+		if (locked)
+			mClient->_UnlockCalendar(node, cal);
 	}
 	catch(...)
 	{
 		CLOG_LOGCATCH(...);
 
 		// Always unlock
-		mClient->_UnlockCalendar(node, cal);
+		if (locked)
+			mClient->_UnlockCalendar(node, cal);
 
 		CLOG_LOGRETHROW;
 		throw;
@@ -1337,10 +1470,17 @@ bool CCalendarProtocol::SyncComponentsFromServerFast(const CCalendarStoreNode& n
 		}
 		cal.SetSyncToken(synctoken);
 		
-		// Now write back cache
-		if (!mCacheClient->_TouchCalendar(node))
-			DumpCalendars();
-		mCacheClient->_WriteFullCalendar(node, cal);
+		// Now write back cache; not when nothing changed (the same token, no
+		// change: the cache holds the same, async plan 9.8, step 2)
+		if (result || server_changed || changes_made)
+		{
+			timinglog::Scope timing("net", "calendar cache written");
+			if (timinglog::Enabled())
+				timing.SetDetails(std::string("calendar \"") + node.GetName().c_str() + "\"");
+			if (!mCacheClient->_TouchCalendar(node))
+				DumpCalendars();
+			mCacheClient->_WriteFullCalendar(node, cal);
+		}
 	}
 	catch(...)
 	{
@@ -1682,6 +1822,10 @@ void CCalendarProtocol::ReadFullCalendar(const CCalendarStoreNode& node, iCal::C
 
 void CCalendarProtocol::WriteFullCalendar(const CCalendarStoreNode& node, iCal::CICalendar& cal)
 {
+	// Changed here: a sync prepared before is not applied over it (async
+	// plan 9.8, step 2)
+	node.Edited();
+
 	// Don't do on server if cache is primary
 	if (mCacheIsPrimary)
 		mCacheClient->_WriteFullCalendar(node, cal);
@@ -1728,6 +1872,10 @@ bool CCalendarProtocol::SubscribeFullCalendar(const CCalendarStoreNode& node, iC
 
 void CCalendarProtocol::PublishFullCalendar(const CCalendarStoreNode& node, iCal::CICalendar& cal)
 {
+	// Changed here: a sync prepared before is not applied over it (async
+	// plan 9.8, step 2)
+	node.Edited();
+
 	// Always write to the main server
 	mClient->_WriteFullCalendar(node, cal);
 
@@ -1740,6 +1888,10 @@ void CCalendarProtocol::PublishFullCalendar(const CCalendarStoreNode& node, iCal
 
 void CCalendarProtocol::AddComponent(const CCalendarStoreNode& node, iCal::CICalendar& cal, const iCal::CICalendarComponent& component)
 {
+	// Changed here: a sync prepared before is not applied over it (async
+	// plan 9.8, step 2)
+	node.Edited();
+
 	// Check for per-component protocol
 	if (!IsComponentCalendar() || IsDisconnected())
 	{
@@ -1770,6 +1922,10 @@ void CCalendarProtocol::AddComponent(const CCalendarStoreNode& node, iCal::CICal
 
 void CCalendarProtocol::ChangeComponent(const CCalendarStoreNode& node, iCal::CICalendar& cal, const iCal::CICalendarComponent& component)
 {
+	// Changed here: a sync prepared before is not applied over it (async
+	// plan 9.8, step 2)
+	node.Edited();
+
 	// Check for per-component protocol
 	if (!IsComponentCalendar() || IsDisconnected())
 	{
@@ -1800,6 +1956,10 @@ void CCalendarProtocol::ChangeComponent(const CCalendarStoreNode& node, iCal::CI
 
 void CCalendarProtocol::RemoveComponent(const CCalendarStoreNode& node, iCal::CICalendar& cal, const iCal::CICalendarComponent& component)
 {
+	// Changed here: a sync prepared before is not applied over it (async
+	// plan 9.8, step 2)
+	node.Edited();
+
 	// Check for per-component protocol
 	if (!IsComponentCalendar() || IsDisconnected())
 	{
@@ -1830,6 +1990,10 @@ void CCalendarProtocol::RemoveComponent(const CCalendarStoreNode& node, iCal::CI
 
 void CCalendarProtocol::RemoveComponent(const CCalendarStoreNode& node, iCal::CICalendar& cal, const cdstring& rurl)
 {
+	// Changed here: a sync prepared before is not applied over it (async
+	// plan 9.8, step 2)
+	node.Edited();
+
 	// Check for per-component protocol
 	if (!IsComponentCalendar() || IsDisconnected())
 	{
@@ -1861,6 +2025,10 @@ void CCalendarProtocol::RemoveComponent(const CCalendarStoreNode& node, iCal::CI
 // Only called for component based calendar stores
 void CCalendarProtocol::RemoveAllComponents(const CCalendarStoreNode& node, iCal::CICalendar& cal)
 {
+	// Changed here: a sync prepared before is not applied over it (async
+	// plan 9.8, step 2)
+	node.Edited();
+
 	// Get component info and delete each one
 	cdstrmap comps;
 	mClient->_GetComponentInfo(node, cal, comps);

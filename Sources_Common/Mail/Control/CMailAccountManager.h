@@ -31,6 +31,7 @@
 #include "CMboxRefList.h"
 
 #include "CAccountStarter.h"
+#include "CCalendarSyncer.h"
 #include "CMboxConnector.h"
 
 #include <atomic>
@@ -146,9 +147,10 @@ public:
 		{ mHaltCheck = true; }
 
 	// While it exists, nothing off the main thread uses the accounts: the
-	// mail and calendar checks paused and waited for, the account starts of
-	// CAccountStarter and the mailbox logons of CMboxConnector suspended, the
-	// SMTP send threads suspended and waited for.  Around the preferences being replaced (the old ones own the
+	// mail check paused and waited for, the calendars' syncs of
+	// CCalendarSyncer, the account starts of CAccountStarter and the mailbox
+	// logons of CMboxConnector suspended, the SMTP send threads suspended and
+	// waited for.  Around the preferences being replaced (the old ones own the
 	// accounts) until the accounts are synchronised.  Main thread.
 	class StPauseAccountThreads
 	{
@@ -159,8 +161,8 @@ public:
 		StPauseAccountThreads& operator=(const StPauseAccountThreads&) = delete;
 	private:
 		bool	mMailWasPaused;
-		bool	mCalendarWasPaused;
 		bool	mSMTPWasSending;
+		std::unique_ptr<calstore::CCalendarSyncer::StSuspend>	mCalendarSyncsSuspend;
 		std::unique_ptr<CAccountStarter::StSuspend>	mStartsSuspend;
 		std::unique_ptr<CMboxConnector::StSuspend>	mSuspend;
 	};

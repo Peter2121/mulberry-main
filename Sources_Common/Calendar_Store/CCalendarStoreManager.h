@@ -26,7 +26,6 @@
 
 #include "CBroadcaster.h"
 
-#include <atomic>
 #include <functional>
 
 #include "CCalendarProtocol.h"
@@ -81,10 +80,6 @@ public:
 
 	void UpdateWindows();
 	void SyncAccounts();	// Sync account changes
-	void HaltCheck()		// Stop the calendar check in progress soon
-		{ mHaltCheck = true; }
-	void ClearHalt()		// A check begins (its thread, its run lock held): halts asked before it are over
-		{ mHaltCheck = false; }
 
 	void AddProtocol(CCalendarProtocol* proto);				// Add a new calendar remote protocol
 	void RemoveProtocol(CCalendarProtocol* proto);			// Remove an calendar remote protocol
@@ -175,6 +170,7 @@ public:
 	void ChangeNodeColour(CCalendarStoreNode* node, uint32_t colour);
 	void ActivateNode(CCalendarStoreNode* node);
 	void DeactivateNode(CCalendarStoreNode* node);
+	void CheckEDST(CCalendarStoreNode* node);		// An opened calendar's timezones (once read)
 
 	// User prompts
 	iCal::CICalendar* PickCalendar(const iCal::CICalendarComponent* comp) const;
@@ -189,20 +185,6 @@ public:
 	void	Resume();
 
 protected:	
-	// The calendar check paused, halted and waited for while it exists (as
-	// StPauseAccountThreads, its run lock not held): a start's install changes
-	// the subscribed calendars the check reads on its thread.  Main thread
-	class StPauseCheck
-	{
-	public:
-		explicit StPauseCheck(CCalendarStoreManager& manager);
-		~StPauseCheck();
-		StPauseCheck(const StPauseCheck&) = delete;
-		StPauseCheck& operator=(const StPauseCheck&) = delete;
-	private:
-		bool					mWasPaused;
-	};
-
 	// A calendar account started in the background (async plan 9.8, step 1):
 	// a CalDAV or WebDAV one, connected and online; its open and logon on a
 	// thread of its own (CBackgroundStart), then installed on the main thread
@@ -227,7 +209,6 @@ protected:
 	iCal::CICalendarList		mSubscribedCalendars;
 
     bool						mCheckPaused;		// Paused state
-	std::atomic<bool>			mHaltCheck;			// Forcibly stop (read by the check's thread) 
     time_t                      mLastCheck;
 
 	uint32_t GetColourFromIndex(uint32_t index) const;

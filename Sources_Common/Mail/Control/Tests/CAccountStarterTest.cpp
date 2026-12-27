@@ -170,21 +170,16 @@ void TestLimits()
 	CHECK(connecting == 4);
 	CHECK(CAccountStarter::IsStarting(fakes[5]->Account()));
 
-	// One connect over: installed when the main thread is free, not by a wait
+	// One connect over: its place given back at once (the plain queue), the
+	// next one begun before its install; installed when the main thread is
+	// free, not by a wait
 	fakes[0]->mGate = true;
-	CHECK(PollUntil([&] { return fakes[0]->mConnectsOver == 1; }));
-	for (int i = 0; i < 20; ++i)
-	{
-		async::PollMain();
-		std::this_thread::sleep_for(2ms);
-	}
+	CHECK(PlainUntil([&] { return fakes[4]->mConnects == 1; }));
+	CHECK(fakes[0]->mConnectsOver == 1);
 	CHECK(fakes[0]->mInstalls == 0);
+	CHECK(fakes[5]->mConnects == 0);
 	CHECK(PollUntil([&] { return fakes[0]->mInstalls == 1; }));
 	CHECK(!CAccountStarter::IsStarting(fakes[0]->Account()));
-
-	// Its place taken by the next one
-	CHECK(PollUntil([&] { return fakes[4]->mConnects == 1; }));
-	CHECK(fakes[5]->mConnects == 0);
 
 	// All over, each installed once, its part before run once
 	for (auto& fake : fakes)

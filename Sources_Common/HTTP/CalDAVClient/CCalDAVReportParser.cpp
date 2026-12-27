@@ -27,6 +27,7 @@
 #include "CWebDAVDefinitions.h"
 #include "XMLNode.h"
 
+#include "CCalendarPrepared.h"
 #include "CICalendar.h"
 
 #include <ostream>
@@ -40,6 +41,13 @@ using namespace xmllib;
 CCalDAVReportParser::CCalDAVReportParser(iCal::CICalendar& cal)
 {
 	mCalendar = &cal;
+	mPrepared = NULL;
+}
+
+CCalDAVReportParser::CCalDAVReportParser(calstore::CCalendarPrepared& prepared)
+{
+	mCalendar = NULL;
+	mPrepared = &prepared;
 }
 
 CCalDAVReportParser::~CCalDAVReportParser()
@@ -146,12 +154,21 @@ void CCalDAVReportParser::ParsePropElement(const xmllib::XMLNode* response, cons
 
 void CCalDAVReportParser::ParseCalendarData(const xmllib::XMLNode* response, const cdstring& href, const cdstring& etag)
 {
+	// Kept raw (a thread), or parsed into the calendar
+	if (mPrepared != NULL)
+		mPrepared->AddEvent(href, etag, response->Data());
+	else
+		ParseCalendarData(*mCalendar, href, response->Data(), etag);
+}
+
+iCal::CICalendarComponent* CCalDAVReportParser::ParseCalendarData(iCal::CICalendar& cal, const cdstring& href, const cdstring& data, const cdstring& etag)
+{
 	// Get last segment of RURL path
 	cdstring last_path(href);
 	if (href.find('/') != cdstring::npos)
 		last_path.assign(href, href.rfind('/') + 1, cdstring::npos);
 	
 	// Read calendar component(s) from file
-	std::istrstream is(response->Data().c_str());
-	mCalendar->ParseComponent(is, last_path, etag);
+	std::istrstream is(data.c_str());
+	return cal.ParseComponent(is, last_path, etag);
 }

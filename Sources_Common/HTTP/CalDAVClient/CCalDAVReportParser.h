@@ -34,6 +34,12 @@ using namespace webdav;
 namespace iCal
 {
 	class CICalendar;
+	class CICalendarComponent;
+}
+
+namespace calstore
+{
+	class CCalendarPrepared;
 }
 
 
@@ -45,11 +51,19 @@ class CCalDAVReportParser: public CWebDAVMultiResponseParser
 {
 public:
 	CCalDAVReportParser(iCal::CICalendar& cal);
+
+	// The events kept raw instead (async plan 9.8, step 2: on a thread, no
+	// iCalendar object built)
+	explicit CCalDAVReportParser(calstore::CCalendarPrepared& prepared);
 	virtual ~CCalDAVReportParser();
-	
-	
+
+	// One event's calendar data parsed into a calendar, named by the last
+	// path of its href (main thread): a report's, or one kept raw
+	static iCal::CICalendarComponent* ParseCalendarData(iCal::CICalendar& cal, const cdstring& href, const cdstring& data, const cdstring& etag);
+
 protected:
-	iCal::CICalendar*	mCalendar;
+	iCal::CICalendar*				mCalendar;
+	calstore::CCalendarPrepared*	mPrepared;
 
 	// Parse the response element down to the properties
 

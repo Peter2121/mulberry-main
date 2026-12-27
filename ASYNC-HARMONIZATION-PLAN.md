@@ -1215,6 +1215,17 @@ The mail installs waited 0.6 s for the calendars.
 4. The 3-pane's address book: its contacts read in the background (network
    on a thread, vCard parsing on the main thread), as C4's loader.  About
    1 s.
+5. A CalDAV calendar without a cache matches the server at its checks
+   (existing bug, found 2026-12-27).  Its re-read (`CheckCalendar`: the ctag
+   changed, `ReadFullCalendar`) adds every event into the calendar already
+   read; `CICalendarComponentDB::AddComponent` replaces an event only when
+   its SEQUENCE is higher, and nothing removes an event gone from the server:
+   an event edited elsewhere without a higher SEQUENCE (a title, a note), or
+   deleted elsewhere, stays as it was until the next start.  Fix: the re-read
+   compares the listing (each event's ETag) with the calendar's: events gone
+   removed, events whose ETag differs replaced whatever their SEQUENCE, only
+   the new and changed ones read (fewer requests too).  A WebDAV calendar
+   (one file) is not concerned: its read replaces the whole calendar.
 
 #### Implementation, step 1 (2026-12-26)
 
@@ -1248,6 +1259,187 @@ The mail installs waited 0.6 s for the calendars.
   run lock before the pause is tested).
 - Built clean; `gmake check` 20 suites passed.  `tmp/LIVE-TESTS.md` section
   AE.
+
+#### Measured after step 1 (2026-12-26 23:16)
+
+The main thread before the window: address books 0 ms, mail 36 ms,
+calendars 23 ms (6.2 s before).  Then, at the installs: the address books
+1.7 s (Flytrace's list 0.53 s, the 3-pane's contacts read 0.67 s, GMail's
+address book 0.44 s), the calendars 1.49 s and 1.97 s (their syncs).  Mail
+ready at 2.1 s (5.6 s before), address books 2.1 s, calendars 6.2 s.  The
+calendar logons only began at 2.1 s: a logon kept its place (four at once,
+one per server) until its install, when the main thread was free; the mail
+and address book logons, done, held them while the address books were
+installed.
+
+#### Design, step 2 (2026-12-26)
+
+**2a. A place given back when a logon ends.**  When a start's thread ends,
+its bookkeeping (its place among the four, its server's logon) is done at
+once on the main thread (the plain queue), and the next logons begin
+there (their part before: light main-thread work, no window, no alert);
+its install still waits for the main thread to be free.
+
+**2b. The calendar sync split: prepared answers, the sync code unchanged.**
+As 9.7's step 5 for mail lists: the network part sent ahead on a thread,
+its answers kept; the unchanged `SyncFromServer` then runs on the main
+thread, the CalDAV client answering it from them.  The iCalendar objects
+stay on the main thread; the answers' XML is parsed on the thread (no
+global state in XMLLib).
+
+1. **Snapshot** (main thread), per subscribed calendar: its sync token and
+   ctag, each event's URL and ETag, whether it has recorded edits, its edit
+   count.
+2. **Network part** (a thread per account, a cloned connection: its own
+   HTTP connection, `CloneConnection`; its calendars one after the other):
+   fast sync (the sync-collection `REPORT`: changed, removed, new token;
+   then the multiget of exactly what the sync will ask: new events, or
+   those whose ETag differs from the snapshot, kept raw: URL, ETag,
+   iCalendar text; then the ctag); slow sync (ctag, the events' ETags, the
+   same multiget); web calendars (the whole `.ics`, raw).
+3. **Apply** (main thread, when free): `SyncFromServer` unchanged, the
+   client answering from the stored answers (each used once; a request not
+   prepared goes to the server as today: a wrong guess costs time, not
+   correctness); what is left dropped after.
+4. **Checked before applying,** else dropped and synchronised again in the
+   background: the calendar still subscribed with the same calendar
+   object, its edit count unchanged since the snapshot, still no recorded
+   edits, the account still logged on.
+5. **Edit count:** per calendar node, raised by every local change through
+   the protocol (add, change, remove, full write): an edit made while a sync
+   runs is never overwritten by stale data.
+6. **The cache write** skipped when the sync changed nothing (the same
+   token, no change); today every sync rewrites the calendar's `.ics`.
+   Measured first.
+7. **Start:** a calendar shown from its cache at once, its server sync in
+   the background; without a cache (the first time): empty, then a full sync
+   in the background; one with recorded offline edits synchronised whole on
+   the main thread, as today (its uploads need it).
+8. **The periodic check:** driven from the main thread as background syncs
+   of the same kind; the check thread no longer touches the calendars (the
+   race fixed); `CCalendarCheckThread` retired (H7).
+9. **Stop:** logoff, removal, offline, the preferences, quit, an
+   unsubscription: the account's syncs stopped and waited for (as the
+   connector).
+10. **Tests and timing:** the sync job tested with fake clients; timing
+    lines for the cache read, the background sync, the apply (answers used
+    or fetched live) and the cache write (written or skipped).
+
+Expected: the calendar installs (1.5 s and 2.0 s) down to their cache reads
+(to measure) and a few ms of apply; 3.4 s of network in the background;
+calendars shown at once from their cache.  About 3-4 days with tests; 2a
+first.
+
+#### Implementation, step 2 (2026-12-26)
+
+- **2a** (`CAccountStarter`): a connect's end handled at once on the main
+  thread (the plain queue): its place given back, the next connects begun;
+  its install posted for when the main thread is free.  Tested
+  (`account-starter-test`: the next connect begins before the install).
+- **`CBackgroundQueue`** (`Mail/Control`, generic): jobs per owner (an
+  account), one at a time in order on a thread, a few owners at once; a job
+  asked again while it runs: again after; its part before (main thread, its
+  snapshot), its work (thread), its apply (when the main thread is free); the
+  next job of its owner begun when the work ends; stop (waited for, nothing
+  applied after), suspension.  Tested (`background-queue-test`, fake jobs).
+- **Stored answers** (`CCalendarPrepared`, `Calendar_Store/Clients`): the
+  snapshot (`SCalendarSyncData`: kind, name, remote address, sync support,
+  token, ctag or ETag, each event's ETag) and the answers (sync support, fast
+  sync per token, ctag, the events' ETags, the events read raw under both
+  their names, a web calendar's GET and OPTIONS), each taken once, counted
+  (used, sent live).
+- **The CalDAV client**: the sync's requests by URL, shared by the sync and
+  its preparation (`TestSyncCollection`, `SyncReport`, `ComponentInfo`,
+  `Multiget`; `GetCalendarComponents` by name); its sync calls answered
+  from what was stored (`_TestFastSync`, `_FastSync`, `_CalendarChanged`,
+  `_UpdateSyncToken`, `_GetComponentInfo`, `_ReadComponents` (those not
+  stored read live), `_ReadComponent`); `PrepareSync` on a thread: the
+  support (once), the report (the full one after a refused token) or the
+  ctag and the ETags, the events the sync will read (new, or their ETag
+  changed), in batches of 50, kept raw (`CCalDAVReportParser` keeps them raw,
+  one function parses an event for both).  The WebDAV client: a web
+  calendar's read split (`FullRead`, `ApplyFullRead`), prepared the same way.
+  A sync connection (`SetSyncConnection`) never writes its owner protocol
+  (type, ACL, scheduling: the account's own connection sets them).
+- **The protocol** (`CCalendarProtocol`): `CanSyncInBackground` (CalDAV with
+  its cache, or a web calendar subscription; logged on, online, no edit
+  recorded), `SyncData`, `NewSyncConnection` (a clone; a web calendar's with
+  its own private account), `ApplyPrepared` (the unchanged `SyncFromServer`,
+  or `SubscribeFullCalendar` for a web calendar, its client answering from
+  the stored answers); `OpenCalendar` reads the cache, then hands the sync to
+  the background (or does it here: edits recorded offline); every local
+  change raises the node's edit count (`CCalendarStoreNode::Edited`); the
+  fast sync no longer rewrites the cache when nothing changed (timing
+  `calendar cache written`).
+- **`CCalendarSyncer`** (`Calendar_Store`): a sync per calendar on the queue
+  (owner: its account); its connection per account, opened and logged on on
+  its thread at its first use, replaced after a stop or a network failure;
+  the apply checks the calendar is the same, active, unedited (else synchronised
+  again), the account logged on; no network: nothing applied.  Timing
+  `calendar sync (background)`, `calendar sync applied` (answers used,
+  requests sent, events left), `calendar sync not applied`, `calendar cache
+  read`.
+- **The check thread retired** (`CCalendarCheckThread` deleted): the
+  periodic check (`SpendTime`, `ForceCalendarCheck`) dispatches the syncs on
+  the main thread (`CheckAllSubscribedCalendars`; the calendars that cannot
+  sync in the background checked here); its pauses became the syncs'
+  suspension (`SyncAccounts`, `StPauseAccountThreads`) or stop (offline,
+  online, sleep, logoff, removal, quit); the calendar install's check pause
+  (step 1) is gone (no thread touches the calendars).
+- **Without a cache** (found in the first test's log, 2026-12-27 00:13:
+  nothing went to the background; the installs still read every calendar
+  on the main thread, 1.35 s and 1.6 s, and the periodic check, moved off
+  the retired thread, would have read them there too).  A CalDAV account
+  keeps a cache only when it may work disconnected (`CanDisconnect`): most
+  do not.  A third kind, `eRead`: on its thread the ctag, then, when it
+  differs from the calendar's, the events listed and all read raw
+  (`PrepareRead`; `PrepareSync` split into `PrepareChanges`, `PrepareRead`,
+  `PrepareEvents`); on the main thread the unchanged `CheckCalendar` (its
+  ctag, `ReadFullCalendar`: `_ReadFullCalendar` answered from the listing
+  and the events, `_UpdateSyncToken` from the ctag).  `ApplyPrepared` is
+  `CheckCalendar` for every kind.  At its opening, such a calendar shows
+  empty until its read is applied.
+- **The views redrawn after every applied change** (second test, 00:47: all
+  three calendars read and applied, nothing shown): the 3-pane calendar
+  views listen to no calendar (the protocol's `eBroadcast_Changed` reaches
+  only the calendar list); only `CMailControl::CalendarsChanged`
+  (`CCalendarView::ResetAll`) redraws them, which the syncer called for the
+  checks only.  Now for an opening's sync too.
+- **WebDAV calendars** (one iCalendar file per calendar; decided
+  2026-12-27): a fourth kind, `eWhole`.  On its thread its ETag (the
+  PROPFIND of `_CalendarChanged`), then, when it differs, at its opening, or
+  with none, the file (`FullRead`: GET, OPTIONS); on the main thread the
+  unchanged code, `_CalendarChanged` and `_ReadFullCalendar` answered from
+  them.  With its cache, `SyncFullFromServer` locks the calendar on the
+  server only when local changes are to be written (`cal.NeedsSync()`,
+  known before any request): without them it only reads, the file with its
+  ETag, and LOCK and UNLOCK protected nothing (two round trips saved, on the
+  synchronous path too).  A calendar with local changes to write is
+  synchronised on the main thread as before, with its lock
+  (`CanSyncInBackground`).
+- **The apply does what its caller does** (`CCalendarProtocol::
+  SyncWithServer`, used by `ApplyPrepared` and by the syncer's fallback): at
+  an opening, `OpenCalendar`'s server part (`SyncFromServer` with a cache,
+  `ReadFullCalendar` without); at a check, `CheckCalendar`.  A WebDAV
+  server may give no ETag, and its change test finds two empty ETags equal:
+  `CheckCalendar` at an opening would never read such a calendar.  The
+  snapshot carries it (`SCalendarSyncData::mOpening`): at an opening the
+  thread reads whatever the tag.
+- **The EDST check** (old US daylight saving rules: an alert, the calendar
+  upgraded and written) runs once the opened calendar is read: at once when
+  read here, after its opening's sync otherwise (applied, lost, or not
+  possible) (`CCalendarStoreManager::CheckEDST`, from `ActivateNode` and
+  `CCalendarSyncer`).
+- **Fixed from 2b:** the offline playback opens each changed calendar on a
+  temporary protocol to synchronise it; `OpenCalendar` handed that sync to
+  the background, where the temporary calendar is never found (the playback
+  silently skipped).  `OpenCalendar(node, cal, in_background)`: only
+  `ActivateNode` asks for the background.
+- **Fixed from step 1:** the calendar properties dialog waits for a starting
+  account (its server panel reads what the logon writes), as mail's does.
+- Built clean; `gmake check` 21 suites passed.  `tmp/LIVE-TESTS.md` section
+  AE, steps 8-12 (an edit during a sync, about 0.2 s, cannot be timed by
+  hand: its guard, the edit count, reviewed only).
 
 ## 10. Message lists loaded in the background
 

@@ -23,5 +23,12 @@
 
 #include "CCalendarClient.h"
 
+#include "CCalendarStoreNode.h"
+
 using namespace calstore; 
+
+CCalendarPrepared* CCalendarClient::Prepared(const CCalendarStoreNode& node) const
+{
+	return (mPrepared && (mPrepared->mName == node.GetName())) ? mPrepared.get() : NULL;
+}
 

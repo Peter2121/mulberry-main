@@ -26,10 +26,13 @@
 
 #include "CINETClient.h"
 
+#include "CCalendarPrepared.h"
 #include "CCalendarProtocol.h"
 #include "CITIPScheduleResults.h"
 
 #include "cdstring.h"
+
+#include <memory>
 
 namespace iCal
 {
@@ -93,9 +96,41 @@ public:
 	virtual void	_GetFreeBusyCalendars(cdstrvect& calendars) = 0;
 	virtual void	_SetFreeBusyCalendars(const cdstrvect& calendars) = 0;
 
+	// A calendar's sync prepared in the background (async plan 9.8, step 2,
+	// CCalendarPrepared.h).  Off the main thread, on a connection of its own
+	// (a clone): the requests the sync of this calendar will make sent ahead,
+	// their answers kept.  ePrepared: done, perhaps in part (a request refused
+	// stops it: the sync sends it and shows its error); eLost: failed for a
+	// network reason (nothing to apply).  A client without it: nothing
+	// prepared
+	enum EPrepareSync
+	{
+		ePrepared,
+		eLost
+	};
+	virtual EPrepareSync	PrepareSync(const SCalendarSyncData& data, CCalendarPrepared& prepared)
+		{ return ePrepared; }
+
+	// Main thread: the answers the sync code takes its requests' answers from
+	// (empty: none)
+	void	SetPrepared(std::shared_ptr<CCalendarPrepared> prepared)
+		{ mPrepared = std::move(prepared); }
+
+	// A connection for the syncs' preparations (a clone used on a thread):
+	// it never writes its owner protocol's state (type, capabilities), which
+	// the account's own connection sets and the main thread reads
+	void	SetSyncConnection()
+		{ mSyncConnection = true; }
+
 protected:
+	std::shared_ptr<CCalendarPrepared>	mPrepared;
+	bool								mSyncConnection = false;
+
 	CCalendarProtocol*	GetCalendarProtocol() const							// Return type-cast owner
 		{ return static_cast<CCalendarProtocol*>(mOwner); }
+
+	// The answers prepared for this calendar, if any
+	CCalendarPrepared*	Prepared(const CCalendarStoreNode& node) const;
 
 };
 

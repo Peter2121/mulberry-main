@@ -38,6 +38,7 @@
 #include "CCopyToMenu.h"
 #include "CDisconnectDialog.h"
 #include "CAccountStarter.h"
+#include "CBackgroundQueue.h"
 #include "CErrorDialog.h"
 #include "CErrorHandler.h"
 #include "CFilterItem.h"
@@ -171,9 +172,11 @@ CMulberryApp::CMulberryApp(int *argc, char* argv[])
 		}
 	});
 
-	// The accounts started in the background are waited for as the other
-	// threads' work (dialogs and tasks run, the busy dialog after a delay)
+	// The accounts started in the background, and the calendars' syncs, are
+	// waited for as the other threads' work (dialogs and tasks run, the busy
+	// dialog after a delay)
 	CAccountStarter::SetWait([](const std::function<bool()>& done) { CMailControl::WaitRunningTasks(done); });
+	CBackgroundQueue::SetWait([](const std::function<bool()>& done) { CMailControl::WaitRunningTasks(done); });
 
 	mNotificationOn = false;
 	mDemoTimeout = 0;

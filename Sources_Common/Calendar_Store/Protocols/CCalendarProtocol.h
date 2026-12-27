@@ -27,10 +27,13 @@
 #include "CINETProtocol.h"
 
 #include "CCalendarAccount.h"
+#include "CCalendarPrepared.h"
 #include "CCalendarStoreNode.h"
 #include "CITIPScheduleResults.h"
 
 #include "ptrvector.h"
+
+#include <memory>
 
 namespace xmllib 
 {
@@ -169,8 +172,31 @@ public:
 	bool CheckCalendar(const CCalendarStoreNode& node, iCal::CICalendar& cal);
 	void SizeCalendar(CCalendarStoreNode& node);
 
-	void OpenCalendar(const CCalendarStoreNode& node, iCal::CICalendar& cal);
+	// Opened: read, or synchronised with its cache.  in_background (the
+	// calendars shown, CCalendarStoreManager::ActivateNode): its server's part
+	// in the background when it can be (CCalendarSyncer); true: handed to it
+	bool OpenCalendar(const CCalendarStoreNode& node, iCal::CICalendar& cal, bool in_background);
 	bool SyncFromServer(const CCalendarStoreNode& node, iCal::CICalendar& cal);
+
+	// A calendar's sync in the background (async plan 9.8, step 2,
+	// CCalendarSyncer).  Main thread, but for the connection's use.
+	// Possible: a CalDAV calendar (its cache not primary), a WebDAV calendar
+	// (one file; no local change to write: its write locks it, here), or a web
+	// calendar subscription; logged on, online, no edit recorded offline (its
+	// uploads need the calendar: synchronised here)
+	bool CanSyncInBackground(const CCalendarStoreNode& node, iCal::CICalendar& cal) const;
+	// What its preparation needs, from the calendar (opening: at its opening)
+	SCalendarSyncData SyncData(const CCalendarStoreNode& node, iCal::CICalendar& cal, bool opening) const;
+	// A connection of its own (a clone of its client) for the preparations on
+	// a thread: opened and logged on there, at its first use
+	CCalendarClient* NewSyncConnection() const;
+	// SyncWithServer, its client answering from what was prepared
+	bool ApplyPrepared(const CCalendarStoreNode& node, iCal::CICalendar& cal, const std::shared_ptr<CCalendarPrepared>& prepared, bool opening);
+	// What a sync's caller does: at its opening, OpenCalendar's server part
+	// (SyncFromServer with its cache, ReadFullCalendar without); otherwise
+	// CheckCalendar (SyncFromServer, a read when its tag changed, a web
+	// calendar's SubscribeFullCalendar); true: changed
+	bool SyncWithServer(const CCalendarStoreNode& node, iCal::CICalendar& cal, bool opening);
 	bool SyncFullFromServer(const CCalendarStoreNode& node, iCal::CICalendar& cal);
 	bool SyncComponentsFromServer(const CCalendarStoreNode& node, iCal::CICalendar& cal);
 	bool SyncComponentsFromServerSlow(const CCalendarStoreNode& node, iCal::CICalendar& cal);

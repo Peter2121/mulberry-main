@@ -25,7 +25,9 @@
 // accounts: it runs the parts, in order, under its limits.
 //
 // - A few starts at once (cMaxRunning), and one logon per server at a time,
-//   shared with the mailboxes' logons (CServerLogons).
+//   shared with the mailboxes' logons (CServerLogons); a place given back as
+//   soon as a connect's thread ends (its install may wait for the main
+//   thread to be free), the next connects begun then.
 // - While an account is handed over (IsStarting), its start's thread owns
 //   its connection: the main thread waits (Wait: then installs it there, at
 //   once) or stops it (Stop: aborted, its thread waited for, the connection

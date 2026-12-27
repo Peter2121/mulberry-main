@@ -20,6 +20,7 @@
 #include "CCalendarPropDialog.h"
 
 #include "CCalendarProtocol.h"
+#include "CCalendarStoreManager.h"
 #include "CCalendarStoreNode.h"
 //#include "CMulberryApp.h"
 //#include "CMulberryCommon.h"
@@ -295,6 +296,24 @@ void CCalendarPropDialog::SetProtocol(calstore::CCalendarProtocol* proto)
 
 bool CCalendarPropDialog::PoseDialog(calstore::CCalendarStoreNodeList* cal_list, calstore::CCalendarProtocol* proto)
 {
+	// An account starting in the background (async plan 9.8, step 1): its
+	// start waited for, as for any command that needs it (the server panel
+	// reads what its logon writes: its server's type, greeting, capabilities)
+	if (calstore::CCalendarStoreManager::sCalendarStoreManager != NULL)
+	{
+		if ((proto != NULL) && proto->IsStarting())
+			calstore::CCalendarStoreManager::sCalendarStoreManager->StartProtocol(proto);
+		if (cal_list != NULL)
+		{
+			for (calstore::CCalendarStoreNodeList::const_iterator iter = cal_list->begin(); iter != cal_list->end(); iter++)
+			{
+				calstore::CCalendarProtocol* node_proto = (*iter)->GetProtocol();
+				if ((node_proto != NULL) && node_proto->IsStarting())
+					calstore::CCalendarStoreManager::sCalendarStoreManager->StartProtocol(node_proto);
+			}
+		}
+	}
+
 	CCalendarPropDialog* prop_dlog = new CCalendarPropDialog(JXGetApplication());
 	prop_dlog->OnCreate();
 

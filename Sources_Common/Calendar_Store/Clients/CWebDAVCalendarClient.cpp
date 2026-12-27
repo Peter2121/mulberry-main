@@ -23,6 +23,8 @@
 
 #include "CWebDAVCalendarClient.h"
 
+#include "CLogonRetry.h"
+
 #include "CCalendarAccount.h"
 #include "CHTTPDecompress.h"
 #include "CCalendarProtocol.h"
@@ -240,8 +242,10 @@ const char*	CWebDAVCalendarClient::INETGetErrorDescriptor() const
 // Initialise capability flags to empty set
 void CWebDAVCalendarClient::_InitCapability()
 {
-	// Init capabilities to empty set
-	GetCalendarProtocol()->SetHasACL(false);
+	// Init capabilities to empty set (the account's own connection: its
+	// protocol's)
+	if (!mSyncConnection)
+		GetCalendarProtocol()->SetHasACL(false);
 
 	mAuthLoginAllowed = false;
 	mAuthPlainAllowed = false;
@@ -254,8 +258,10 @@ void CWebDAVCalendarClient::_InitCapability()
 // Check version of server
 void CWebDAVCalendarClient::_ProcessCapability()
 {
-	// Look for other capabilities
-	GetCalendarProtocol()->SetHasACL(HasDAVACL());
+	// Look for other capabilities (the account's own connection: its
+	// protocol's)
+	if (!mSyncConnection)
+		GetCalendarProtocol()->SetHasACL(HasDAVACL());
 
 }
 
@@ -632,6 +638,16 @@ bool CWebDAVCalendarClient::_CheckCalendar(const CCalendarStoreNode& node, iCal:
 
 bool CWebDAVCalendarClient::_CalendarChanged(const CCalendarStoreNode& node, iCal::CICalendar& cal)
 {
+	// The ETag read in the background (async plan 9.8, step 2)
+	CCalendarPrepared* prepared = Prepared(node);
+	if ((prepared != NULL) && prepared->mHasCTag)
+	{
+		prepared->mUsed++;
+		return prepared->mCTag != cal.GetETag();
+	}
+	if (prepared != NULL)
+		prepared->mLive++;
+
 	// Start UI action
 	StINETClientAction _action(this, "Status::Calendar::Checking", "Error::Calendar::OSErrCheckCalendar", "Error::Calendar::NoBadCheckCalendar", node.GetName());
 
@@ -756,14 +772,33 @@ void CWebDAVCalendarClient::SizeCalendar_HTTP(CCalendarStoreNode& node)
 
 bool CWebDAVCalendarClient::_ReadFullCalendar(const CCalendarStoreNode& node, iCal::CICalendar& cal, bool if_changed)
 {
+	// Read in the background (async plan 9.8, step 2)
+	CCalendarPrepared* prepared = Prepared(node);
+	if ((prepared != NULL) && prepared->mHasFull)
+	{
+		prepared->mHasFull = false;
+		prepared->mUsed++;
+		return ApplyFullRead(prepared->mFull, cal);
+	}
+	if (prepared != NULL)
+		prepared->mLive++;
+
 	// Start UI action
 	StINETClientAction _action(this, "Status::Calendar::Reading", "Error::Calendar::OSErrReadCalendar", "Error::Calendar::NoBadReadCalendar", node.GetName());
 
+	CCalendarPrepared::SFullRead read;
+	if (!FullRead(node.GetName(), node.GetRemoteURL(), if_changed ? cal.GetETag() : cdstring::null_str, read, true))
+		return false;
+	return ApplyFullRead(read, cal);
+}
+
+bool CWebDAVCalendarClient::FullRead(const cdstring& name, const cdstring& remote_url, const cdstring& if_etag, CCalendarPrepared::SFullRead& read, bool handle_errors)
+{
 	// Determine URL
 	cdstring rurl;
-	if (!node.GetRemoteURL().empty() && (GetPrivateAccount() != NULL))
+	if (!remote_url.empty() && (GetPrivateAccount() != NULL))
 	{
-		CURL parsed(node.GetRemoteURL());
+		CURL parsed(remote_url);
 		
 		// Get account
 		CINETAccount* acct = GetPrivateAccount();
@@ -802,14 +837,14 @@ bool CWebDAVCalendarClient::_ReadFullCalendar(const CCalendarStoreNode& node, iC
 	}
 	else
 	{
-		rurl = node.GetName();
+		rurl = name;
 		rurl.EncodeURL('/');
 	}
 
 	// Create WebDAV GET
 	std::unique_ptr<http::webdav::CWebDAVGet> request(new http::webdav::CWebDAVGet(this, rurl));
-	if (if_changed)
-		request->SetETag(cal.GetETag(), false);
+	if (!if_etag.empty())
+		request->SetETag(if_etag, false);
 	http::CHTTPOutputDataString dout;
 	request->SetData(&dout);
 
@@ -817,83 +852,137 @@ bool CWebDAVCalendarClient::_ReadFullCalendar(const CCalendarStoreNode& node, iC
 	RunSession(request.get());
 	
 	// Check response status
-	bool changed = true;
 	switch(request->GetStatusCode())
 	{
 	case http::eStatus_OK:
 		// Do default action
-        changed = true;
+		read.mChanged = true;
 		break;
 	case http::eStatus_NotModified:
 		// Nothing more to do
-		changed = false;
-		break;
+		read.mChanged = false;
+		return true;
 	default:
 		// Handle error and exit here
-		HandleHTTPError(request.get());
+		if (handle_errors)
+			HandleHTTPError(request.get());
 		return false;
 	}
 
-	if (changed)
+	// The calendar's text, its ETag
+	read.mData = dout.GetData();
+	if (request->GetNewETag() != NULL)
 	{
-		// Read calendar from file
-		cdstring data = dout.GetData();
-		std::istrstream is(data.c_str());
-		cal.Clear();
-		cal.Parse(is);
-		
-		// Update ETag
-		if (request->GetNewETag() != NULL)
-		{
-			cdstring temp(*request->GetNewETag());
+		read.mETag = *request->GetNewETag();
 
-			// Handle server bug: ETag value MUST be quoted per HTTP/1.1 3.11
-			if (!temp.isquoted())
-				temp.quote(true);
-			
-			cal.SetETag(temp);
+		// Handle server bug: ETag value MUST be quoted per HTTP/1.1 3.11
+		if (!read.mETag.isquoted())
+			read.mETag.quote(true);
+		read.mHasETag = true;
+	}
+	
+	// Check read-only status
+	std::unique_ptr<http::webdav::CWebDAVOptions> optrequest(new http::webdav::CWebDAVOptions(this, rurl));
+
+	// Process it
+	RunSession(optrequest.get());
+	
+	// Check response status
+	switch(optrequest->GetStatusCode())
+	{
+	case http::eStatus_OK:
+	case http::eStatus_NoContent:
+		// Look for PUT
+		read.mReadOnly = optrequest->IsAllowed(http::cRequestPUT) ? CCalendarPrepared::SFullRead::eReadWrite :
+																	 CCalendarPrepared::SFullRead::eReadOnly;
+		break;
+	case eStatus_NotImplemented:
+		// Ignore failure
+		break;
+	default:
+		// The calendar itself was read successfully. For a web calendar this
+		// check only finds out whether it can be written back, and many servers
+		// refuse OPTIONS (e.g. 403, 405): treat that as read-only, without an
+		// error alert.
+		if (GetAccount()->GetServerType() == CINETAccount::eHTTPCalendar)
+		{
+			read.mReadOnly = CCalendarPrepared::SFullRead::eReadOnly;
+			break;
+		}
+
+		// Handle error (the calendar read all the same)
+		if (handle_errors)
+			HandleHTTPError(optrequest.get());
+		break;
+	}
+	return true;
+}
+
+bool CWebDAVCalendarClient::ApplyFullRead(const CCalendarPrepared::SFullRead& read, iCal::CICalendar& cal)
+{
+	if (!read.mChanged)
+		return false;
+
+	// Read calendar from file
+	std::istrstream is(read.mData.c_str());
+	cal.Clear();
+	cal.Parse(is);
+	
+	// Update ETag
+	cal.SetETag(read.mHasETag ? read.mETag : cdstring::null_str);
+
+	// Read-only status
+	if (read.mReadOnly != CCalendarPrepared::SFullRead::eReadOnlyKept)
+		cal.SetReadOnly(read.mReadOnly == CCalendarPrepared::SFullRead::eReadOnly);
+	return true;
+}
+
+CCalendarClient::EPrepareSync CWebDAVCalendarClient::PrepareSync(const SCalendarSyncData& data, CCalendarPrepared& prepared)
+{
+	prepared.mName = data.mName;
+	if ((data.mKind != SCalendarSyncData::eWhole) && (data.mKind != SCalendarSyncData::eFull))
+		return ePrepared;
+	try
+	{
+		cdstring if_etag;
+		if (data.mKind == SCalendarSyncData::eWhole)
+		{
+			// A WebDAV calendar: its ETag (_CalendarChanged), then, when it
+			// differs from the calendar's, or at its opening, or with none
+			// (SyncFullFromServer reads then), the file (_ReadFullCalendar)
+			cdstring rurl = data.mName;
+			rurl.EncodeURL('/');
+			prepared.mCTag = GetETag(rurl, GetLockToken(rurl));
+			prepared.mHasCTag = true;
+			if (!data.mOpening && !data.mETag.empty() && (prepared.mCTag == data.mETag))
+				return ePrepared;
 		}
 		else
-			cal.SetETag(cdstring::null_str);
-		
-		// Check read-only status
-		std::unique_ptr<http::webdav::CWebDAVOptions> optrequest(new http::webdav::CWebDAVOptions(this, rurl));
-
-		// Process it
-		RunSession(optrequest.get());
-		
-		
-		// Check response status
-		switch(optrequest->GetStatusCode())
 		{
-		case http::eStatus_OK:
-		case http::eStatus_NoContent:
-			// Do default action
-			break;
-		case eStatus_NotImplemented:
-			// Ignore failure
-			return true;
-		default:
-			// The calendar itself was read successfully. For a web calendar this
-			// check only finds out whether it can be written back, and many servers
-			// refuse OPTIONS (e.g. 403, 405): treat that as read-only, without an
-			// error alert.
-			if (GetAccount()->GetServerType() == CINETAccount::eHTTPCalendar)
-			{
-				cal.SetReadOnly(true);
-				return true;
-			}
-
-			// Handle error and exit here
-			HandleHTTPError(optrequest.get());
-			return true;
+			// As SubscribeFullCalendar asks: if changed, when it has an ETag
+			if_etag = data.mETag;
 		}
 
-		// Look for PUT
-		cal.SetReadOnly(!optrequest->IsAllowed(http::cRequestPUT));
+		CCalendarPrepared::SFullRead read;
+		if (FullRead(data.mName, data.mRemoteURL, if_etag, read, false))
+		{
+			prepared.mFull = read;
+			prepared.mHasFull = true;
+		}
+		return ePrepared;
 	}
-    
-    return changed;
+	catch (const std::exception& ex)
+	{
+		CLOG_LOGCATCH(std::exception&);
+
+		// No network: nothing to apply (the next check tries again)
+		return CLogonRetry::IsNetworkError(ex) ? eLost : ePrepared;
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+		return ePrepared;
+	}
 }
 
 void CWebDAVCalendarClient::_WriteFullCalendar(const CCalendarStoreNode& node, iCal::CICalendar& cal)
@@ -1925,6 +2014,10 @@ static const char* cType_DAV2bis = "DAV Level 2bis";
 
 void CWebDAVCalendarClient::SetServerType(unsigned long type)
 {
+	// The account's own connection's (a sync connection does not write its
+	// protocol: the main thread reads it)
+	if (mSyncConnection)
+		return;
 	if (type & eDAV2bis)
 		mOwner->SetType(cType_DAV2bis);
 	else if (type & eDAV2)

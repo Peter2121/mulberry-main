@@ -23,6 +23,8 @@
 
 #include "CCalDAVCalendarClient.h"
 
+#include "CLogonRetry.h"
+
 #include "CCalendarAccount.h"
 #include "CCalendarProtocol.h"
 #include "CCalendarStoreNode.h"
@@ -249,7 +251,8 @@ void CCalDAVCalendarClient::_ProcessCapability()
 {
 	// Look for other capabilities
 	CWebDAVCalendarClient::_ProcessCapability();
-	GetCalendarProtocol()->SetHasScheduling(HasDAVVersion(eCALDAVsched));
+	if (!mSyncConnection)
+		GetCalendarProtocol()->SetHasScheduling(HasDAVVersion(eCALDAVsched));
 
 }
 
@@ -305,6 +308,16 @@ void CCalDAVCalendarClient::_CreateCalendar(const CCalendarStoreNode& node)
 
 bool CCalDAVCalendarClient::_CalendarChanged(const CCalendarStoreNode& node, iCal::CICalendar& cal)
 {
+	// The ctag read in the background (async plan 9.8, step 2)
+	CCalendarPrepared* prepared = Prepared(node);
+	if ((prepared != NULL) && prepared->mHasCTag)
+	{
+		prepared->mUsed++;
+		return prepared->mCTag.empty() || (prepared->mCTag != cal.GetETag());
+	}
+	if (prepared != NULL)
+		prepared->mLive++;
+
 	// Start UI action
 	StINETClientAction _action(this, "Status::Calendar::Checking", "Error::Calendar::OSErrCheckCalendar", "Error::Calendar::NoBadCheckCalendar", node.GetName());
 
@@ -322,6 +335,17 @@ bool CCalDAVCalendarClient::_CalendarChanged(const CCalendarStoreNode& node, iCa
 
 void CCalDAVCalendarClient::_UpdateSyncToken(const CCalendarStoreNode& node, iCal::CICalendar& cal)
 {
+	// The ctag read in the background (async plan 9.8, step 2)
+	CCalendarPrepared* prepared = Prepared(node);
+	if ((prepared != NULL) && prepared->mHasCTag)
+	{
+		prepared->mUsed++;
+		cal.SetETag(prepared->mCTag);
+		return;
+	}
+	if (prepared != NULL)
+		prepared->mLive++;
+
 	// Start UI action
 	StINETClientAction _action(this, "Status::Calendar::Checking", "Error::Calendar::OSErrCheckCalendar", "Error::Calendar::NoBadCheckCalendar", node.GetName());
 
@@ -459,6 +483,23 @@ void CCalDAVCalendarClient::ListCalendars(CCalendarStoreNode* root, const http::
 
 bool CCalDAVCalendarClient::_ReadFullCalendar(const CCalendarStoreNode& node, iCal::CICalendar& cal, bool if_changed)
 {
+	// Listed and read in the background (async plan 9.8, step 2): its events
+	// parsed (named as the server named them, as a multiget's are), those
+	// not kept read now
+	CCalendarPrepared* prepared = Prepared(node);
+	if ((prepared != NULL) && prepared->mHasEvents)
+	{
+		cdstrvect names;
+		for(cdstrmap::const_iterator iter = prepared->mEvents.begin(); iter != prepared->mEvents.end(); iter++)
+			names.push_back((*iter).first);
+		prepared->mHasEvents = false;
+		prepared->mUsed++;
+		_ReadComponents(node, cal, names);
+		return true;
+	}
+	if (prepared != NULL)
+		prepared->mLive++;
+
 	// Start UI action
 	StINETClientAction _action(this, "Status::Calendar::Reading", "Error::Calendar::OSErrReadCalendar", "Error::Calendar::NoBadReadCalendar", node.GetName());
 
@@ -502,7 +543,7 @@ void CCalDAVCalendarClient::ReadCalendarComponents(const CCalendarStoreNode& nod
 {
 	// Get all the component urls
 	cdstrmap comps;
-	GetCalendarComponents(node, parser, cal, comps, false);
+	GetCalendarComponents(node.GetName(), parser, comps, false);
 
 	// Get list of hrefs
 	cdstrvect hrefs;
@@ -550,39 +591,47 @@ void CCalDAVCalendarClient::ReadCalendarComponents(const CCalendarStoreNode& nod
 		// Run the calendar-multiget report
 		cdstring rurl = node.GetName();
 		rurl.EncodeURL('/');
-
-		// Create WebDAV REPORT
-		bool old_style = false;
-#ifdef OLD_STYLE_CALENDAR_DATA
-		old_style = (GetCalendarProtocol()->GetAccount()->GetName().find("oldstyle") != cdstring::npos);
-#endif
-		std::unique_ptr<http::caldav::CCalDAVMultigetReport> request(new http::caldav::CCalDAVMultigetReport(this, rurl, hrefs, old_style));
-		http::CHTTPOutputDataString dout;
-		request->SetOutput(&dout);
-
-		// Process it
-		RunSession(request.get());
-
-		// Check response status
-		switch(request->GetStatusCode())
-		{
-		case http::webdav::eStatus_MultiStatus:
-			// Do default action
-			break;
-		default:
-			// Handle error and exit here
-			HandleHTTPError(request.get());
-			return;
-		}
-
 		http::caldav::CCalDAVReportParser parser(cal);
-		parser.ParseData(dout.GetData());
+		Multiget(rurl, hrefs, parser, true);
 	}
 }
 
-void CCalDAVCalendarClient::GetCalendarComponents(const CCalendarStoreNode& node, const http::webdav::CWebDAVPropFindParser& parser, iCal::CICalendar& cal, cdstrmap& compinfo, bool last_path)
+// The calendar-multiget report, its answer parsed (into a calendar, or kept
+// raw: the parser's)
+bool CCalDAVCalendarClient::Multiget(const cdstring& rurl, const cdstrvect& hrefs, http::caldav::CCalDAVReportParser& parser, bool handle_errors)
 {
-	CURL base(mHostURL + node.GetName(), true);
+	// Create WebDAV REPORT
+	bool old_style = false;
+#ifdef OLD_STYLE_CALENDAR_DATA
+	old_style = (GetCalendarProtocol()->GetAccount()->GetName().find("oldstyle") != cdstring::npos);
+#endif
+	std::unique_ptr<http::caldav::CCalDAVMultigetReport> request(new http::caldav::CCalDAVMultigetReport(this, rurl, hrefs, old_style));
+	http::CHTTPOutputDataString dout;
+	request->SetOutput(&dout);
+
+	// Process it
+	RunSession(request.get());
+
+	// Check response status
+	switch(request->GetStatusCode())
+	{
+	case http::webdav::eStatus_MultiStatus:
+		// Do default action
+		break;
+	default:
+		// Handle error and exit here
+		if (handle_errors)
+			HandleHTTPError(request.get());
+		return false;
+	}
+
+	parser.ParseData(dout.GetData());
+	return true;
+}
+
+void CCalDAVCalendarClient::GetCalendarComponents(const cdstring& calendar_name, const http::webdav::CWebDAVPropFindParser& parser, cdstrmap& compinfo, bool last_path)
+{
+	CURL base(mHostURL + calendar_name, true);
 	
 	// Look at each propfind result and determine type of calendar
 	for(http::webdav::CWebDAVPropFindParser::CPropFindResults::const_iterator iter = parser.Results().begin(); iter != parser.Results().end(); iter++)
@@ -740,26 +789,199 @@ bool SyncCollectionReportTest(const xmllib::XMLNode& node, void* data)
 
 void CCalDAVCalendarClient::_TestFastSync(const CCalendarStoreNode& node)
 {
+	// Tested in the background (async plan 9.8, step 2)
+	CCalendarPrepared* prepared = Prepared(node);
+	if ((prepared != NULL) && prepared->mSyncTested)
+	{
+		prepared->mUsed++;
+		node.GetProtocol()->SetHasSync(prepared->mHasSync);
+		return;
+	}
+	if (prepared != NULL)
+		prepared->mLive++;
+
 	// Start UI action
 	StINETClientAction _action(this, "Status::Calendar::Reading", "Error::Calendar::OSErrReadCalendar", "Error::Calendar::NoBadReadCalendar", node.GetName());
-	
-	// PROPFIND supported-report-set and check for DAV:sync-collection
 
-	// Determine URL and lock
+	// Determine URL
 	cdstring rurl = node.GetName();
 	rurl.EncodeURL('/');
-	cdstring lock_token = GetLockToken(rurl);
-	
-	// Get current supported-report-set
-	bool found_report = false;
-	TestProperty(rurl, lock_token, http::webdav::cProperty_supported_report_set, SyncCollectionReportTest, &found_report);
 
 	// Set state
-	node.GetProtocol()->SetHasSync(found_report);
+	node.GetProtocol()->SetHasSync(TestSyncCollection(rurl));
+}
+
+// PROPFIND supported-report-set and check for DAV:sync-collection
+bool CCalDAVCalendarClient::TestSyncCollection(const cdstring& rurl)
+{
+	bool found_report = false;
+	TestProperty(rurl, GetLockToken(rurl), http::webdav::cProperty_supported_report_set, SyncCollectionReportTest, &found_report);
+	return found_report;
+}
+
+CCalendarClient::EPrepareSync CCalDAVCalendarClient::PrepareSync(const SCalendarSyncData& data, CCalendarPrepared& prepared)
+{
+	if ((data.mKind != SCalendarSyncData::eComponents) && (data.mKind != SCalendarSyncData::eRead))
+		return CWebDAVCalendarClient::PrepareSync(data, prepared);
+	prepared.mName = data.mName;
+	try
+	{
+		cdstring rurl = data.mName;
+		rurl.EncodeURL('/');
+
+		// The events the sync will read, then read
+		cdstrvect to_read;
+		const bool listed = (data.mKind == SCalendarSyncData::eRead) ? PrepareRead(rurl, data, prepared, to_read) :
+																		PrepareChanges(rurl, data, prepared, to_read);
+		if (listed)
+			PrepareEvents(rurl, to_read, prepared);
+		return ePrepared;
+	}
+	catch (const std::exception& ex)
+	{
+		CLOG_LOGCATCH(std::exception&);
+
+		// No network: nothing to apply (the next check tries again)
+		return CLogonRetry::IsNetworkError(ex) ? eLost : ePrepared;
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+		return ePrepared;
+	}
+}
+
+// With its cache (SyncFromServer): the events new, or whose ETag differs from
+// the calendar's (all of them after a refused token: its events are cleared
+// then)
+bool CCalDAVCalendarClient::PrepareChanges(const cdstring& rurl, const SCalendarSyncData& data, CCalendarPrepared& prepared, cdstrvect& to_read)
+{
+	// Its sync-collection support (tested once per account)
+	bool has_sync = data.mHasSync;
+	if (!data.mSyncTested)
+	{
+		has_sync = TestSyncCollection(rurl);
+		prepared.mSyncTested = true;
+		prepared.mHasSync = has_sync;
+	}
+
+	if (has_sync)
+	{
+		// The report for the calendar's token (SyncComponentsFromServerFast)
+		CCalendarPrepared::SFastSync first;
+		first.mSyncToken = data.mSyncToken;
+		const ESyncReport reported = SyncReport(rurl, first.mChanged, first.mRemoved, first.mSyncToken, false);
+		if (reported == eSyncReportFailed)
+			return false;
+		prepared.mFastSyncs[data.mSyncToken] = first;
+		CCalendarPrepared::SFastSync last = first;
+		bool cleared = false;
+
+		// The token refused: the full report then
+		if (first.mSyncToken.empty() && !data.mSyncToken.empty())
+		{
+			CCalendarPrepared::SFastSync full;
+			if (SyncReport(rurl, full.mChanged, full.mRemoved, full.mSyncToken, false) == eSyncReportFailed)
+				return false;
+			prepared.mFastSyncs[cdstring::null_str] = full;
+			last = full;
+			cleared = true;
+		}
+		if (last.mSyncToken.empty())
+			return false;
+
+		for(cdstrmap::const_iterator iter = last.mChanged.begin(); iter != last.mChanged.end(); iter++)
+		{
+			cdstrmap::const_iterator known = data.mEvents.find((*iter).first);
+			if (cleared || (known == data.mEvents.end()) || ((*known).second != (*iter).second))
+				to_read.push_back((*iter).first);
+		}
+
+		// The new ctag, when the token changed (its _UpdateSyncToken)
+		if (last.mSyncToken != data.mSyncToken)
+		{
+			prepared.mCTag = GetProperty(rurl, GetLockToken(rurl), http::calendarserver::cProperty_getctag);
+			prepared.mHasCTag = true;
+		}
+		return true;
+	}
+
+	// The ctag (SyncComponentsFromServerSlow: changed, and its
+	// _UpdateSyncToken), then the events' ETags when it changed
+	prepared.mCTag = GetProperty(rurl, GetLockToken(rurl), http::calendarserver::cProperty_getctag);
+	prepared.mHasCTag = true;
+	if (!prepared.mCTag.empty() && (prepared.mCTag == data.mETag))
+		return false;
+	if (!ComponentInfo(data.mName, prepared.mEvents, false))
+		return false;
+	prepared.mHasEvents = true;
+	for(cdstrmap::const_iterator iter = prepared.mEvents.begin(); iter != prepared.mEvents.end(); iter++)
+	{
+		cdstrmap::const_iterator known = data.mEvents.find((*iter).first);
+		if ((known == data.mEvents.end()) || ((*known).second != (*iter).second))
+			to_read.push_back((*iter).first);
+	}
+	return true;
+}
+
+// Without a cache (CheckCalendar, or its opening): its ctag
+// (_CalendarChanged, and _UpdateSyncToken after the read), then, when it
+// changed or at its opening, all its events (_ReadFullCalendar).  The ctag
+// first: a change on the server during the read is seen at the next check
+bool CCalDAVCalendarClient::PrepareRead(const cdstring& rurl, const SCalendarSyncData& data, CCalendarPrepared& prepared, cdstrvect& to_read)
+{
+	prepared.mCTag = GetProperty(rurl, GetLockToken(rurl), http::calendarserver::cProperty_getctag);
+	prepared.mHasCTag = true;
+	if (!data.mOpening && !prepared.mCTag.empty() && (prepared.mCTag == data.mETag))
+		return false;
+	if (!ComponentInfo(data.mName, prepared.mEvents, false))
+		return false;
+	prepared.mHasEvents = true;
+	for(cdstrmap::const_iterator iter = prepared.mEvents.begin(); iter != prepared.mEvents.end(); iter++)
+		to_read.push_back((*iter).first);
+	return true;
+}
+
+// The events read raw, in batches of 50 (as the sync does); a failed batch
+// ends it (those not kept are read by the sync)
+void CCalDAVCalendarClient::PrepareEvents(const cdstring& rurl, cdstrvect& to_read, CCalendarPrepared& prepared)
+{
+	http::caldav::CCalDAVReportParser parser(prepared);
+	while (!to_read.empty())
+	{
+		cdstrvect hrefs;
+		while (!to_read.empty() && (hrefs.size() < 50))
+		{
+			cdstring href = rurl;
+			href += to_read.back();
+			hrefs.push_back(href);
+			to_read.pop_back();
+		}
+		if (!Multiget(rurl, hrefs, parser, false))
+			return;
+	}
 }
 
 void CCalDAVCalendarClient::_FastSync(const CCalendarStoreNode& node, iCal::CICalendar& cal, cdstrmap& changed, cdstrset& removed, cdstring& synctoken)
 {
+	// Its report read in the background, for this token (async plan 9.8,
+	// step 2)
+	CCalendarPrepared* prepared = Prepared(node);
+	if (prepared != NULL)
+	{
+		std::map<cdstring, CCalendarPrepared::SFastSync>::iterator found = prepared->mFastSyncs.find(synctoken);
+		if (found != prepared->mFastSyncs.end())
+		{
+			changed = found->second.mChanged;
+			removed = found->second.mRemoved;
+			synctoken = found->second.mSyncToken;
+			prepared->mFastSyncs.erase(found);
+			prepared->mUsed++;
+			return;
+		}
+		prepared->mLive++;
+	}
+
 	// Start UI action
 	StINETClientAction _action(this, "Status::Calendar::Reading", "Error::Calendar::OSErrReadCalendar", "Error::Calendar::NoBadReadCalendar", node.GetName());
 	
@@ -768,10 +990,16 @@ void CCalDAVCalendarClient::_FastSync(const CCalendarStoreNode& node, iCal::CICa
 	// Do REPORT Depth 1 to get all changed items
 	// Extract HREFs for each item
 	// Get each item found and parse into calendar one at a time whilst caching HREF
-	
-	// Create WebDAV report
 	cdstring rurl = node.GetName();
 	rurl.EncodeURL('/');
+	SyncReport(rurl, changed, removed, synctoken, true);
+}
+
+// The sync-collection report for this token: the changes and the new token,
+// or the token refused (emptied)
+CCalDAVCalendarClient::ESyncReport CCalDAVCalendarClient::SyncReport(const cdstring& rurl, cdstrmap& changed, cdstrset& removed, cdstring& synctoken, bool handle_errors)
+{
+	// Create WebDAV report
 	std::unique_ptr<http::webdav::CWebDAVSyncReport> request(new http::webdav::CWebDAVSyncReport(this, rurl, synctoken));
 	http::CHTTPOutputDataString dout;
 	request->SetOutput(&dout);
@@ -784,6 +1012,7 @@ void CCalDAVCalendarClient::_FastSync(const CCalendarStoreNode& node, iCal::CICa
 	{
 		http::webdav::CWebDAVSyncReportParser parser(changed, removed, synctoken);
 		parser.ParseData(dout.GetData());
+		return eSyncReportDone;
 	}
 	else if (request->GetStatusCode()/100 == 4)	// 4xx code
 	{
@@ -793,23 +1022,29 @@ void CCalDAVCalendarClient::_FastSync(const CCalendarStoreNode& node, iCal::CICa
 		if (parser.HasElement(cElement_valid_sync_token))
 		{
 			synctoken.clear();
+			return eSyncReportInvalidToken;
 		}
-		else
-		{
-			HandleHTTPError(request.get());
-			return;
-		}
+	}
 
-	}
-	else
-	{
+	if (handle_errors)
 		HandleHTTPError(request.get());
-		return;
-	}
+	return eSyncReportFailed;
 }
 
 void CCalDAVCalendarClient::_GetComponentInfo(const CCalendarStoreNode& node, iCal::CICalendar& cal, cdstrmap& comps)
 {
+	// The events' ETags read in the background (async plan 9.8, step 2)
+	CCalendarPrepared* prepared = Prepared(node);
+	if ((prepared != NULL) && prepared->mHasEvents)
+	{
+		comps = prepared->mEvents;
+		prepared->mHasEvents = false;
+		prepared->mUsed++;
+		return;
+	}
+	if (prepared != NULL)
+		prepared->mLive++;
+
 	// Start UI action
 	StINETClientAction _action(this, "Status::Calendar::Reading", "Error::Calendar::OSErrReadCalendar", "Error::Calendar::NoBadReadCalendar", node.GetName());
 
@@ -818,9 +1053,14 @@ void CCalDAVCalendarClient::_GetComponentInfo(const CCalendarStoreNode& node, iC
 	// Do PROPFIND Depth 1 to get all enclosed items
 	// Extract HREFs for each item
 	// Get each item found and parse into calendar one at a time whilst caching HREF
-	
+	ComponentInfo(node.GetName(), comps, true);
+}
+
+// PROPFIND Depth 1: each event's name and ETag
+bool CCalDAVCalendarClient::ComponentInfo(const cdstring& name, cdstrmap& comps, bool handle_errors)
+{
 	// Create WebDAV propfind
-	cdstring rurl = node.GetName();
+	cdstring rurl = name;
 	rurl.EncodeURL('/');
 	xmllib::XMLNameList props;
 	props.push_back(http::webdav::cProperty_getcontentlength);
@@ -839,13 +1079,13 @@ void CCalDAVCalendarClient::_GetComponentInfo(const CCalendarStoreNode& node, iC
 	{
 		http::webdav::CWebDAVPropFindParser parser;
 		parser.ParseData(dout.GetData());
-		GetCalendarComponents(node, parser, cal, comps, true);
+		GetCalendarComponents(name, parser, comps, true);
+		return true;
 	}
-	else
-	{
+
+	if (handle_errors)
 		HandleHTTPError(request.get());
-		return;
-	}
+	return false;
 }
 
 void CCalDAVCalendarClient::_AddComponent(const CCalendarStoreNode& node, iCal::CICalendar& cal, const iCal::CICalendarComponent& component)
@@ -915,6 +1155,23 @@ void CCalDAVCalendarClient::_RemoveComponent(const CCalendarStoreNode& node, iCa
 // Read single component from server
 void CCalDAVCalendarClient::_ReadComponents(const CCalendarStoreNode& node, iCal::CICalendar& cal, const cdstrvect& rurls)
 {
+	// Those read in the background parsed (named as the server named them,
+	// as a multiget's are: async plan 9.8, step 2); the others read now
+	cdstrvect to_read;
+	CCalendarPrepared* prepared = Prepared(node);
+	for(cdstrvect::const_iterator iter = rurls.begin(); iter != rurls.end(); iter++)
+	{
+		const std::shared_ptr<CCalendarPrepared::SEvent> event = (prepared != NULL) ? prepared->TakeEvent(*iter) : std::shared_ptr<CCalendarPrepared::SEvent>();
+		if (event)
+			http::caldav::CCalDAVReportParser::ParseCalendarData(cal, event->mHref, event->mData, event->mETag);
+		else
+			to_read.push_back(*iter);
+	}
+	if (to_read.empty())
+		return;
+	if (prepared != NULL)
+		prepared->mLive++;
+
 	// Start UI action
 	StINETClientAction _action(this, "Status::Calendar::Reading", "Error::Calendar::OSErrReadCalendar", "Error::Calendar::NoBadReadCalendar", node.GetName());
 
@@ -922,7 +1179,7 @@ void CCalDAVCalendarClient::_ReadComponents(const CCalendarStoreNode& node, iCal
 	cdstrvect hrefs;
 	cdstring root_url = node.GetName();
 	root_url.EncodeURL('/');
-	for(cdstrvect::const_iterator iter = rurls.begin(); iter != rurls.end(); iter++)
+	for(cdstrvect::const_iterator iter = to_read.begin(); iter != to_read.end(); iter++)
 	{
 		cdstring rurl = root_url;
 		rurl += *iter;
@@ -937,6 +1194,17 @@ void CCalDAVCalendarClient::_ReadComponents(const CCalendarStoreNode& node, iCal
 // Read single component from server
 iCal::CICalendarComponent* CCalDAVCalendarClient::_ReadComponent(const CCalendarStoreNode& node, iCal::CICalendar& cal, const cdstring& comp_rurl)
 {
+	// Read in the background: parsed, named as a GET of it names it (async
+	// plan 9.8, step 2)
+	CCalendarPrepared* prepared = Prepared(node);
+	if (prepared != NULL)
+	{
+		const std::shared_ptr<CCalendarPrepared::SEvent> event = prepared->TakeEvent(comp_rurl);
+		if (event)
+			return http::caldav::CCalDAVReportParser::ParseCalendarData(cal, comp_rurl, event->mData, event->mETag);
+		prepared->mLive++;
+	}
+
 	// Start UI action
 	StINETClientAction _action(this, "Status::Calendar::Reading", "Error::Calendar::OSErrReadCalendar", "Error::Calendar::NoBadReadCalendar", node.GetName());
 

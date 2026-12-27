@@ -208,6 +208,18 @@ public:
 	}
 	void SyncNow() const;
 
+	// Changed here (an event added, changed or removed, the calendar written
+	// whole): a sync prepared in the background before is not applied over it
+	// (async plan 9.8, step 2).  Main thread
+	void Edited() const
+	{
+		mEdits++;
+	}
+	uint32_t GetEdits() const
+	{
+		return mEdits;
+	}
+
 	bool Activate();
 	bool Deactivate();
 
@@ -281,6 +293,7 @@ protected:
 	cdstring				mDisplayName;				// Display name
 	uint32_t				mSize;						// Disk size
 	mutable time_t			mLastSync;					// Last sync time
+	mutable uint32_t		mEdits;						// Changes made here (Edited)
 	SACLRight				mMyRights;					// User's rights on this mailbox
 	CCalendarACLList*		mACLs;						// List of ACLs on this mailbox
 	

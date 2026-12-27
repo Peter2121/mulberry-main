@@ -27,7 +27,7 @@
 #include "CAdminLock.h"
 #include "CBackgroundStart.h"
 #include "CLogonRetry.h"
-#include "CCalendarCheckThread.h"
+#include "CCalendarSyncer.h"
 #include "CCalendarStoreTable.h"
 #include "CCalendarStoreView.h"
 #include "CCalendarStoreWebcal.h"
@@ -71,26 +71,20 @@ CCalendarStoreManager::CCalendarStoreManager()
 	// the calendar store manager is now here so that protocol change broadcasts work
 	UpdateWindows();
 
-	// Reset timer and start in paused state
+	// Reset timer and start in paused state (the checks: syncs in the
+	// background, CheckAllSubscribedCalendars)
 	Reset();
 	mCheckPaused = false;
-	mHaltCheck = false;
 	mLastCheck = ::time(NULL);
-    
-    // Start checking thread
-	CCalendarCheckThread::BeginCalendarCheck();
 }
 
 CCalendarStoreManager::~CCalendarStoreManager()
 {
 	try
 	{
-		// Must stop any calendar checks in progress
-		CCalendarCheckThread::Pause(true);
-		mHaltCheck = true;
-
-		// End checking thread
-		CCalendarCheckThread::EndCalendarCheck();
+		// The calendars' syncs in the background stopped (each protocol's
+		// own stop, at its removal below, finds nothing)
+		CCalendarSyncer::StopAll();
 
 		// Remove all server views now to prevent illegal updates to 'stale' windows
 		{
@@ -146,10 +140,11 @@ void CCalendarStoreManager::AddProtocol(CCalendarProtocol* proto)
 // Remove an Calendar remote protocol
 void CCalendarStoreManager::RemoveProtocol(CCalendarProtocol* proto)
 {
-	// Its start in the background ended here, while it is whole: the wait for
-	// its thread runs the task queue, which must not happen inside its
-	// destructor (whose own Stop then finds nothing)
+	// Its start and its calendars' syncs in the background ended here, while
+	// it is whole: the wait for their threads runs the task queue, which must
+	// not happen inside its destructor (whose own Stop then finds nothing)
 	CAccountStarter::Stop(proto);
+	CCalendarSyncer::StopAccount(proto);
 
 	// Broadcast change to all before delete
 	Broadcast_Message(eBroadcast_RemoveCalendarAccount, proto);
@@ -177,14 +172,10 @@ calstore::CCalendarProtocol* CCalendarStoreManager::GetProtocol(const cdstring& 
 // Sync with changed accounts
 void CCalendarStoreManager::SyncAccounts()
 {
-	// Must stop any calendar checks in progress
-	CCalendarCheckThread::Pause(true);
-	mHaltCheck = true;
-    
-	// Try to acquire run lock which is released only when calendar check is no longer running
-	// Use of mutex to allow messages to be pumped while waiting for calendar check to finish
-	cdmutex::lock_cdmutex _lock(CCalendarCheckThread::RunLock());
-    
+	// The calendars' syncs in the background suspended while the accounts
+	// change (their connections read them); begun again after
+	CCalendarSyncer::StSuspend suspend_syncs;
+
 	// Only add local protocol if allowed by admin
 	if (!CAdminLock::sAdminLock.mNoLocalCalendars)
 	{
@@ -384,9 +375,6 @@ void CCalendarStoreManager::SyncAccounts()
 		timinglog::Scope timing("start", "3-pane calendars restored");
 		C3PaneWindow::s3PaneWindow->DoneInitCalendarAccounts();
 	}
-    
-	// Unpause calendar check after account changes
-	CCalendarCheckThread::Pause(false);
 }
 
 // Start remote protocol
@@ -454,29 +442,6 @@ void CCalendarStoreManager::ListStartedProtocol(CCalendarProtocol* proto)
 	proto->SyncList();
 }
 
-// The calendar check paused, halted and waited for while it exists, as
-// StPauseAccountThreads does: a start's install changes the subscribed
-// calendars, which the check reads on its thread (async plan 9.8, step 1)
-CCalendarStoreManager::StPauseCheck::StPauseCheck(CCalendarStoreManager& manager)
-	: mWasPaused(CCalendarCheckThread::Pause(true))
-{
-	// Halted (a check running stops soon), then waited for until its run lock
-	// is free; not held: a check thread waiting for it would give up after 30
-	// s and check no more (its thread tests the pause again under the lock).
-	// The wait runs the task queue (WaitRunningTasks)
-	manager.HaltCheck();
-	CMailControl::WaitRunningTasks([]()
-	{
-		const cdmutex& lock = CCalendarCheckThread::RunLock();
-		return !lock.is_locked() || lock.is_locked_by_current_thread();
-	});
-}
-
-CCalendarStoreManager::StPauseCheck::~StPauseCheck()
-{
-	CCalendarCheckThread::Pause(mWasPaused);
-}
-
 bool CCalendarStoreManager::StartInBackground(CCalendarProtocol* proto, std::function<void()> ended)
 {
 	if (!mulberry::async::InMainThread())
@@ -500,13 +465,9 @@ bool CCalendarStoreManager::StartInBackground(CCalendarProtocol* proto, std::fun
 	CBackgroundStart::SParts parts;
 	parts.mKind = "calendar";
 
-	// Its install with the calendar check paused: its list, its subscribed
-	// calendars synchronised
-	parts.mGuarded = [this](const std::function<void()>& install)
-	{
-		StPauseCheck pause(*this);
-		install();
-	};
+	// Its install: its list, its subscribed calendars opened from their
+	// cache, their syncs in the background (no thread touches the calendars:
+	// nothing to pause)
 	parts.mInstall = [this, proto]() { ListStartedProtocol(proto); };
 
 	// Tried again: in the background, or here (offline, disconnected
@@ -1113,9 +1074,19 @@ void CCalendarStoreManager::ActivateNode(CCalendarStoreNode* node)
 	// Give it to the node - this will activate the node
 	node->SetCalendar(cal);
 	
-	// Now read the calendar data
-	node->GetProtocol()->OpenCalendar(*node, *cal);
-	
+	// Now read the calendar data; its timezones checked once read (its
+	// server's part in the background: after it, CCalendarSyncer)
+	if (!node->GetProtocol()->OpenCalendar(*node, *cal, true))
+		CheckEDST(node);
+}
+
+// Main thread: an opened calendar's timezones with the old US daylight saving
+// rules upgraded, if the user agrees
+void CCalendarStoreManager::CheckEDST(CCalendarStoreNode* node)
+{
+	iCal::CICalendar* cal = node->GetCalendar();
+	if ((cal == NULL) || !node->IsActive())
+		return;
 	if (CPreferences::sPrefs->mAutomaticEDST.GetValue())
 	{
 		cdstrvect tzids;
@@ -1136,7 +1107,8 @@ void CCalendarStoreManager::ActivateNode(CCalendarStoreNode* node)
 			short answer = CErrorHandler::PutCautionAlertRsrcStr(true, "ErrorDialog::Text::iCalendarEDSTUpgrade", temp, NULL, &dontshow);
 			if (dontshow)
 				CPreferences::sPrefs->mAutomaticEDST.SetValue(false);
-			if (answer== CErrorHandler::Ok)
+			// (The same calendar still open after the alert)
+			if ((answer== CErrorHandler::Ok) && node->IsActive() && (node->GetCalendar() == cal))
 			{
 				cal->UpgradeEDST();
 				node->GetProtocol()->WriteFullCalendar(*node, *cal);
@@ -1260,8 +1232,8 @@ void CCalendarStoreManager::SpendTime()
 		&& CMulberryApp::sMailCheckReset->UserPaused()
 #endif
 		)
-		// Fire off thread
-		CCalendarCheckThread::DoCheck();
+		// The subscribed calendars synchronised (in the background)
+		CheckAllSubscribedCalendars();
 }
 
 // Reset check timer
@@ -1281,36 +1253,32 @@ bool CCalendarStoreManager::CheckTimer()
 // Force check of favourites
 void CCalendarStoreManager::ForceCalendarCheck()
 {
-	// Current time
-	mLastCheck = ::time(NULL);
-    
-	// Now do thread resume
-	CCalendarCheckThread::DoCheck();
+	// The subscribed calendars synchronised (in the background)
+	CheckAllSubscribedCalendars();
 }
 
-// This can get called from a thread
+// Main thread (async plan 9.8, step 2): each subscribed calendar synchronised
+// in the background (its changes applied, and announced, when the main
+// thread is free), or here, as before, one that cannot be (a WebDAV or a
+// non-cached calendar, edits recorded offline)
 void CCalendarStoreManager::CheckAllSubscribedCalendars()
 {
 	// Current time
 	mLastCheck = ::time(NULL);
     
     bool changed = false;
-    const iCal::CICalendarList& cals = calstore::CCalendarStoreManager::sCalendarStoreManager->GetSubscribedCalendars();
-    for(iCal::CICalendarList::const_iterator iter = cals.begin(); !mHaltCheck && (iter != cals.end()); iter++)
+	// A copy: a check here may change the list
+    const iCal::CICalendarList cals = GetSubscribedCalendars();
+    for(iCal::CICalendarList::const_iterator iter = cals.begin(); iter != cals.end(); iter++)
     {
-#if __dest_os == __mac_os || __dest_os == __mac_os_x
-		// Mac OS not pre-emptive so yield during this loop
-		// The calendar checking must have lower priority (i.e. yield more often)
-		// On Win32 it runs pre-emptive but has a lower priority than the main (UI) thread
-        
-		::YieldToAnyThread();	// Perhaps this should yield to the main thread when we have more than two?
-#endif
         try
         {
-            calstore::CCalendarStoreNode* node = const_cast<calstore::CCalendarStoreNode*>(calstore::CCalendarStoreManager::sCalendarStoreManager->GetNode(*iter));
-            if (!node)
+            calstore::CCalendarStoreNode* node = const_cast<calstore::CCalendarStoreNode*>(GetNode(*iter));
+            if ((node == NULL) || (node->GetCalendar() == NULL))
                 continue;
-            if (node->GetProtocol()->CheckCalendar(*node, *node->GetCalendar()))
+			if (node->GetProtocol()->CanSyncInBackground(*node, *node->GetCalendar()))
+				CCalendarSyncer::Sync(*node, true);
+            else if (node->GetProtocol()->CheckCalendar(*node, *node->GetCalendar()))
                 changed = true;
         }
         catch (...)
@@ -1335,14 +1303,10 @@ void CCalendarStoreManager::GoOffline(bool force, bool sync, bool fast)
 	// is switched below (async plan 9.8, step 1)
 	CAccountStarter::Stop(std::vector<const CINETProtocol*>(mProtos.begin(), mProtos.end()));
 
-	// Must stop any calendar checks in progress
-	CCalendarCheckThread::Pause(true);
-	mHaltCheck = true;
-    
-	// Try to acquire run lock which is released only when calendar check is no longer running
-	// Use of mutex to allow messages to be pumped while waiting for calendar check to finish
-	cdmutex::lock_cdmutex _lock(CCalendarCheckThread::RunLock());
-    
+	// The calendars' syncs in the background stopped: each protocol's
+	// connection is switched below
+	CCalendarSyncer::StopAll();
+
 	// Do sync if not being forced off
 	if (!force && sync)
 		DoOfflineSync(fast);
@@ -1371,8 +1335,7 @@ void CCalendarStoreManager::GoOffline(bool force, bool sync, bool fast)
 	// Force visual update
 	UpdateWindows();
     
-	// Unpause calendar check after sync changes and do immediate check
-	CCalendarCheckThread::Pause(false);
+	// An immediate check
 	ForceCalendarCheck();
 }
 
@@ -1402,14 +1365,10 @@ void CCalendarStoreManager::GoOnline(bool sync)
 	// is switched below, and the starts are done here (async plan 9.8, step 1)
 	CAccountStarter::Stop(std::vector<const CINETProtocol*>(mProtos.begin(), mProtos.end()));
 
-	// Must stop any calendar checks in progress
-	CCalendarCheckThread::Pause(true);
-	mHaltCheck = true;
-    
-	// Try to acquire run lock which is released only when calendar check is no longer running
-	// Use of mutex to allow messages to be pumped while waiting for calendar check to finish
-	cdmutex::lock_cdmutex _lock(CCalendarCheckThread::RunLock());
-    
+	// The calendars' syncs in the background stopped: each protocol's
+	// connection is switched below
+	CCalendarSyncer::StopAll();
+
 	// Go online on each protocol
 	for(CCalendarProtocolList::iterator iter = mProtos.begin(); iter != mProtos.end(); iter++)
 	{
@@ -1428,8 +1387,7 @@ void CCalendarStoreManager::GoOnline(bool sync)
 	// Force visual update
 	UpdateWindows();
     
-	// Unpause calendar check after sync changes and do immediate check
-	CCalendarCheckThread::Pause(false);
+	// An immediate check
 	ForceCalendarCheck();
 }
 
@@ -1437,19 +1395,12 @@ void CCalendarStoreManager::GoOnline(bool sync)
 
 void CCalendarStoreManager::Suspend()
 {
-	// Must stop any calendar checks in progress
-	CCalendarCheckThread::Pause(true);
-	mHaltCheck = true;
-    
-	// Try to acquire run lock which is released only when calendar check is no longer running
-	// Use of mutex to allow messages to be pumped while waiting for calendar check to finish
-	cdmutex::lock_cdmutex _lock(CCalendarCheckThread::RunLock());
+	// The calendars' syncs in the background stopped, their connections
+	// dropped (new ones after the sleep)
+	CCalendarSyncer::StopAll();
 }
 
 void CCalendarStoreManager::Resume()
 {
-	// Unpause calendar check after sync changes and do immediate check
-	CCalendarCheckThread::Pause(false);
-	
 	// Checks will fire off as appropriate for intervals
 }

@@ -35,7 +35,7 @@
 #include "CMailAccount.h"
 #include "CMailboxInfoView.h"
 #include "CMailboxWindow.h"
-#include "CCalendarCheckThread.h"
+#include "CCalendarSyncer.h"
 #include "CCalendarStoreManager.h"
 #include "CMailCheckThread.h"
 #include "CMailControl.h"
@@ -287,34 +287,31 @@ CServerWindow* CMailAccountManager::GetProtocolWindow(const CMboxProtocol* proto
 	return NULL;
 }
 
-// The checks paused (a check thread taking its run lock from now on skips:
-// it tests the pause again under the lock) and halted (a check running
-// stops soon), then waited for until their run locks are free.  The locks
-// are not held: each manager's SyncAccounts unpauses its own check when its
-// accounts are synchronised, and a check thread waiting on a lock held here
-// would give up after 30 s and stop checking for the session.  The waits run
-// the task queue (WaitRunningTasks): a thread waiting for a dialog on the
-// main thread gets it.
+// The mail check paused (a check thread taking its run lock from now on
+// skips: it tests the pause again under the lock) and halted (a check running
+// stops soon), then waited for until its run lock is free.  The lock is not
+// held: the mail manager's SyncAccounts unpauses its check when its accounts
+// are synchronised, and a check thread waiting on a lock held here would give
+// up after 30 s and stop checking for the session.  The wait runs the task
+// queue (WaitRunningTasks): a thread waiting for a dialog on the main thread
+// gets it.  The calendars' syncs in the background suspended (async plan
+// 9.8, step 2: the calendar check thread is gone).
 CMailAccountManager::StPauseAccountThreads::StPauseAccountThreads()
 {
 	mMailWasPaused = CMailCheckThread::Pause(true);
-	mCalendarWasPaused = CCalendarCheckThread::Pause(true);
 	mSMTPWasSending = false;
 	try
 	{
 		if (sMailAccountManager != NULL)
 			sMailAccountManager->HaltCheck();
-		if (calstore::CCalendarStoreManager::sCalendarStoreManager != NULL)
-			calstore::CCalendarStoreManager::sCalendarStoreManager->HaltCheck();
 		// (Held by this thread: no check is running, it is recursive)
 		CMailControl::WaitRunningTasks([]()
 		{
 			const cdmutex& mail = CMailCheckThread::RunLock();
-			const cdmutex& calendar = CCalendarCheckThread::RunLock();
-			return (!mail.is_locked() || mail.is_locked_by_current_thread()) &&
-					(!calendar.is_locked() || calendar.is_locked_by_current_thread());
+			return !mail.is_locked() || mail.is_locked_by_current_thread();
 		});
 
+		mCalendarSyncsSuspend = std::make_unique<calstore::CCalendarSyncer::StSuspend>();
 		mStartsSuspend = std::make_unique<CAccountStarter::StSuspend>();
 		mSuspend = std::make_unique<CMboxConnector::StSuspend>();
 
@@ -338,7 +335,7 @@ CMailAccountManager::StPauseAccountThreads::StPauseAccountThreads()
 		CMboxEnvelopeLoader::ResumeAll();
 		mSuspend.reset();
 		mStartsSuspend.reset();
-		CCalendarCheckThread::Pause(mCalendarWasPaused);
+		mCalendarSyncsSuspend.reset();
 		CMailCheckThread::Pause(mMailWasPaused);
 		CLOG_LOGRETHROW;
 		throw;
@@ -358,6 +355,7 @@ CMailAccountManager::StPauseAccountThreads::~StPauseAccountThreads()
 		CMboxEnvelopeLoader::ResumeAll();
 		mStartsSuspend.reset();
 		mSuspend.reset();
+		mCalendarSyncsSuspend.reset();
 	}
 	catch (...)
 	{
@@ -365,7 +363,6 @@ CMailAccountManager::StPauseAccountThreads::~StPauseAccountThreads()
 	}
 
 	// As before (SyncAccounts may have unpaused already)
-	CCalendarCheckThread::Pause(mCalendarWasPaused);
 	CMailCheckThread::Pause(mMailWasPaused);
 }
 

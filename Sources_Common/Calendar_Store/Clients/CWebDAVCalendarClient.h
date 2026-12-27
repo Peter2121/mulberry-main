@@ -88,6 +88,10 @@ protected:
 	virtual bool _ReadFullCalendar(const CCalendarStoreNode& node, iCal::CICalendar& cal, bool if_changed=false);
 	virtual void _WriteFullCalendar(const CCalendarStoreNode& node, iCal::CICalendar& cal);
 
+	// A web calendar's read prepared on this connection, off the main thread
+	// (async plan 9.8, step 2): its GET (if changed) and OPTIONS, kept
+	virtual EPrepareSync	PrepareSync(const SCalendarSyncData& data, CCalendarPrepared& prepared);
+
 	virtual bool _CanUseComponents() const;
 	virtual void _TestFastSync(const CCalendarStoreNode& node);
 	virtual void _FastSync(const CCalendarStoreNode& node, iCal::CICalendar& cal, cdstrmap& changed, cdstrset& removed, cdstring& synctoken);
@@ -147,6 +151,14 @@ protected:
 	
 	virtual void SizeCalendar_DAV(CCalendarStoreNode& node);
 	virtual void SizeCalendar_HTTP(CCalendarStoreNode& node);
+
+	// A whole calendar's GET (if changed from if_etag) and OPTIONS, by its
+	// name and remote address: shared by the read on the main thread and its
+	// preparation on a thread (async plan 9.8, step 2).  handle_errors: an
+	// error's alert shown; false: not read.  Then what was read put in the
+	// calendar (main thread); true: changed
+			bool FullRead(const cdstring& name, const cdstring& remote_url, const cdstring& if_etag, CCalendarPrepared::SFullRead& read, bool handle_errors);
+	static	bool ApplyFullRead(const CCalendarPrepared::SFullRead& read, iCal::CICalendar& cal);
 
 	void WriteFullCalendar_Put(const CCalendarStoreNode& node, iCal::CICalendar& cal, const cdstring& lock_token = cdstring::null_str);
 	void WriteFullCalendar_Lock(const CCalendarStoreNode& node, iCal::CICalendar& cal);

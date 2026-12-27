@@ -142,7 +142,7 @@ void WaitFinished(const std::vector<std::shared_ptr<SRun>>& runs)
 }
 
 void StartNext();
-void Completed(const std::shared_ptr<SEntry>& entry, const std::shared_ptr<SRun>& run);
+void Finished(const std::shared_ptr<SEntry>& entry, const std::shared_ptr<SRun>& run);
 
 // A connect over (its work done, or stopped and waited for): its thread
 // joined later (not from its own completion), its server's logon given back
@@ -221,12 +221,12 @@ bool Connect(const std::shared_ptr<SEntry>& entry, bool anyway)
 			}
 		}))
 		| mx::upon_error([](std::exception_ptr) noexcept {})
-		| mx::continues_on(async::MainWhenFree().GetScheduler())
+		| mx::continues_on(async::Main().GetScheduler())
 		| mx::then([entry, run]() noexcept
 		{
 			try
 			{
-				Completed(entry, run);
+				Finished(entry, run);
 			}
 			catch (...)
 			{
@@ -246,16 +246,23 @@ void Install(const std::shared_ptr<SEntry>& entry)
 	Run(entry->mParts.mInstall);
 }
 
-// Its completion, on the main thread when it is free: installed unless a
-// Wait did it, or it was stopped or suspended meanwhile
-void Completed(const std::shared_ptr<SEntry>& entry, const std::shared_ptr<SRun>& run)
+// Its thread's work over (async plan 9.8, step 2a): at once on the main
+// thread, its place given back and the next connects begun (light work: their
+// part before), unless a Wait, a Stop or a suspension did it; then installed
+// when the main thread is free, if still connected and listed (a suspension
+// may have kept it connected, done its bookkeeping itself)
+void Finished(const std::shared_ptr<SEntry>& entry, const std::shared_ptr<SRun>& run)
 {
-	if (!Listed(entry))
-		return;
-	if (entry->mRun == run)
+	if (Listed(entry) && (entry->mRun == run))
+	{
 		Ended(entry);
-	if (entry->mState == SEntry::eConnected)
-		Install(entry);
+		CServerLogons::Wake();
+	}
+	async::PostWhenFree([entry]()
+	{
+		if (Listed(entry) && (entry->mState == SEntry::eConnected))
+			Install(entry);
+	});
 }
 
 void StartNext()

@@ -60,6 +60,7 @@ CCalendarStoreNode::CCalendarStoreNode()
 	mCalendarRef = iCal::cCalendarRef_Invalid;
 	mSize = UINT32_MAX;
 	mLastSync = 0;
+	mEdits = 0;
 	mACLs = NULL;
 }
 
@@ -80,6 +81,7 @@ CCalendarStoreNode::CCalendarStoreNode(CCalendarProtocol* proto)
 	mDisplayName = proto->GetAccountName();
 	mSize = UINT32_MAX;
 	mLastSync = 0;
+	mEdits = 0;
 	mACLs = NULL;
 }
 
@@ -98,6 +100,7 @@ CCalendarStoreNode::CCalendarStoreNode(CCalendarProtocol* proto, CCalendarStoreN
 	mName = name;
 	mSize = UINT32_MAX;
 	mLastSync = 0;
+	mEdits = 0;
 	mACLs = NULL;
 
 	SetShortName();

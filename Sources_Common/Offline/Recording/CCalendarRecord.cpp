@@ -332,8 +332,8 @@ void CCalendarRecord::Playback_Change(CCalendarAction& action)
 		// Write back to local store since changes have been propagated
 		mPlayLocal->WriteFullCalendar(*node.get(), *cal.get());
 #else
-		// Just opening the calendar will cause sync
-		mPlayRemote->OpenCalendar(*node.get(), *cal.get());
+		// Just opening the calendar will cause sync (here: its playback)
+		mPlayRemote->OpenCalendar(*node.get(), *cal.get(), false);
 #endif
 
 		// Clean-up
