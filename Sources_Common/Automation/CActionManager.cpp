@@ -24,6 +24,7 @@
 #include "CAddressList.h"
 #include "CAdminLock.h"
 #include "CAdbkManagerView.h"
+#include "CAddressBookView.h"
 #include "CAliasAttachment.h"
 #include "CBrowseMailboxDialog.h"
 #include "CCaptionParser.h"
@@ -74,6 +75,8 @@
 
 #include "cdfstream.h"
 
+#include <algorithm>
+
 #pragma mark ____________________________Mailbox UI processing
 
 // Open a mailbox
@@ -102,6 +105,28 @@ bool CActionManager::CloseMailbox(CMbox* mbox)
 
 CAddressBook* CActionManager::sOpenAdbk = NULL;
 
+namespace
+{
+
+// The address book the accounts' lists asked the 3-pane to show (its account
+// name: SyncList's address books to open at start), async plan 9.8, step 4
+cdstring sListPreview;
+
+// Its account's place in the accounts' order (-1: gone)
+long AccountOrder(const cdstring& account_name)
+{
+	if (CAddressBookManager::sAddressBookManager == NULL)
+		return -1;
+	const CAddressBook* adbk = CAddressBookManager::sAddressBookManager->GetNode(account_name);
+	if (adbk == NULL)
+		return -1;
+	const CAdbkProtocolList& protos = CAddressBookManager::sAddressBookManager->GetProtocolList();
+	CAdbkProtocolList::const_iterator found = std::find(protos.begin(), protos.end(), adbk->GetProtocol());
+	return (found != protos.end()) ? static_cast<long>(found - protos.begin()) : -1;
+}
+
+}
+
 // Open an address book
 bool CActionManager::OpenAddressBook(CAddressBook* adbk, bool use3pane)
 {
@@ -111,8 +136,23 @@ bool CActionManager::OpenAddressBook(CAddressBook* adbk, bool use3pane)
 		// Do immediate open into 3-pane if it exists
 		if (C3PaneWindow::s3PaneWindow)
 		{
+			// The accounts install in the background, in any order (async plan
+			// 9.8, steps 1 and 4): the one shown is the last account's in the
+			// accounts' order, as when they started one after the other; one
+			// the user chose meanwhile is kept
+			CAddressBookView* preview = C3PaneWindow::s3PaneWindow->GetContactsView()->GetPreview();
+			const cdstring requested = (preview != NULL) ? preview->GetRequestedAddressBook() : cdstring::null_str;
+			if (!requested.empty() && (requested != sListPreview))
+				return true;
+			if (!sListPreview.empty() && (AccountOrder(adbk->GetAccountName()) < AccountOrder(sListPreview)))
+				return true;
+			sListPreview = adbk->GetAccountName();
+
+			// Not raised: the 3-pane is the main window, already shown at start
+			// (raising it pulled Mulberry in front of another application,
+			// and its first placement waits 500 ms for the window manager:
+			// JXWindow::UndockedPlace)
 			C3PaneWindow::s3PaneWindow->GetContactsView()->DoPreview(adbk);
-			FRAMEWORK_WINDOW_TO_TOP(C3PaneWindow::s3PaneWindow)
 		}
 		else
 		{

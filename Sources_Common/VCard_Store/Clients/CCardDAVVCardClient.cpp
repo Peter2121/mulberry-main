@@ -28,6 +28,8 @@
 #include "CAdbkProtocol.h"
 //#include "CDisplayItem.h"
 #include "CGeneralException.h"
+#include "CLog.h"
+#include "CLogonRetry.h"
 #include "CStatusWindow.h"
 #include "CStreamFilter.h"
 #include "CStreamUtils.h"
@@ -494,34 +496,30 @@ void CCardDAVVCardClient::_ReadFullAddressBook(CAddressBook* adbk)
 	// Do PROPFIND Depth 1 to get all enclosed items
 	// Extract HREFs for each item
 	// Get each item found and parse into calendar one at a time whilst caching HREF
-	
-	// Create WebDAV propfind
-	cdstring rurl = adbk->GetName();
-	rurl.EncodeURL('/');
-	xmllib::XMLNameList props;
-	props.push_back(http::webdav::cProperty_getcontentlength);
-	props.push_back(http::webdav::cProperty_getcontenttype);
-	props.push_back(http::webdav::cProperty_resourcetype);
-	props.push_back(http::webdav::cProperty_getetag);
-	std::unique_ptr<http::webdav::CWebDAVPropFind> request(new http::webdav::CWebDAVPropFind(this, rurl, http::webdav::eDepth1, props));
-	http::CHTTPOutputDataString dout;
-	request->SetOutput(&dout);
 
-	// Process it
-	RunSession(request.get());
-
-	// If its a 207 we want to parse the XML
-	if (request->GetStatusCode() == http::webdav::eStatus_MultiStatus)
+	// Listed in the background (async plan 9.8, step 4): taken once
+	cdstring listing;
+	CAdbkPrepared* prepared = Prepared(adbk);
+	if ((prepared != NULL) && prepared->mHasList)
 	{
-		http::webdav::CWebDAVPropFindParser parser;
-		parser.ParseData(dout.GetData());
-		ReadAddressBookComponents(adbk, parser, *adbk->GetVCardAdbk());
+		listing = prepared->mList;
+		prepared->mHasList = false;
+		prepared->mList = cdstring::null_str;
+		prepared->mUsed++;
 	}
 	else
 	{
-		HandleHTTPError(request.get());
-		return;
+		if (prepared != NULL)
+			prepared->mLive++;
+		cdstring rurl = adbk->GetName();
+		rurl.EncodeURL('/');
+		if (!ListComponents(rurl, listing, true))
+			return;
 	}
+
+	http::webdav::CWebDAVPropFindParser parser;
+	parser.ParseData(listing);
+	ReadAddressBookComponents(adbk, parser, *adbk->GetVCardAdbk());
 	
 	// Now map VCards into internal addresses
 	vcardstore::MapFromVCards(adbk);
@@ -531,7 +529,7 @@ void CCardDAVVCardClient::ReadAddressBookComponents(CAddressBook* adbk, const ht
 {
 	// Get all the component urls
 	cdstrmap comps;
-	GetAddressBookComponents(adbk, vadbk, parser, comps, false);
+	GetAddressBookComponents(adbk->GetName(), parser, comps, false);
 
 	// Get list of hrefs
 	cdstrvect hrefs;
@@ -550,10 +548,62 @@ void CCardDAVVCardClient::ReadAddressBookComponents(CAddressBook* adbk, const cd
 	if (hrefs.empty())
 		return;
 
-	// Run the adbk-multiget report
-	cdstring rurl = adbk->GetName();
-	rurl.EncodeURL('/');
+	// Read in the background (async plan 9.8, step 4), for the same
+	// contacts: taken once
+	cdstring answer;
+	CAdbkPrepared* prepared = Prepared(adbk);
+	if ((prepared != NULL) && prepared->mHasReport && (prepared->mReportHrefs == hrefs))
+	{
+		answer = prepared->mReport;
+		prepared->mHasReport = false;
+		prepared->mReport = cdstring::null_str;
+		prepared->mUsed++;
+	}
+	else
+	{
+		if (prepared != NULL)
+			prepared->mLive++;
 
+		// Run the adbk-multiget report
+		cdstring rurl = adbk->GetName();
+		rurl.EncodeURL('/');
+		if (!MultigetReport(rurl, hrefs, answer, true))
+			return;
+	}
+
+	http::carddav::CCardDAVReportParser parser(*adbk->GetVCardAdbk());
+	parser.ParseData(answer);
+}
+
+// PROPFIND Depth 1: each contact's name, type and ETag (its answer, a 207)
+bool CCardDAVVCardClient::ListComponents(const cdstring& rurl, cdstring& answer, bool handle_errors)
+{
+	xmllib::XMLNameList props;
+	props.push_back(http::webdav::cProperty_getcontentlength);
+	props.push_back(http::webdav::cProperty_getcontenttype);
+	props.push_back(http::webdav::cProperty_resourcetype);
+	props.push_back(http::webdav::cProperty_getetag);
+	std::unique_ptr<http::webdav::CWebDAVPropFind> request(new http::webdav::CWebDAVPropFind(this, rurl, http::webdav::eDepth1, props));
+	http::CHTTPOutputDataString dout;
+	request->SetOutput(&dout);
+
+	// Process it
+	RunSession(request.get());
+
+	// If its a 207 we want to parse the XML
+	if (request->GetStatusCode() == http::webdav::eStatus_MultiStatus)
+	{
+		answer = dout.GetData();
+		return true;
+	}
+	if (handle_errors)
+		HandleHTTPError(request.get());
+	return false;
+}
+
+// The addressbook-multiget report (its answer, a 207)
+bool CCardDAVVCardClient::MultigetReport(const cdstring& rurl, const cdstrvect& hrefs, cdstring& answer, bool handle_errors)
+{
 	// Create WebDAV REPORT
 	std::unique_ptr<http::carddav::CCardDAVMultigetReport> request(new http::carddav::CCardDAVMultigetReport(this, rurl, hrefs));
 	http::CHTTPOutputDataString dout;
@@ -563,24 +613,71 @@ void CCardDAVVCardClient::ReadAddressBookComponents(CAddressBook* adbk, const cd
 	RunSession(request.get());
 
 	// Check response status
-	switch(request->GetStatusCode())
+	if (request->GetStatusCode() == http::webdav::eStatus_MultiStatus)
 	{
-	case http::webdav::eStatus_MultiStatus:
-		// Do default action
-		break;
-	default:
-		// Handle error and exit here
-		HandleHTTPError(request.get());
-		return;
+		answer = dout.GetData();
+		return true;
 	}
 
-	http::carddav::CCardDAVReportParser parser(*adbk->GetVCardAdbk());
-	parser.ParseData(dout.GetData());
+	// Handle error and exit here
+	if (handle_errors)
+		HandleHTTPError(request.get());
+	return false;
 }
 
-void CCardDAVVCardClient::GetAddressBookComponents(CAddressBook* adbk, vCard::CVCardAddressBook& vadbk, const http::webdav::CWebDAVPropFindParser& parser, cdstrmap& compinfo, bool last_path)
+CAdbkClient::EPrepare CCardDAVVCardClient::PrepareRead(const cdstring& name, CAdbkPrepared& prepared)
 {
-	CURL base(mHostURL + adbk->GetName(), true);
+	prepared.mName = name;
+	try
+	{
+		cdstring rurl = name;
+		rurl.EncodeURL('/');
+
+		// Its listing (_ReadFullAddressBook's PROPFIND)
+		cdstring listing;
+		if (!ListComponents(rurl, listing, false))
+			return ePrepared;
+		prepared.mList = listing;
+		prepared.mHasList = true;
+
+		// Its contacts, as the opening will ask them (the same hrefs, in the
+		// same order: ReadAddressBookComponents)
+		http::webdav::CWebDAVPropFindParser parser;
+		parser.ParseData(listing);
+		cdstrmap comps;
+		GetAddressBookComponents(name, parser, comps, false);
+		cdstrvect hrefs;
+		for(cdstrmap::const_iterator iter = comps.begin(); iter != comps.end(); iter++)
+			hrefs.push_back((*iter).first);
+		if (hrefs.empty())
+			return ePrepared;
+
+		cdstring answer;
+		if (MultigetReport(rurl, hrefs, answer, false))
+		{
+			prepared.mReportHrefs = hrefs;
+			prepared.mReport = answer;
+			prepared.mHasReport = true;
+		}
+		return ePrepared;
+	}
+	catch (const std::exception& ex)
+	{
+		CLOG_LOGCATCH(std::exception&);
+
+		// No network: nothing to use (its opening reads, and shows the error)
+		return CLogonRetry::IsNetworkError(ex) ? eLost : ePrepared;
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+		return ePrepared;
+	}
+}
+
+void CCardDAVVCardClient::GetAddressBookComponents(const cdstring& adbk_name, const http::webdav::CWebDAVPropFindParser& parser, cdstrmap& compinfo, bool last_path)
+{
+	CURL base(mHostURL + adbk_name, true);
 	
 	// Look at each propfind result and determine type of address book
 	for(http::webdav::CWebDAVPropFindParser::CPropFindResults::const_iterator iter = parser.Results().begin(); iter != parser.Results().end(); iter++)
@@ -725,30 +822,12 @@ void CCardDAVVCardClient::_GetComponentInfo(CAddressBook* adbk, vCard::CVCardAdd
 	// Create WebDAV propfind
 	cdstring rurl = adbk->GetName();
 	rurl.EncodeURL('/');
-	xmllib::XMLNameList props;
-	props.push_back(http::webdav::cProperty_getcontentlength);
-	props.push_back(http::webdav::cProperty_getcontenttype);
-	props.push_back(http::webdav::cProperty_resourcetype);
-	props.push_back(http::webdav::cProperty_getetag);
-	std::unique_ptr<http::webdav::CWebDAVPropFind> request(new http::webdav::CWebDAVPropFind(this, rurl, http::webdav::eDepth1, props));
-	http::CHTTPOutputDataString dout;
-	request->SetOutput(&dout);
-
-	// Process it
-	RunSession(request.get());
-
-	// If its a 207 we want to parse the XML
-	if (request->GetStatusCode() == http::webdav::eStatus_MultiStatus)
-	{
-		http::webdav::CWebDAVPropFindParser parser;
-		parser.ParseData(dout.GetData());
-		GetAddressBookComponents(adbk, vadbk, parser, comps, true);
-	}
-	else
-	{
-		HandleHTTPError(request.get());
+	cdstring listing;
+	if (!ListComponents(rurl, listing, true))
 		return;
-	}
+	http::webdav::CWebDAVPropFindParser parser;
+	parser.ParseData(listing);
+	GetAddressBookComponents(adbk->GetName(), parser, comps, true);
 }
 
 void CCardDAVVCardClient::_AddComponent(CAddressBook* adbk, vCard::CVCardAddressBook& vadbk, const vCard::CVCardVCard& component)

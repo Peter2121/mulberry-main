@@ -295,7 +295,8 @@ CServerWindow* CMailAccountManager::GetProtocolWindow(const CMboxProtocol* proto
 // up after 30 s and stop checking for the session.  The wait runs the task
 // queue (WaitRunningTasks): a thread waiting for a dialog on the main thread
 // gets it.  The calendars' syncs in the background suspended (async plan
-// 9.8, step 2: the calendar check thread is gone).
+// 9.8, step 2: the calendar check thread is gone), and the address books'
+// reads (step 4).
 CMailAccountManager::StPauseAccountThreads::StPauseAccountThreads()
 {
 	mMailWasPaused = CMailCheckThread::Pause(true);
@@ -312,6 +313,7 @@ CMailAccountManager::StPauseAccountThreads::StPauseAccountThreads()
 		});
 
 		mCalendarSyncsSuspend = std::make_unique<calstore::CCalendarSyncer::StSuspend>();
+		mAdbkReadsSuspend = std::make_unique<CAdbkReader::StSuspend>();
 		mStartsSuspend = std::make_unique<CAccountStarter::StSuspend>();
 		mSuspend = std::make_unique<CMboxConnector::StSuspend>();
 
@@ -335,6 +337,7 @@ CMailAccountManager::StPauseAccountThreads::StPauseAccountThreads()
 		CMboxEnvelopeLoader::ResumeAll();
 		mSuspend.reset();
 		mStartsSuspend.reset();
+		mAdbkReadsSuspend.reset();
 		mCalendarSyncsSuspend.reset();
 		CMailCheckThread::Pause(mMailWasPaused);
 		CLOG_LOGRETHROW;
@@ -355,6 +358,7 @@ CMailAccountManager::StPauseAccountThreads::~StPauseAccountThreads()
 		CMboxEnvelopeLoader::ResumeAll();
 		mStartsSuspend.reset();
 		mSuspend.reset();
+		mAdbkReadsSuspend.reset();
 		mCalendarSyncsSuspend.reset();
 	}
 	catch (...)

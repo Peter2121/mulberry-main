@@ -51,6 +51,8 @@ public:
 	
 	virtual bool Initialise(const cdstring& host, const cdstring& base_uri);
 
+	virtual EPrepare		PrepareRead(const cdstring& name, CAdbkPrepared& prepared);
+
 	// P R O T O C O L
 
 	// A D D R E S S B O O K
@@ -107,7 +109,14 @@ protected:
 
 	virtual void ReadAddressBookComponents(CAddressBook* adbk, const http::webdav::CWebDAVPropFindParser& parser, vCard::CVCardAddressBook& vadbk);
 	virtual void ReadAddressBookComponents(CAddressBook* adbk, const cdstrvect& hrefs, vCard::CVCardAddressBook& vadbk);
-	virtual void GetAddressBookComponents(CAddressBook* adbk, vCard::CVCardAddressBook& vadbk, const http::webdav::CWebDAVPropFindParser& parser, cdstrmap& compinfo, bool last_path);
+	virtual void GetAddressBookComponents(const cdstring& adbk_name, const http::webdav::CWebDAVPropFindParser& parser, cdstrmap& compinfo, bool last_path);
+
+	// The requests of an address book's opening, by its URL (rurl, encoded):
+	// shared by the opening on the main thread and its preparation on a
+	// thread (async plan 9.8, step 4).  handle_errors: an error's alert shown
+	// (the opening); otherwise false returned (its preparation stops there)
+			bool ListComponents(const cdstring& rurl, cdstring& answer, bool handle_errors);
+			bool MultigetReport(const cdstring& rurl, const cdstrvect& hrefs, cdstring& answer, bool handle_errors);
 	virtual vCard::CVCardVCard* ReadAddressBookComponent(const cdstring& url, vCard::CVCardAddressBook& adbk);
 	
 	virtual void WriteAddressBookComponents(CAddressBook* adbk, vCard::CVCardAddressBook& vadbk, const vCard::CVCardComponentDB& components);

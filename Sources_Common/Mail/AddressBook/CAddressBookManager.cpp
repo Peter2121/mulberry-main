@@ -22,6 +22,8 @@
 
 #include "CAddressBookManager.h"
 
+#include "CAdbkReader.h"
+
 #include "CAddressBookWindow.h"
 #include "CAdbkManagerTable.h"
 #include "CAdbkManagerView.h"
@@ -90,6 +92,10 @@ CAddressBookManager::~CAddressBookManager()
 				(*iter)->DoClose();
 		}
 
+		// The address books' reads in the background stopped (each protocol's
+		// own stop, at its removal below, finds nothing)
+		CAdbkReader::StopAll();
+
 		// Logoff each protocol (includes the local one)
 		for(CAdbkProtocolList::iterator iter = mProtos.begin(); iter != mProtos.end(); iter++)
 		{
@@ -137,10 +143,12 @@ void CAddressBookManager::AddProtocol(CAdbkProtocol* proto)
 // Remove an adbk remote protocol
 void CAddressBookManager::RemoveProtocol(CAdbkProtocol* proto)
 {
-	// Its start in the background ended here, while it is whole: the wait for
-	// its thread runs the task queue, which must not happen inside its
-	// destructor (whose own Stop then finds nothing)
+	// Its start and its address books' reads in the background ended here,
+	// while it is whole: the wait for their threads runs the task queue, which
+	// must not happen inside its destructor (whose own Stop then finds
+	// nothing)
 	CAccountStarter::Stop(proto);
+	CAdbkReader::StopAccount(proto);
 
 	// Broadcast change to all before delete
 	Broadcast_Message(eBroadcast_RemoveAdbkAccount, proto);
@@ -211,6 +219,10 @@ void CAddressBookManager::ClearSearchItemAddress(CAddressSearchResult* item, CAd
 // Sync with changed accounts
 void CAddressBookManager::SyncAccounts()
 {
+	// The address books' reads in the background suspended while the
+	// accounts change (their connections read them); begun again after
+	CAdbkReader::StSuspend suspend_reads;
+
 	// Sync accounts for adbk and directory protocols
 	SyncProtos();
 	SyncLookups();
@@ -1415,9 +1427,11 @@ void CAddressBookManager::ExtractCaptureAddress(const CMessage& msg, CAddressLis
 
 void CAddressBookManager::GoOffline(bool force, bool sync, bool fast)
 {
-	// The accounts starting in the background stopped: each one's connection
-	// is switched below (async plan 9.8, step 1)
+	// The accounts starting in the background stopped, and the address
+	// books' reads: each one's connection is switched below (async plan 9.8,
+	// steps 1 and 4)
 	CAccountStarter::Stop(std::vector<const CINETProtocol*>(mProtos.begin(), mProtos.end()));
+	CAdbkReader::StopAll();
 
 	// Do sync of auto sync address books if not being forced off
 	if (!force && sync)
@@ -1470,9 +1484,11 @@ void CAddressBookManager::DoOfflineSync(bool fast)
 
 void CAddressBookManager::GoOnline(bool sync)
 {
-	// The accounts starting in the background stopped: each one's connection
-	// is switched below, and the starts are done here (async plan 9.8, step 1)
+	// The accounts starting in the background stopped, and the address
+	// books' reads: each one's connection is switched below, and the starts
+	// are done here (async plan 9.8, steps 1 and 4)
 	CAccountStarter::Stop(std::vector<const CINETProtocol*>(mProtos.begin(), mProtos.end()));
+	CAdbkReader::StopAll();
 
 	// Go online on each protocol
 	for(CAdbkProtocolList::iterator iter = mProtos.begin(); iter != mProtos.end(); iter++)
@@ -1497,7 +1513,9 @@ void CAddressBookManager::GoOnline(bool sync)
 
 void CAddressBookManager::Suspend()
 {
-	// Nothing to do for now
+	// The address books' reads in the background stopped, their connections
+	// dropped (new ones after the sleep)
+	CAdbkReader::StopAll();
 }
 
 void CAddressBookManager::Resume()

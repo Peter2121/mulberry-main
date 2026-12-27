@@ -27,9 +27,12 @@
 #include "CAddressAccount.h"
 #include "CAddressBook.h"
 
+#include <memory>
+
 // Classes
 class CACL;
 class CAdbkClient;
+class CAdbkPrepared;
 class CAddressBook;
 
 class CAdbkProtocol : public CINETProtocol
@@ -148,6 +151,16 @@ public:
 			bool	ListsFromServer() const;
 			bool	PrepareList();
 			void	DropPreparedList();
+
+	// An address book's read in the background (async plan 9.8, step 4,
+	// CAdbkReader).  Main thread, but for the connection's use.  Possible: a
+	// CardDAV address book without a cache, logged on, online
+			bool	CanReadInBackground(const CAddressBook* adbk) const;
+	// A connection of its own (a clone of its client) for the reads on a
+	// thread: opened and logged on there, at its first use
+			CAdbkClient*	NewReadConnection() const;
+	// The answers its client takes its opening's from (empty: none)
+			void	SetPrepared(std::shared_ptr<CAdbkPrepared> prepared);
 			void	LoadSubList(CAddressBook* adbk, bool deep);	// Load calendar list from server
 			void	SyncList();									// Sync adbks with prefs options
 			void	SyncSubList(CAddressBook* adbk);			// Sync adbks with prefs options

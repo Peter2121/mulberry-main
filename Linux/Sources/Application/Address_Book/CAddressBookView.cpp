@@ -20,6 +20,7 @@
 #include "CAddressBookView.h"
 
 #include "CAdbkIOPlugin.h"
+#include "CAdbkReader.h"
 #include "CAdbkProtocol.h"
 #include "CAdbkManagerTable.h"
 #include "CAddressBook.h"
@@ -92,6 +93,9 @@ CAddressBookView::CAddressBookView(JXContainer* enclosure,
 // Default destructor
 CAddressBookView::~CAddressBookView()
 {
+	// An address book being read for it: never shown
+	CAdbkReader::Cancel(this);
+
 	try
 	{
 		// Remove from list
@@ -773,11 +777,11 @@ void CAddressBookView::UpdateCaptions(void)
 // Reset state from prefs
 void CAddressBookView::ResetState(bool force)
 {
-	if (!GetAddressBook())
+	// Get name as cstr (strip trailing suffix): the address book shown, or
+	// being read (its place and columns at once)
+	cdstring name = GetStateURL();
+	if (name.empty())
 		return;
-
-	// Get name as cstr (strip trailing suffix)
-	cdstring name = GetAddressBook()->GetURL();
 
 	// Check for available state
 	CNewAddressBookWindowState* state = CPreferences::sPrefs->GetAddressBookWindowInfo(name);
@@ -863,11 +867,11 @@ void CAddressBookView::ResetState(bool force)
 // Save current state in prefs
 void CAddressBookView::SaveState(void)
 {
-	if (!GetAddressBook())
+	// Get name as cstr (strip trailing suffix): the address book shown, or
+	// being read
+	cdstring name = GetStateURL();
+	if (name.empty())
 		return;
-
-	// Get name as cstr (strip trailing suffix)
-	cdstring name = GetAddressBook()->GetURL();
 
 	// Get bounds
 	JPoint p = GetWindow()->GetDesktopLocation();

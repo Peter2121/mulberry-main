@@ -52,10 +52,14 @@ public:
 	virtual void	Logon();								// Logon to server
 	virtual void	Logoff();								// Logoff from server
 
-	virtual EPrepareList	PrepareList();
+	virtual EPrepare		PrepareList();
 	virtual void			DropPreparedList();
 	
 protected:
+	// The answers prepared for this address book's opening (SetPrepared), if
+	// any
+	CAdbkPrepared*	Prepared(const CAddressBook* adbk) const;
+
 	// The account's list prepared at its start (PrepareList): the answer to
 	// its PROPFIND, for the URL asked
 	bool			mHasPreparedList = false;

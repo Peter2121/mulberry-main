@@ -595,6 +595,7 @@ OBJS = \
 	../Sources_Common/Mail/Control/CSecretStoreChoice$O \
 	../Sources_Common/Mail/Control/CPasswordManagerMemory$O \
 	../Sources_Common/Mail/AddressBook/CAddressBookManager$O \
+	../Sources_Common/Mail/AddressBook/CAdbkReader$O \
 	../Sources_Common/Mail/Control/CAttachmentManager$O \
 	../Sources_Common/Mail/Protocols/CINETProtocol$O \
 	../Sources_Common/Mail/Protocols/CMboxProtocol$O \

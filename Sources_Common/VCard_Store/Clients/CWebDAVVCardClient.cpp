@@ -245,8 +245,10 @@ const char*	CWebDAVVCardClient::INETGetErrorDescriptor() const
 // Initialise capability flags to empty set
 void CWebDAVVCardClient::_InitCapability()
 {
-	// Init capabilities to empty set
-	GetAdbkOwner()->SetHasACL(false);
+	// Init capabilities to empty set (the account's own connection: its
+	// protocol's)
+	if (!mReadConnection)
+		GetAdbkOwner()->SetHasACL(false);
 
 	mAuthLoginAllowed = false;
 	mAuthPlainAllowed = false;
@@ -259,8 +261,10 @@ void CWebDAVVCardClient::_InitCapability()
 // Check version of server
 void CWebDAVVCardClient::_ProcessCapability()
 {
-	// Look for other capabilities
-	GetAdbkOwner()->SetHasACL(HasDAVACL());
+	// Look for other capabilities (the account's own connection: its
+	// protocol's)
+	if (!mReadConnection)
+		GetAdbkOwner()->SetHasACL(HasDAVACL());
 
 }
 
@@ -344,7 +348,7 @@ void CWebDAVVCardClient::ListAddressBooks(CAddressBook* root, const cdstring& an
 	root->SetHasExpanded(true);
 }
 
-CAdbkClient::EPrepareList CWebDAVVCardClient::PrepareList()
+CAdbkClient::EPrepare CWebDAVVCardClient::PrepareList()
 {
 	DropPreparedList();
 	try
@@ -376,6 +380,11 @@ CAdbkClient::EPrepareList CWebDAVVCardClient::PrepareList()
 		CLOG_LOGCATCH(...);
 		return ePrepared;
 	}
+}
+
+CAdbkPrepared* CWebDAVVCardClient::Prepared(const CAddressBook* adbk) const
+{
+	return (mPrepared && (mPrepared->mName == adbk->GetName())) ? mPrepared.get() : NULL;
 }
 
 void CWebDAVVCardClient::DropPreparedList()
@@ -1849,6 +1858,10 @@ static const char* cType_DAV2bis = "DAV Level 2bis";
 
 void CWebDAVVCardClient::SetServerType(unsigned long type)
 {
+	// The account's own connection's (a read connection does not write its
+	// protocol: the main thread reads it)
+	if (mReadConnection)
+		return;
 	if (type & eDAV2bis)
 		mOwner->SetType(cType_DAV2bis);
 	else if (type & eDAV2)

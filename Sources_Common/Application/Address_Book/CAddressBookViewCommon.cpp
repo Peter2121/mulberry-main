@@ -20,6 +20,7 @@
 #include "CAddressBookView.h"
 
 #include "CAdbkManagerTable.h"
+#include "CAdbkReader.h"
 #include "CAdbkProtocol.h"
 #include "CAddressBook.h"
 #include "CAddressBookToolbar.h"
@@ -265,6 +266,58 @@ void CAddressBookView::ViewAddressBook(CAddressBook* adbk)
 }
 
 void CAddressBookView::SetAddressBook(CAddressBook* adbk)
+{
+	// One being read: for this one, nothing more; for another, its read
+	// replaced (never shown)
+	if (!mPendingAdbk.empty())
+	{
+		if ((adbk != NULL) && (adbk->GetAccountName() == mPendingAdbk))
+			return;
+		CAdbkReader::Cancel(this);
+		mPendingAdbk = cdstring::null_str;
+		mPendingURL = cdstring::null_str;
+	}
+
+	// Not open yet, readable in the background (async plan 9.8, step 4): read
+	// first, then opened and shown, when the main thread is free; this view
+	// empty meanwhile (its saved state, place and columns, at once), the
+	// address book closed (its lookups and searches go to the server, as for
+	// any closed one)
+	if ((adbk != NULL) && (adbk != GetAddressBook()) && !adbk->IsOpen() && CAdbkReader::CanRead(adbk))
+	{
+		ShowAddressBook(NULL);
+		mPendingAdbk = adbk->GetAccountName();
+		mPendingURL = adbk->GetURL();
+		ResetState();
+		CAdbkReader::Read(adbk, this, [this](CAddressBook* read)
+		{
+			if (!ViewExists(this))
+				return;
+			mPendingAdbk = cdstring::null_str;
+			mPendingURL = cdstring::null_str;
+			ShowAddressBook(read);
+		});
+		return;
+	}
+
+	ShowAddressBook(adbk);
+}
+
+cdstring CAddressBookView::GetRequestedAddressBook() const
+{
+	if (!mPendingAdbk.empty())
+		return mPendingAdbk;
+	return (GetAddressBook() != NULL) ? GetAddressBook()->GetAccountName() : cdstring::null_str;
+}
+
+cdstring CAddressBookView::GetStateURL() const
+{
+	if (GetAddressBook() != NULL)
+		return GetAddressBook()->GetURL();
+	return mPendingURL;
+}
+
+void CAddressBookView::ShowAddressBook(CAddressBook* adbk)
 {
 	// Only if different
 	if (GetAddressBook() == adbk)

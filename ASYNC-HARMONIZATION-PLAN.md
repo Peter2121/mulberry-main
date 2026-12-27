@@ -1226,6 +1226,12 @@ The mail installs waited 0.6 s for the calendars.
    removed, events whose ETag differs replaced whatever their SEQUENCE, only
    the new and changed ones read (fewer requests too).  A WebDAV calendar
    (one file) is not concerned: its read replaces the whole calendar.
+6. An address book with a cache (its account may work disconnected) opened
+   in the background (planned 2026-12-27): its opening reads its cache, then
+   synchronises with the server on the main thread (`OpenAdbk`,
+   `SyncFromServer`).  As the calendars of step 2: shown from its cache at
+   once, its sync prepared on a thread and applied when the main thread is
+   free, an edit made meanwhile kept (`CAddressBook::Edited`).
 
 #### Implementation, step 1 (2026-12-26)
 
@@ -1468,6 +1474,68 @@ first.
   (background)`, `address book list prepared (background)`.
 - Built clean; `gmake check` 21 suites passed (no unit test: the clients
   need a server).  `tmp/LIVE-TESTS.md` section AE, steps 13-14.
+
+#### Implementation, step 4 (2026-12-27)
+
+- Measured before (2026-12-27 20:56): each address book to open at start
+  previewed in the 3-pane, read on the main thread (`CAddressBookPreviewTask`
+  -> `CAddressBookView::SetAddressBook` -> `CAddressBook::Open` ->
+  `_ReadFullAddressBook`: PROPFIND, then one multiget REPORT for all its
+  contacts): GMail CardDAV 212 + 503 ms, Flytrace Contacts 162 + 1163 ms;
+  the first read thrown away (the 3-pane shows one: the second preview closes
+  the first); which one shown depended on the install order (step 1).  The
+  same freeze at each click on an address book, and at an address book
+  window's opening.  The vCard library has an unlocked static registry
+  (`CVCardAddressBook::sVCardAddressBooks`): parsing stays on the main
+  thread.  An open address book answers lookups and searches from what it
+  holds only: it must not be marked open before its contents arrive.
+- **`CAdbkReader`** (`Mail/AddressBook`, on `CBackgroundQueue`): a view asks
+  for an address book (`Read(adbk, requester, open)`); its account's own
+  connection (a clone, `SetReadConnection`: it never writes the protocol's
+  type or ACL flag) sends its opening's requests on a thread
+  (`CCardDAVVCardClient::PrepareRead`: the PROPFIND, then the multiget for
+  the same hrefs in the same order, kept raw, `CAdbkPrepared`); then, when
+  the main thread is free, the requester's `open` runs with the protocol's
+  client answering from them (`_ReadFullAddressBook`,
+  `ReadAddressBookComponents`; `ListComponents`, `MultigetReport` shared by
+  both).  Not used when the address book was changed meanwhile
+  (`CAddressBook::Edited`, raised by every write, rename, delete), opened
+  elsewhere, or its account logged off: read there, as before; no network:
+  the same (its error shown).  Once per request (tickets): a newer request of
+  the same view replaces it, `Cancel` (the view's destructor) drops it;
+  stopped (logoff, removal, offline, online, sleep, quit): the view told,
+  nothing to show.  Suspended with the preferences (`SyncAccounts`,
+  `StPauseAccountThreads`).
+- **The view** (`CAddressBookView::SetAddressBook`, common code: the 3-pane
+  preview and the address book window): an address book not yet open,
+  readable in the background (`CAdbkProtocol::CanReadInBackground`: CardDAV,
+  no cache, logged on, online): the view emptied, its saved state (place,
+  columns) applied at once (`GetStateURL`), the address book left closed
+  (its lookups and searches go to the server, as for any closed one), read;
+  then shown (`ShowAddressBook`, the former body).
+- **At start** (`CActionManager::OpenAddressBook`, `SyncList`'s address books
+  to open at start): the 3-pane shows the last account's in the accounts'
+  order, as when they started one after the other; one the user chose
+  meanwhile is kept.
+- The 500 ms of the first address book install (measured 21:22-21:25,
+  exactly 500 ms each time, in `address book list synced`): `SyncList`'s
+  `CActionManager::OpenAddressBook` raised the 3-pane after its preview;
+  `JXWindow::Raise` -> `Place` -> `UndockedPlace` measures the window
+  manager's frame at the first placement of a mapped window (`XSync`, then
+  `JWait(0.5)`).  The raise removed: the 3-pane is the main window, already
+  shown at start (it also pulled Mulberry in front of another application);
+  `Open3PaneAddressBook` never raised.  The one-time measurement moves to
+  the first placement the user makes (a window opened).
+- A replaced request's read (the first preview at start) still runs to its
+  end on its account's thread, its answers discarded: no main thread time.
+- There is no WebDAV (single file) address book account: CardDAV only.  An
+  address book with a cache: as before (step 6).
+- Timing: `address book read (background)`, `address book read applied`
+  (answers used, requests sent), `address book read not used`; and, to find
+  the 500 ms of the first address book install, `address book list
+  cleared`, `read`, `synced`, `shown` (`CAdbkProtocol::LoadList`).
+- Built clean; `gmake check` 21 suites passed (no unit test: the clients
+  need a server).  `tmp/LIVE-TESTS.md` section AE, steps 15-19.
 
 ## 10. Message lists loaded in the background
 

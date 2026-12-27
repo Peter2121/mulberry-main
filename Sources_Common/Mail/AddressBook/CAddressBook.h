@@ -171,6 +171,13 @@ public:
 		return mFlags.IsSet(eHasExpanded);
 	}
 
+	// Changed here (written, renamed, deleted): a read prepared before is not
+	// used for its opening (async plan 9.8, step 4, CAdbkReader)
+	void Edited() const
+		{ mEdits++; }
+	uint32_t GetEdits() const
+		{ return mEdits; }
+
 	bool IsOpen() const
 		{ return mFlags.IsSet(eOpen); }
 	bool	IsOpenOnStart() const
@@ -336,6 +343,7 @@ protected:
 	SACLRight			mMyRights;					// User's rights on this address book
 	CAdbkACLList*		mACLs;						// List of ACLs on this address book
 	unsigned long		mRefCount;					// Reference count of opens
+	mutable uint32_t	mEdits = 0;					// Changes made here (async plan 9.8, step 4)
 	vCard::CVCardAddressBook*	mVCardAdbk;					// The VCard address book
 
 			char SkipTerm(char** txt, cdstring& copy);

@@ -28,9 +28,12 @@
 
 #include "CINETClient.h"
 
+#include "CAdbkPrepared.h"
 #include "CAdbkProtocol.h"
 
 #include "cdstring.h"
+
+#include <memory>
 
 // Classes
 class CACL;
@@ -49,23 +52,44 @@ public:
 			{ mActionAdbk = NULL; mSearchResults = NULL; }
 	virtual ~CAdbkClient() { mActionAdbk = NULL; mSearchResults = NULL; }
 
-	// Its account's list prepared at its start in the background (async plan
-	// 9.8, step 3).  On the logon's thread, on its own connection (not yet
-	// installed: nothing else uses it): the request the install's list
-	// (_ListAddressBooks of the account) will make sent ahead, its answer kept
-	// for it, once.  ePrepared: done (an answer refused: nothing kept, the
-	// install sends it and shows its error); eLost: failed for a network
-	// reason.  DropPreparedList (main thread): its start over, what was not
-	// taken dropped.  A client without it: nothing prepared
-	enum EPrepareList
+	// What a preparation in the background found.  ePrepared: done, perhaps
+	// in part (an answer refused: nothing kept, the main thread sends it and
+	// shows its error); eLost: failed for a network reason
+	enum EPrepare
 	{
 		ePrepared,
 		eLost
 	};
-	virtual EPrepareList	PrepareList()
+
+	// Its account's list prepared at its start in the background (async plan
+	// 9.8, step 3).  On the logon's thread, on its own connection (not yet
+	// installed: nothing else uses it): the request the install's list
+	// (_ListAddressBooks of the account) will make sent ahead, its answer kept
+	// for it, once.  DropPreparedList (main thread): its start over, what was
+	// not taken dropped.  A client without it: nothing prepared
+	virtual EPrepare		PrepareList()
 		{ return ePrepared; }
 	virtual void			DropPreparedList()
 		{}
+
+	// An address book's read prepared in the background (async plan 9.8,
+	// step 4, CAdbkPrepared.h).  Off the main thread, on a connection of its
+	// own (a clone, SetReadConnection): the requests its opening will make
+	// (_ReadFullAddressBook) sent ahead, their answers kept.  A client without
+	// it: nothing prepared
+	virtual EPrepare		PrepareRead(const cdstring& name, CAdbkPrepared& prepared)
+		{ return ePrepared; }
+
+	// Main thread: the answers its opening takes its requests' answers from
+	// (empty: none)
+	void	SetPrepared(std::shared_ptr<CAdbkPrepared> prepared)
+		{ mPrepared = std::move(prepared); }
+
+	// A connection for the reads' preparations (a clone used on a thread): it
+	// never writes its owner protocol's state (type, capabilities), which the
+	// account's own connection sets and the main thread reads
+	void	SetReadConnection()
+		{ mReadConnection = true; }
 
 	// Operations on address books
 	virtual void	_ListAddressBooks(CAddressBook* root) = 0;
@@ -124,6 +148,8 @@ public:
 	virtual void _MyRights(CAddressBook* adbk) = 0;					// Get current user's rights to adbk
 
 protected:
+	std::shared_ptr<CAdbkPrepared>	mPrepared;
+	bool							mReadConnection = false;
 	CAddressBook*		mActionAdbk;								// Address book to act on
 	CAddressList*		mSearchResults;								// Results of search
 

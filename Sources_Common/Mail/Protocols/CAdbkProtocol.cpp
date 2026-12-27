@@ -23,6 +23,7 @@
 #include "CACAPClient.h"
 #include "CActionManager.h"
 #include "CAdbkClient.h"
+#include "CAdbkReader.h"
 #include "CAddressBook.h"
 #include "CAddressBookManager.h"
 #include "CConnectionManager.h"
@@ -36,6 +37,7 @@
 #endif
 #include "CPasswordManager.h"
 #include "CPreferences.h"
+#include "CTimingLog.h"
 
 #include "CICalendarDateTime.h"
 #include "CICalendarDuration.h"
@@ -196,9 +198,11 @@ CAdbkProtocol::CAdbkProtocol(const CAdbkProtocol& copy, bool force_local, bool f
 // Default destructor
 CAdbkProtocol::~CAdbkProtocol()
 {
-	// Its start in the background ended (its thread uses it; done before by
-	// its manager's RemoveProtocol, outside a destructor)
+	// Its start and its address books' reads in the background ended (their
+	// threads use it; done before by its manager's RemoveProtocol, outside a
+	// destructor)
 	CAccountStarter::Stop(this);
+	CAdbkReader::StopAccount(this);
 
 	// Clear nodes first to ensure any active nodes write themselves out before the
 	// client is deleted
@@ -522,8 +526,9 @@ void CAdbkProtocol::Logoff()
 {
 	// Its start in the background stopped first (async plan 9.8, step 1: its
 	// thread aborted and waited for, its connection closed: it was not logged
-	// on), outside the lock
+	// on), and its address books' reads (step 4), outside the lock
 	CAccountStarter::Stop(this);
+	CAdbkReader::StopAccount(this);
 
 	// Must block
 	cdmutex::lock_cdmutex _lock(_mutex);
@@ -605,6 +610,30 @@ bool CAdbkProtocol::PrepareList()
 	return mClient->PrepareList() != CAdbkClient::eLost;
 }
 
+bool CAdbkProtocol::CanReadInBackground(const CAddressBook* adbk) const
+{
+	// A CardDAV address book without a cache (its opening: _ReadFullAddressBook,
+	// its listing and its contacts), logged on, online
+	return (adbk != NULL) && adbk->IsAdbk() && IsReadComponentAdbk() &&
+			IsLoggedOn() && !IsOffline() && !IsDisconnected() &&
+			(mClient != NULL) && (mCacheClient == NULL);
+}
+
+CAdbkClient* CAdbkProtocol::NewReadConnection() const
+{
+	// (CINETClient is a virtual base: a cross cast)
+	CAdbkClient* client = dynamic_cast<CAdbkClient*>(mClient->CloneConnection());
+	if (client != NULL)
+		client->SetReadConnection();
+	return client;
+}
+
+void CAdbkProtocol::SetPrepared(std::shared_ptr<CAdbkPrepared> prepared)
+{
+	if (mClient != NULL)
+		mClient->SetPrepared(std::move(prepared));
+}
+
 void CAdbkProtocol::DropPreparedList()
 {
 	if (mClient != NULL)
@@ -616,12 +645,23 @@ void CAdbkProtocol::LoadList()
 	// NB This protocol does not delete the list items when it logs out, so we
 	// need to do that here before reloading
 
+	// Where its time goes (async plan 9.8, step 4)
+	const std::string timing_account = timinglog::Enabled() ? std::string("account \"") + GetAccountName().c_str() + "\"" : std::string();
+	{
+	timinglog::Scope timing("start", "address book list cleared");
+	timing.SetDetails(timing_account);
+
 	// Tell listeners we are about to remove all calendar store nodes
 	Broadcast_Message(eBroadcast_ClearList, this);
 
 	// Remove calendar store nodes
 	mStoreRoot.Clear();
+	}
 	
+	{
+	timinglog::Scope timing("start", "address book list read");
+	timing.SetDetails(timing_account);
+
 	// Check whether connected or not or whether we always read from local cache
 	if (IsDisconnected() || mCacheIsPrimary)
 		ReadAddressBooks();
@@ -728,9 +768,18 @@ void CAdbkProtocol::LoadList()
 			}
 		}
 	}
+	}
 
-	SyncList();
-	Broadcast_Message(eBroadcast_RefreshList, this);
+	{
+		timinglog::Scope timing("start", "address book list synced");
+		timing.SetDetails(timing_account);
+		SyncList();
+	}
+	{
+		timinglog::Scope timing("start", "address book list shown");
+		timing.SetDetails(timing_account);
+		Broadcast_Message(eBroadcast_RefreshList, this);
+	}
 }
 
 
@@ -945,6 +994,10 @@ bool CAdbkProtocol::TestAdbk(CAddressBook* adbk)
 // Delete adbk
 void CAdbkProtocol::DeleteAdbk(CAddressBook* adbk)
 {
+	// Changed here: a read prepared before is not used for it (async plan
+	// 9.8, step 4)
+	adbk->Edited();
+
 	// Don't do on server if cache is primary
 	if (!mCacheIsPrimary)
 		mClient->_DeleteAdbk(adbk);
@@ -969,6 +1022,10 @@ void CAdbkProtocol::SizeAdbk(CAddressBook* adbk)
 // Rename adbk
 void CAdbkProtocol::RenameAdbk(CAddressBook* adbk, const char* adbk_new)
 {
+	// Changed here: a read prepared before is not used for it (async plan
+	// 9.8, step 4)
+	adbk->Edited();
+
 	// Rename it on the server
 	// Don't do on server if cache is primary
 	if (!mCacheIsPrimary)
@@ -1639,6 +1696,10 @@ void CAdbkProtocol::ReadFullAddressBook(CAddressBook* adbk)
 
 void CAdbkProtocol::WriteFullAddressBook(CAddressBook* adbk)
 {
+	// Changed here: a read prepared before is not used for it (async plan
+	// 9.8, step 4)
+	adbk->Edited();
+
 	// Don't do on server if cache is primary
 	if (mCacheIsPrimary && mCacheClient)
 		mCacheClient->_WriteFullAddressBook(adbk);
@@ -1697,6 +1758,10 @@ void CAdbkProtocol::DidComponentWrite(CAddressBook* adbk)
 // and have a vCard representation if the address book is open
 void CAdbkProtocol::AddAddress(CAddressBook* adbk, CAddressList* addrs)
 {
+	// Changed here: a read prepared before is not used for it (async plan
+	// 9.8, step 4)
+	adbk->Edited();
+
 	// Write to store - this will work even if the address book is not open
 	mClient->_StoreAddress(adbk, addrs);
 	if (adbk->IsOpen() && !IsDisconnected())
@@ -1721,6 +1786,10 @@ void CAdbkProtocol::AddAddress(CAddressBook* adbk, CAddressList* addrs)
 // and have a vCard representation if the address book is open
 void CAdbkProtocol::AddGroup(CAddressBook* adbk, CGroupList* grps)
 {
+	// Changed here: a read prepared before is not used for it (async plan
+	// 9.8, step 4)
+	adbk->Edited();
+
 	// Write to store - this will work even if the address book is not open
 	mClient->_StoreGroup(adbk, grps);
 	if (adbk->IsOpen() && !IsDisconnected())
@@ -1744,6 +1813,10 @@ void CAdbkProtocol::AddGroup(CAddressBook* adbk, CGroupList* grps)
 // Change address
 void CAdbkProtocol::ChangeAddress(CAddressBook* adbk, CAddressList* addrs)
 {
+	// Changed here: a read prepared before is not used for it (async plan
+	// 9.8, step 4)
+	adbk->Edited();
+
 	// The address book MUST be open
 	if (!adbk->IsOpen())
 		return;
@@ -1761,6 +1834,10 @@ void CAdbkProtocol::ChangeAddress(CAddressBook* adbk, CAddressList* addrs)
 // Change group
 void CAdbkProtocol::ChangeGroup(CAddressBook* adbk, CGroupList* grps)
 {
+	// Changed here: a read prepared before is not used for it (async plan
+	// 9.8, step 4)
+	adbk->Edited();
+
 	// The address book MUST be open
 	if (!adbk->IsOpen())
 		return;
@@ -1778,6 +1855,10 @@ void CAdbkProtocol::ChangeGroup(CAddressBook* adbk, CGroupList* grps)
 // Remove address
 void CAdbkProtocol::RemoveAddress(CAddressBook* adbk, CAddressList* addrs)
 {
+	// Changed here: a read prepared before is not used for it (async plan
+	// 9.8, step 4)
+	adbk->Edited();
+
 	// The address book MUST be open
 	if (!adbk->IsOpen())
 		return;
@@ -1788,6 +1869,10 @@ void CAdbkProtocol::RemoveAddress(CAddressBook* adbk, CAddressList* addrs)
 // Remove group
 void CAdbkProtocol::RemoveGroup(CAddressBook* adbk, CGroupList* grps)
 {
+	// Changed here: a read prepared before is not used for it (async plan
+	// 9.8, step 4)
+	adbk->Edited();
+
 	// The address book MUST be open
 	if (!adbk->IsOpen())
 		return;

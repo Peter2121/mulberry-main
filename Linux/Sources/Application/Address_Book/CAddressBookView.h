@@ -105,6 +105,7 @@ public:
 	void			SetAddressBook(CAddressBook* adbk);
 	CAddressBook* 	GetAddressBook() const
 		{ return mAdbk; }
+	cdstring		GetRequestedAddressBook() const;			// Being read, or shown (its account name)
 	void			ResetAddressBook();
 
 	CAddressTable* GetAddressTable() const
@@ -128,6 +129,15 @@ protected:
 	CAddressBook*	mAdbk;
 	CAddressView*	mAddressView;
 	bool			mUsePreview;
+
+	// An address book being read in the background before it is shown (async
+	// plan 9.8, step 4, CAdbkReader): its account name, its URL (its saved
+	// state's key)
+	cdstring		mPendingAdbk;
+	cdstring		mPendingURL;
+
+			void	ShowAddressBook(CAddressBook* adbk);		// Opened and shown now
+			cdstring GetStateURL() const;						// Its saved state's key (shown, or being read)
 	
 // begin JXLayout1
 
