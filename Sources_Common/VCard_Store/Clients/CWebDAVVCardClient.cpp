@@ -26,6 +26,8 @@
 #include "CAddressBook.h"
 #include "CHTTPDecompress.h"
 #include "CAddressAccount.h"
+#include "CLogonRetry.h"
+#include "CTimingLog.h"
 #include "CAdbkProtocol.h"
 #include "CGeneralException.h"
 #include "CPasswordManager.h"
@@ -66,7 +68,9 @@
 #include "StValueChanger.h"
 #endif
 
+#include <chrono>
 #include <memory>
+#include <string>
 #include <strstream>
 
 using namespace vcardstore; 
@@ -266,11 +270,44 @@ void CWebDAVVCardClient::_Tickle(bool force_tickle)
 	// No HTTP protocol keep-alive
 }
 
+namespace
+{
+
+// The list's PROPFIND (_ListAddressBooks, PrepareList): the properties asked
+http::webdav::CWebDAVPropFind* NewListRequest(http::webdav::CWebDAVSession* session, const cdstring& rurl)
+{
+	xmllib::XMLNameList props;
+	props.push_back(http::webdav::cProperty_getcontentlength);
+	props.push_back(http::webdav::cProperty_getcontenttype);
+	props.push_back(http::webdav::cProperty_resourcetype);
+	props.push_back(http::webdav::cProperty_displayname);
+	return new http::webdav::CWebDAVPropFind(session, rurl, http::webdav::eDepth1, props);
+}
+
+}
+
 void CWebDAVVCardClient::_ListAddressBooks(CAddressBook* root)
 {
 	// Node must be protocol or directory
 	if (!root->IsProtocol() && !root->IsDirectory())
 		return;
+
+	// The account's list prepared at its start (async plan 9.8, step 3):
+	// taken once, for the URL it was asked for
+	if (root->IsProtocol() && mHasPreparedList)
+	{
+		const bool same = (mPreparedListURL == mBaseRURL);
+		const cdstring answer = mPreparedList;
+		DropPreparedList();
+		if (same)
+		{
+			if (timinglog::Enabled())
+				timinglog::Write("net", "HTTP PROPFIND", std::chrono::steady_clock::duration::zero(),
+					std::string(GetTimingLabel().c_str()) + " (answered from storage)");
+			ListAddressBooks(root, answer);
+			return;
+		}
+	}
 
 	// Start UI action
 	StINETClientAction _action(this, "Status::IMSP::AddressBooks", "Error::IMSP::OSErrAddressBooks", "Error::IMSP::NoBadAddressBooks");
@@ -282,12 +319,7 @@ void CWebDAVVCardClient::_ListAddressBooks(CAddressBook* root)
 		rurl = mBaseRURL;
 	
 	// Create WebDAV propfind
-	xmllib::XMLNameList props;
-	props.push_back(http::webdav::cProperty_getcontentlength);
-	props.push_back(http::webdav::cProperty_getcontenttype);
-	props.push_back(http::webdav::cProperty_resourcetype);
-	props.push_back(http::webdav::cProperty_displayname);
-	std::unique_ptr<http::webdav::CWebDAVPropFind> request(new http::webdav::CWebDAVPropFind(this, rurl, http::webdav::eDepth1, props));
+	std::unique_ptr<http::webdav::CWebDAVPropFind> request(NewListRequest(this, rurl));
 	http::CHTTPOutputDataString dout;
 	request->SetOutput(&dout);
 
@@ -296,20 +328,61 @@ void CWebDAVVCardClient::_ListAddressBooks(CAddressBook* root)
 
 	// If its a 207 we want to parse the XML
 	if (request->GetStatusCode() == http::webdav::eStatus_MultiStatus)
-	{
-		http::webdav::CWebDAVPropFindParser parser;
-		parser.ParseData(dout.GetData());
-		ListAddressBooks(root, parser);
-	}
+		ListAddressBooks(root, dout.GetData());
 	else
-	{
 		HandleHTTPError(request.get());
-		return;
-	}
+}
+
+void CWebDAVVCardClient::ListAddressBooks(CAddressBook* root, const cdstring& answer)
+{
+	http::webdav::CWebDAVPropFindParser parser;
+	parser.ParseData(answer);
+	ListAddressBooks(root, parser);
 	
 	// Always sort children after adding all of them
 	root->SortChildren();
 	root->SetHasExpanded(true);
+}
+
+CAdbkClient::EPrepareList CWebDAVVCardClient::PrepareList()
+{
+	DropPreparedList();
+	try
+	{
+		std::unique_ptr<http::webdav::CWebDAVPropFind> request(NewListRequest(this, mBaseRURL));
+		http::CHTTPOutputDataString dout;
+		request->SetOutput(&dout);
+		RunSession(request.get());
+
+		// Kept only as the install takes it (a 207); another answer: the
+		// install sends it, and shows its error
+		if (request->GetStatusCode() == http::webdav::eStatus_MultiStatus)
+		{
+			mPreparedListURL = mBaseRURL;
+			mPreparedList = dout.GetData();
+			mHasPreparedList = true;
+		}
+		return ePrepared;
+	}
+	catch (const std::exception& ex)
+	{
+		CLOG_LOGCATCH(std::exception&);
+
+		// No network: its start tried again later
+		return CLogonRetry::IsNetworkError(ex) ? eLost : ePrepared;
+	}
+	catch (...)
+	{
+		CLOG_LOGCATCH(...);
+		return ePrepared;
+	}
+}
+
+void CWebDAVVCardClient::DropPreparedList()
+{
+	mHasPreparedList = false;
+	mPreparedListURL = cdstring::null_str;
+	mPreparedList = cdstring::null_str;
 }
 
 // Find all adbks below this path

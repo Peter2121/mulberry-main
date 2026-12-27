@@ -51,8 +51,17 @@ public:
 
 	virtual void	Logon();								// Logon to server
 	virtual void	Logoff();								// Logoff from server
+
+	virtual EPrepareList	PrepareList();
+	virtual void			DropPreparedList();
 	
 protected:
+	// The account's list prepared at its start (PrepareList): the answer to
+	// its PROPFIND, for the URL asked
+	bool			mHasPreparedList = false;
+	cdstring		mPreparedListURL;
+	cdstring		mPreparedList;
+
 	cdstring		mHostURL;
 	cdstring		mBaseURL;
 	cdstring		mBaseRURL;
@@ -153,6 +162,7 @@ protected:
 	virtual void DisplayHTTPError(CHTTPRequestResponse* request);
 
 	virtual void ListAddressBooks(CAddressBook* root, const http::webdav::CWebDAVPropFindParser& parser);
+			void ListAddressBooks(CAddressBook* root, const cdstring& answer);	// From the PROPFIND's answer (207)
 	
 	virtual void SizeAddressBook_DAV(CAddressBook* adbk);
 	virtual void SizeAddressBook_HTTP(CAddressBook* adbk);

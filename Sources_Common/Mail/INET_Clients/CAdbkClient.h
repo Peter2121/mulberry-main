@@ -49,6 +49,24 @@ public:
 			{ mActionAdbk = NULL; mSearchResults = NULL; }
 	virtual ~CAdbkClient() { mActionAdbk = NULL; mSearchResults = NULL; }
 
+	// Its account's list prepared at its start in the background (async plan
+	// 9.8, step 3).  On the logon's thread, on its own connection (not yet
+	// installed: nothing else uses it): the request the install's list
+	// (_ListAddressBooks of the account) will make sent ahead, its answer kept
+	// for it, once.  ePrepared: done (an answer refused: nothing kept, the
+	// install sends it and shows its error); eLost: failed for a network
+	// reason.  DropPreparedList (main thread): its start over, what was not
+	// taken dropped.  A client without it: nothing prepared
+	enum EPrepareList
+	{
+		ePrepared,
+		eLost
+	};
+	virtual EPrepareList	PrepareList()
+		{ return ePrepared; }
+	virtual void			DropPreparedList()
+		{}
+
 	// Operations on address books
 	virtual void	_ListAddressBooks(CAddressBook* root) = 0;
 	virtual void	_FindAllAdbks(const cdstring& path) = 0;		// Find all adbks below this path

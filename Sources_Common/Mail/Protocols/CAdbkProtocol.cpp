@@ -592,6 +592,25 @@ const char* CAdbkProtocol::GetUserPrefix() const
 #pragma mark ____________________________Adbks
 
 // Load adbk list from server
+bool CAdbkProtocol::ListsFromServer() const
+{
+	// As LoadList decides; with a cache not yet read, its list is read from
+	// it (nothing to prepare: if it fails, LoadList asks the server)
+	return (mClient != NULL) && !IsDisconnected() && !mCacheIsPrimary &&
+			(mListedFromCache || (mCacheClient == NULL));
+}
+
+bool CAdbkProtocol::PrepareList()
+{
+	return mClient->PrepareList() != CAdbkClient::eLost;
+}
+
+void CAdbkProtocol::DropPreparedList()
+{
+	if (mClient != NULL)
+		mClient->DropPreparedList();
+}
+
 void CAdbkProtocol::LoadList()
 {
 	// NB This protocol does not delete the list items when it logs out, so we

@@ -141,6 +141,13 @@ public:
 	
 	// A D B K L I S T
 			void	LoadList();									// Load adbk list from server
+
+	// Its list at its start in the background (async plan 9.8, step 3):
+	// LoadList will ask its server (not its cache); prepared on the logon's
+	// thread (false: lost, network), dropped when its start is over
+			bool	ListsFromServer() const;
+			bool	PrepareList();
+			void	DropPreparedList();
 			void	LoadSubList(CAddressBook* adbk, bool deep);	// Load calendar list from server
 			void	SyncList();									// Sync adbks with prefs options
 			void	SyncSubList(CAddressBook* adbk);			// Sync adbks with prefs options

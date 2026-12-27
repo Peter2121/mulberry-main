@@ -465,10 +465,30 @@ bool CCalendarStoreManager::StartInBackground(CCalendarProtocol* proto, std::fun
 	CBackgroundStart::SParts parts;
 	parts.mKind = "calendar";
 
+	// Its list (step 3): whether its install will ask the server, decided
+	// before each connect; its PROPFIND sent ahead on the logon's thread
+	const std::shared_ptr<bool> from_server = std::make_shared<bool>(false);
+	const cdstring name = proto->GetAccountName();
+	parts.mBefore = [proto, from_server]() { *from_server = proto->ListsFromServer(); };
+	parts.mPrepare = [proto, from_server, name](std::stop_token stop)
+	{
+		if (!*from_server || stop.stop_requested())
+			return CBackgroundStart::ePrepared;
+		timinglog::Scope timing("start", "calendar list prepared (background)");
+		const bool prepared = proto->PrepareList();
+		if (timinglog::Enabled())
+			timing.SetDetails(std::string("account \"") + name.c_str() + "\"" + (prepared ? "" : ": connection lost (network)"));
+		return prepared ? CBackgroundStart::ePrepared : CBackgroundStart::eLost;
+	};
+
 	// Its install: its list, its subscribed calendars opened from their
 	// cache, their syncs in the background (no thread touches the calendars:
 	// nothing to pause)
 	parts.mInstall = [this, proto]() { ListStartedProtocol(proto); };
+
+	// Its start over (installed or stopped): its list's answer not taken
+	// dropped (a later list asks the server)
+	parts.mEnded = [proto]() { proto->DropPreparedList(); };
 
 	// Tried again: in the background, or here (offline, disconnected
 	// meanwhile), as before

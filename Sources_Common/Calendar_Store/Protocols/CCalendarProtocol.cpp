@@ -625,6 +625,25 @@ void CCalendarProtocol::RemoveWD(CCalendarStoreNode& node)
 	}
 }
 
+bool CCalendarProtocol::ListsFromServer() const
+{
+	// As LoadList decides; with a cache not yet read, its list is read from
+	// it (nothing to prepare: if it fails, LoadList asks the server)
+	return (mClient != NULL) && !IsDisconnected() && !mCacheIsPrimary &&
+			(mListedFromCache || (mCacheClient == NULL));
+}
+
+bool CCalendarProtocol::PrepareList()
+{
+	return mClient->PrepareList() != CCalendarClient::eLost;
+}
+
+void CCalendarProtocol::DropPreparedList()
+{
+	if (mClient != NULL)
+		mClient->DropPreparedList();
+}
+
 void CCalendarProtocol::LoadList()
 {
 	// NB This protocol does not delete the list items when it logs out, so we

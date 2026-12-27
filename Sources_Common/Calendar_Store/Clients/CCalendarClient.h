@@ -111,6 +111,19 @@ public:
 	virtual EPrepareSync	PrepareSync(const SCalendarSyncData& data, CCalendarPrepared& prepared)
 		{ return ePrepared; }
 
+	// Its account's list prepared at its start in the background (async plan
+	// 9.8, step 3).  On the logon's thread, on its own connection (not yet
+	// installed: nothing else uses it): the request the install's list
+	// (_ListCalendars of the account) will make sent ahead, its answer kept
+	// for it, once.  ePrepared: done (an answer refused: nothing kept, the
+	// install sends it and shows its error); eLost: failed for a network
+	// reason.  DropPreparedList (main thread): its start over, what was not
+	// taken dropped.  A client without it: nothing prepared
+	virtual EPrepareSync	PrepareList()
+		{ return ePrepared; }
+	virtual void			DropPreparedList()
+		{}
+
 	// Main thread: the answers the sync code takes its requests' answers from
 	// (empty: none)
 	void	SetPrepared(std::shared_ptr<CCalendarPrepared> prepared)

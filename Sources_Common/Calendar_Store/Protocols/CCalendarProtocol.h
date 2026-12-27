@@ -135,6 +135,13 @@ public:
 
 	// Calendar lists
 	void	LoadList();											// Load calendar list from server
+
+	// Its list at its start in the background (async plan 9.8, step 3):
+	// LoadList will ask its server (not its cache); prepared on the logon's
+	// thread (false: lost, network), dropped when its start is over
+	bool	ListsFromServer() const;
+	bool	PrepareList();
+	void	DropPreparedList();
 	void	LoadSubList(CCalendarStoreNode* node, bool deep);	// Load calendar list from server
 	void	SyncList();											// Sync calendars with prefs options
 	void	RefreshList();										// Refresh calendar list from server

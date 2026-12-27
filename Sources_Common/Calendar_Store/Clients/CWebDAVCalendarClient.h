@@ -51,8 +51,17 @@ public:
 
 	virtual void	Logon();								// Logon to server
 	virtual void	Logoff();								// Logoff from server
+
+	virtual EPrepareSync	PrepareList();
+	virtual void			DropPreparedList();
 	
 protected:
+	// The account's list prepared at its start (PrepareList): the answer to
+	// its PROPFIND, for the URL asked
+	bool			mHasPreparedList = false;
+	cdstring		mPreparedListURL;
+	cdstring		mPreparedList;
+
 	cdstring		mHostURL;
 	cdstring		mBaseURL;
 	cdstring		mBaseRURL;
@@ -148,6 +157,7 @@ protected:
 	virtual void DisplayHTTPError(CHTTPRequestResponse* request);
 
 	virtual void ListCalendars(CCalendarStoreNode* root, const http::webdav::CWebDAVPropFindParser& parser);
+			void ListCalendars(CCalendarStoreNode* root, const cdstring& answer);	// From the PROPFIND's answer (207)
 	
 	virtual void SizeCalendar_DAV(CCalendarStoreNode& node);
 	virtual void SizeCalendar_HTTP(CCalendarStoreNode& node);

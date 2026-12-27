@@ -1441,6 +1441,34 @@ first.
   AE, steps 8-12 (an edit during a sync, about 0.2 s, cannot be timed by
   hand: its guard, the edit count, reviewed only).
 
+#### Implementation, step 3 (2026-12-27)
+
+- Measured before (2026-12-27 20:21): the list PROPFIND of each account's
+  install on the main thread, Flytrace Calendar 55 ms, GMail CalDAV 124 ms,
+  Flytrace Contacts 39 ms, GMail CardDAV 67 ms.  (Flytrace Contacts' list
+  also takes 500 ms opening its address book marked open at start, then its
+  REPORT, 904 ms: step 4.)
+- As mail's step 5: before each connect (main thread) the manager notes
+  whether the install will ask the server (`ListsFromServer`: `LoadList`'s
+  own condition; with a cache not yet read, its list comes from it: nothing
+  prepared); on the logon's thread, the account's own connection (not yet
+  installed) sends that PROPFIND (`PrepareList`), its 207 answer kept with
+  its URL; the install's `_ListCalendars` / `_ListAddressBooks` of the
+  account takes it once, for the same URL (timing `HTTP PROPFIND ...
+  (answered from storage)`), parsed and listed as before
+  (`ListCalendars(root, answer)`, `ListAddressBooks(root, answer)`).
+  Another answer, or a failure: nothing kept (the install sends it and shows
+  its error); no network: the start tried again later.  Dropped when the
+  start is over (`mEnded`: installed or stopped): a later list asks the
+  server.
+- The two client families (`CWebDAVCalendarClient`, for CalDAV too;
+  `CWebDAVVCardClient`, for CardDAV too); empty defaults in
+  `CCalendarClient` and `CAdbkClient`; the protocols' `ListsFromServer`,
+  `PrepareList`, `DropPreparedList`.  Timing `calendar list prepared
+  (background)`, `address book list prepared (background)`.
+- Built clean; `gmake check` 21 suites passed (no unit test: the clients
+  need a server).  `tmp/LIVE-TESTS.md` section AE, steps 13-14.
+
 ## 10. Message lists loaded in the background
 
 *Added 2026-12-13, on branch `async-harmonization`. Not started.*
