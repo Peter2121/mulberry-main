@@ -47,8 +47,9 @@ public:
 	// Writes the marker item (when the user chooses the system keyring); the
 	// provider may ask to unlock first.  False, with the reason, otherwise.
 	bool WriteMarker(cdstring& reason);
-	// The session's algorithm, once connected
-	const std::string& GetSessionAlgorithm() const
+	// The session's algorithm, once connected (a copy: the threaded store's
+	// calls may end on several threads)
+	std::string GetSessionAlgorithm() const
 	{
 		return mStore->GetSessionAlgorithm();
 	}

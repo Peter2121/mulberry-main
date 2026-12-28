@@ -232,7 +232,7 @@ void ReadAttributeDict(DBusMessageIter* it, CSecretServiceStore::Attributes& att
 } // namespace
 
 CSecretServiceStore::CSecretServiceStore(const std::string& application)
-	: mApplication(application), mCallTimeout(10000), mPromptTimeout(120000), mCancel(nullptr),
+	: mApplication(application), mCallTimeout(10000), mPromptTimeout(120000),
 	  mSessionMode(eSessionEncrypted), mConnection(nullptr), mError(eNone)
 {
 	// The store may be used from a worker thread (task 2.4b)
@@ -505,7 +505,7 @@ bool CSecretServiceStore::IsAvailable()
 // Locking and prompts
 // ---------------------------------------------------------------------------
 
-bool CSecretServiceStore::WaitForPrompt(const std::string& prompt) const
+bool CSecretServiceStore::WaitForPrompt(const std::string& prompt, std::stop_token stop) const
 {
 	const std::string rule = "type='signal',interface='" + std::string(cPromptInterface) +
 		"',member='Completed',path='" + prompt + "'";
@@ -544,7 +544,7 @@ bool CSecretServiceStore::WaitForPrompt(const std::string& prompt) const
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(mPromptTimeout);
 	while (std::chrono::steady_clock::now() < deadline)
 	{
-		if (mCancel && *mCancel)
+		if (stop.stop_requested())
 		{
 			dismiss();
 			finish();
@@ -576,7 +576,7 @@ bool CSecretServiceStore::WaitForPrompt(const std::string& prompt) const
 	return Fail(eTimeout, "no answer at the keyring's prompt in time");
 }
 
-bool CSecretServiceStore::Unlock(const std::vector<std::string>& objects) const
+bool CSecretServiceStore::Unlock(const std::vector<std::string>& objects, std::stop_token stop) const
 {
 	Message call(dbus_message_new_method_call(cService, cServicePath, cServiceInterface, "Unlock"));
 	DBusMessageIter it;
@@ -592,13 +592,13 @@ bool CSecretServiceStore::Unlock(const std::vector<std::string>& objects) const
 	std::string prompt;
 	if (!ReadText(&result, prompt))
 		return Fail(eFailed, "Unlock: unexpected answer");
-	return prompt.empty() || prompt == "/" || WaitForPrompt(prompt);
+	return prompt.empty() || prompt == "/" || WaitForPrompt(prompt, stop);
 }
 
-bool CSecretServiceStore::UnlockCollection(const std::string& collection) const
+bool CSecretServiceStore::UnlockCollection(const std::string& collection, std::stop_token stop) const
 {
 	bool locked = false;
-	return ReadLocked(collection, locked) && (!locked || Unlock(std::vector<std::string>(1, collection)));
+	return ReadLocked(collection, locked) && (!locked || Unlock(std::vector<std::string>(1, collection), stop));
 }
 
 bool CSecretServiceStore::ReadLocked(const std::string& collection, bool& is_locked) const
@@ -634,10 +634,10 @@ bool CSecretServiceStore::IsLocked(bool& locked)
 	return Connect(collection) && ReadLocked(collection, locked);
 }
 
-bool CSecretServiceStore::UnlockKeyring()
+bool CSecretServiceStore::UnlockKeyring(std::stop_token stop)
 {
 	std::string collection;
-	if (!Connect(collection) || !UnlockCollection(collection))
+	if (!Connect(collection) || !UnlockCollection(collection, stop))
 		return false;
 	bool locked = false;
 	if (!ReadLocked(collection, locked))
@@ -649,11 +649,11 @@ bool CSecretServiceStore::UnlockKeyring()
 // Items
 // ---------------------------------------------------------------------------
 
-bool CSecretServiceStore::FindItems(const Attributes& attributes, std::vector<std::string>& items) const
+bool CSecretServiceStore::FindItems(const Attributes& attributes, std::vector<std::string>& items, std::stop_token stop) const
 {
 	items.clear();
 	std::string collection;
-	if (!Connect(collection) || !UnlockCollection(collection))
+	if (!Connect(collection) || !UnlockCollection(collection, stop))
 		return false;
 	Message call(dbus_message_new_method_call(cService, collection.c_str(), cCollectionInterface, "SearchItems"));
 	DBusMessageIter it;
@@ -669,7 +669,7 @@ bool CSecretServiceStore::FindItems(const Attributes& attributes, std::vector<st
 	return true;
 }
 
-bool CSecretServiceStore::ReadSecret(const std::string& item, std::string& value) const
+bool CSecretServiceStore::ReadSecret(const std::string& item, std::string& value, std::stop_token stop) const
 {
 	for (int attempt = 0; attempt < 2; ++attempt)
 	{
@@ -684,7 +684,7 @@ bool CSecretServiceStore::ReadSecret(const std::string& item, std::string& value
 			// An item locked on its own: unlocked (with a prompt), then read
 			if (attempt == 0 && error.Name() == "org.freedesktop.Secret.Error.IsLocked")
 			{
-				if (!Unlock(std::vector<std::string>(1, item)))
+				if (!Unlock(std::vector<std::string>(1, item), stop))
 					return false;
 				continue;
 			}
@@ -740,28 +740,43 @@ bool CSecretServiceStore::ReadAttributes(const std::string& item, Attributes& at
 
 bool CSecretServiceStore::Get(const std::string& key, std::string& value) const
 {
-	std::vector<std::string> items;
-	if (!FindItems(KeyAttributes(key), items))
-		return false;
-	if (items.empty())
-		return false;		// not found: mError stays eNone
-	return ReadSecret(items.front(), value);
+	return Get(key, value, std::stop_token());
 }
 
 bool CSecretServiceStore::Set(const std::string& key, const std::string& value)
+{
+	return Set(key, value, std::stop_token());
+}
+
+bool CSecretServiceStore::Remove(const std::string& key)
+{
+	return Remove(key, std::stop_token());
+}
+
+bool CSecretServiceStore::Get(const std::string& key, std::string& value, std::stop_token stop) const
+{
+	std::vector<std::string> items;
+	if (!FindItems(KeyAttributes(key), items, stop))
+		return false;
+	if (items.empty())
+		return false;		// not found: mError stays eNone
+	return ReadSecret(items.front(), value, stop);
+}
+
+bool CSecretServiceStore::Set(const std::string& key, const std::string& value, std::stop_token stop)
 {
 	if (!IsValidSecret(key, value))
 		return Fail(eRefused, "empty key or value, or a line break");
 	const Attributes attributes = KeyAttributes(key);
 	std::vector<std::string> items;
-	if (!FindItems(attributes, items))
+	if (!FindItems(attributes, items, stop))
 		return false;
 
 	// Unchanged: nothing written (as the application keyring)
 	if (items.size() == 1)
 	{
 		std::string stored;
-		const bool same = ReadSecret(items.front(), stored) && stored == value;
+		const bool same = ReadSecret(items.front(), stored, stop) && stored == value;
 		Wipe(stored);
 		if (same)
 			return true;
@@ -827,14 +842,14 @@ bool CSecretServiceStore::Set(const std::string& key, const std::string& value)
 	ReadText(&result, item);
 	dbus_message_iter_next(&result);
 	ReadText(&result, prompt);
-	if (!prompt.empty() && prompt != "/" && !WaitForPrompt(prompt))
+	if (!prompt.empty() && prompt != "/" && !WaitForPrompt(prompt, stop))
 		return false;
 
 	// A provider that ignores "replace": only the new item stays
 	if (!item.empty() && item != "/")
 	{
 		std::vector<std::string> all;
-		if (FindItems(attributes, all))
+		if (FindItems(attributes, all, stop))
 			for (const std::string& other : all)
 				if (other != item)
 				{
@@ -848,10 +863,10 @@ bool CSecretServiceStore::Set(const std::string& key, const std::string& value)
 	return true;
 }
 
-bool CSecretServiceStore::Remove(const std::string& key)
+bool CSecretServiceStore::Remove(const std::string& key, std::stop_token stop)
 {
 	std::vector<std::string> items;
-	if (!FindItems(KeyAttributes(key), items))
+	if (!FindItems(KeyAttributes(key), items, stop))
 		return false;
 	for (const std::string& item : items)
 	{
@@ -864,7 +879,7 @@ bool CSecretServiceStore::Remove(const std::string& key)
 		std::string prompt;
 		dbus_message_iter_init(reply.get(), &result);
 		ReadText(&result, prompt);
-		if (!prompt.empty() && prompt != "/" && !WaitForPrompt(prompt))
+		if (!prompt.empty() && prompt != "/" && !WaitForPrompt(prompt, stop))
 			return false;
 	}
 	return true;
@@ -896,13 +911,13 @@ bool CSecretServiceStore::Exists(const std::string& key, bool& found)
 	return true;
 }
 
-bool CSecretServiceStore::ListKeys(std::vector<std::string>& keys)
+bool CSecretServiceStore::ListKeys(std::vector<std::string>& keys, std::stop_token stop)
 {
 	keys.clear();
 	Attributes mine;
 	mine["application"] = mApplication;
 	std::vector<std::string> items;
-	if (!FindItems(mine, items))
+	if (!FindItems(mine, items, stop))
 		return false;
 	for (const std::string& item : items)
 	{

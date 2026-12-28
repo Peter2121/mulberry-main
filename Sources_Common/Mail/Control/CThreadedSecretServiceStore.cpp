@@ -16,100 +16,127 @@
 
 #include "CThreadedSecretServiceStore.h"
 
+#include "Blocking.h"
+#include "WaitPumping.h"
+
 #include <chrono>
-#include <condition_variable>
+#include <exception>
+
+namespace async = mulberry::async;
 
 namespace
 {
 
-const std::chrono::milliseconds cPumpInterval(50);
+// The store this thread is waiting for (a call made meanwhile by its pump,
+// on the same thread: refused)
+thread_local const CThreadedSecretServiceStore* tWaitingFor = nullptr;
+
+// How often the wait for another thread's call looks at its stop
+const std::chrono::milliseconds cLockInterval(50);
 
 } // namespace
 
 CThreadedSecretServiceStore::CThreadedSecretServiceStore(std::unique_ptr<CSecretServiceStore> store,
 	const PumpFunction& pump)
-	: mStore(std::move(store)), mPump(pump), mWaiting(std::thread::id()), mCancel(false),
-	  mError(CSecretServiceStore::eNone), mPumps(0)
+	: mStore(std::move(store)), mPump(pump), mPumps(0), mError(CSecretServiceStore::eNone)
 {
-	mStore->SetCancelFlag(&mCancel);
 }
 
 CThreadedSecretServiceStore::~CThreadedSecretServiceStore()
 {
 	// A call still running would be waited for by its caller: none can be
 	// running once the owner destroys this object
-	mStore->SetCancelFlag(nullptr);
 }
 
-bool CThreadedSecretServiceStore::Run(const std::function<bool()>& call) const
+CSecretServiceStore::EError CThreadedSecretServiceStore::GetLastError() const
 {
-	// A call from the thread already waiting (made by the pump): refused
-	if (mWaiting.load() == std::this_thread::get_id())
+	std::lock_guard<std::mutex> lock(mResultLock);
+	return mError;
+}
+
+std::string CThreadedSecretServiceStore::GetLastErrorMessage() const
+{
+	std::lock_guard<std::mutex> lock(mResultLock);
+	return mErrorMessage;
+}
+
+std::string CThreadedSecretServiceStore::GetSessionAlgorithm() const
+{
+	std::lock_guard<std::mutex> lock(mResultLock);
+	return mSessionAlgorithm;
+}
+
+void CThreadedSecretServiceStore::SetResult(CSecretServiceStore::EError error, const std::string& message) const
+{
+	std::lock_guard<std::mutex> lock(mResultLock);
+	mError = error;
+	mErrorMessage = message;
+}
+
+bool CThreadedSecretServiceStore::Run(const std::function<bool(std::stop_token)>& call) const
+{
+	// A call from a thread already waiting for this store (made by its pump):
+	// refused
+	if (tWaitingFor == this)
 	{
-		mError = CSecretServiceStore::eFailed;
-		mErrorMessage = "busy: the system keyring is already waited for";
+		SetResult(CSecretServiceStore::eFailed, "busy: the system keyring is already waited for");
 		return false;
 	}
-
-	// Another thread's call first; the pump keeps running while waiting
-	std::unique_lock<std::mutex> lock(mLock, std::defer_lock);
-	while (!lock.try_lock())
+	struct StWaiting
 	{
-		if (mPump)
+		const CThreadedSecretServiceStore*	mPrevious;
+		explicit StWaiting(const CThreadedSecretServiceStore* store) : mPrevious(tWaitingFor) { tWaitingFor = store; }
+		~StWaiting() { tWaitingFor = mPrevious; }
+	} waiting(this);
+
+	// On the helper thread: another thread's call first (the pump runs
+	// meanwhile), then this one, unless stopped meanwhile; its outcome kept
+	// by the function itself (Blocking drops a result when stopped: a call
+	// that succeeded, a Set written, stays a success)
+	bool ok = false;
+	try
+	{
+		async::WaitPumping(async::Blocking([this, &call, &ok](std::stop_token stop)
+		{
+			std::unique_lock<std::timed_mutex> lock(mLock, std::defer_lock);
+			while (!lock.try_lock_for(cLockInterval))
+			{
+				if (stop.stop_requested())
+					break;
+			}
+			if (stop.stop_requested())
+			{
+				SetResult(CSecretServiceStore::eCancelled, "cancelled");
+				return;
+			}
+			ok = call(stop);
+			std::lock_guard<std::mutex> result(mResultLock);
+			mError = mStore->GetLastError();
+			mErrorMessage = mStore->GetLastErrorMessage();
+			mSessionAlgorithm = mStore->GetSessionAlgorithm();
+		}), [this]()
 		{
 			++mPumps;
-			mPump();
-		}
-		std::this_thread::sleep_for(cPumpInterval);
+			return mPump ? mPump() : false;
+		});
 	}
-
-	mCancel = false;
-	mWaiting = std::this_thread::get_id();
-	std::mutex done_lock;
-	std::condition_variable done_signal;
-	bool done = false;
-	bool result = false;
-	std::thread worker([&]()
+	catch (const std::exception& ex)
 	{
-		const bool ok = call();
-		std::lock_guard<std::mutex> guard(done_lock);
-		result = ok;
-		done = true;
-		done_signal.notify_one();
-	});
-
-	{
-		std::unique_lock<std::mutex> wait(done_lock);
-		while (!done)
-		{
-			done_signal.wait_for(wait, cPumpInterval);
-			if (done || !mPump)
-				continue;
-			wait.unlock();
-			++mPumps;
-			if (mPump())
-				mCancel = true;		// the store dismisses the prompt and returns
-			wait.lock();
-		}
+		SetResult(CSecretServiceStore::eFailed, std::string("internal error: ") + ex.what());
+		return false;
 	}
-	worker.join();
-	mWaiting = std::thread::id();
-
-	mError = mStore->GetLastError();
-	mErrorMessage = mStore->GetLastErrorMessage();
-	mSessionAlgorithm = mStore->GetSessionAlgorithm();
-	return result;
+	return ok;
 }
 
 bool CThreadedSecretServiceStore::IsAvailable()
 {
-	return Run([this]() { return mStore->IsAvailable(); });
+	return Run([this](std::stop_token) { return mStore->IsAvailable(); });
 }
 
 bool CThreadedSecretServiceStore::Get(const std::string& key, std::string& value) const
 {
 	std::string read;
-	const bool found = Run([this, &key, &read]() { return mStore->Get(key, read); });
+	const bool found = Run([this, &key, &read](std::stop_token stop) { return mStore->Get(key, read, stop); });
 	if (found)
 		value = read;
 	Wipe(read);
@@ -118,18 +145,18 @@ bool CThreadedSecretServiceStore::Get(const std::string& key, std::string& value
 
 bool CThreadedSecretServiceStore::Set(const std::string& key, const std::string& value)
 {
-	return Run([this, &key, &value]() { return mStore->Set(key, value); });
+	return Run([this, &key, &value](std::stop_token stop) { return mStore->Set(key, value, stop); });
 }
 
 bool CThreadedSecretServiceStore::Remove(const std::string& key)
 {
-	return Run([this, &key]() { return mStore->Remove(key); });
+	return Run([this, &key](std::stop_token stop) { return mStore->Remove(key, stop); });
 }
 
 bool CThreadedSecretServiceStore::Exists(const std::string& key, bool& found)
 {
 	bool result_found = false;
-	const bool ok = Run([this, &key, &result_found]() { return mStore->Exists(key, result_found); });
+	const bool ok = Run([this, &key, &result_found](std::stop_token) { return mStore->Exists(key, result_found); });
 	found = ok && result_found;
 	return ok;
 }
@@ -137,20 +164,20 @@ bool CThreadedSecretServiceStore::Exists(const std::string& key, bool& found)
 bool CThreadedSecretServiceStore::IsLocked(bool& locked)
 {
 	bool result_locked = false;
-	const bool ok = Run([this, &result_locked]() { return mStore->IsLocked(result_locked); });
+	const bool ok = Run([this, &result_locked](std::stop_token) { return mStore->IsLocked(result_locked); });
 	locked = ok && result_locked;
 	return ok;
 }
 
 bool CThreadedSecretServiceStore::UnlockKeyring()
 {
-	return Run([this]() { return mStore->UnlockKeyring(); });
+	return Run([this](std::stop_token stop) { return mStore->UnlockKeyring(stop); });
 }
 
 bool CThreadedSecretServiceStore::ListKeys(std::vector<std::string>& keys)
 {
 	std::vector<std::string> listed;
-	const bool ok = Run([this, &listed]() { return mStore->ListKeys(listed); });
+	const bool ok = Run([this, &listed](std::stop_token stop) { return mStore->ListKeys(listed, stop); });
 	if (ok)
 		keys.swap(listed);
 	return ok;

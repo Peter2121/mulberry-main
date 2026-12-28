@@ -75,7 +75,7 @@ CLEAN="env -i PATH=$PATH HOME=$DIR/home XDG_RUNTIME_DIR=$DIR/run"
 
 check "keys and attributes (no bus)" "$TEST" keys
 check "encrypted session: HKDF vector, key agreement, AES-CBC, refused input (no bus)" "$TEST" crypto
-check "worker thread: pump while waiting, cancel, nested call refused, one call at a time" "$TEST" threaded
+check "worker thread: pump while waiting, cancel, nested call refused, one call at a time, cancel and nested call while waiting for another call" "$TEST" threaded
 check "no session bus: reported" $CLEAN DBUS_SESSION_BUS_ADDRESS=unix:path=$DIR/no-such-socket "$TEST" error "no session bus"
 check "no provider on the bus: reported" $CLEAN dbus-run-session --config-file="$DIR/session.conf" -- \
 	"$TEST" error "no Secret Service provider"
@@ -142,7 +142,7 @@ check "tool: set, keys with lengths only, remove, available" sh -c "
 	grep -q -x '3 items of application \"mulberry-test\"' '$O/tool-keys2.out' &&
 	[ \"\$(cat '$O/tool-available.status')\" = 0 ] && [ \"\$(cat '$O/tool-usage.status')\" = 2 ] &&
 	grep -q -x 'session: dh-ietf1024-sha256-aes128-cbc-pkcs7 (secrets encrypted on the bus)' '$O/tool-available.out'"
-check "locked collection without prompter, and the cancel flag: ended cleanly and in time" sh -c "
+check "locked collection without prompter, and a stop requested: ended cleanly and in time" sh -c "
 	cat '$O/locked.out'; [ \"\$(cat '$O/locked.status')\" = 0 ]"
 
 # A fake provider: without encryption (plain fallback, or refused when

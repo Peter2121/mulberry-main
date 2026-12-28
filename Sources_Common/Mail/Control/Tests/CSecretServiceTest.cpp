@@ -325,33 +325,34 @@ void TestLocked()
 	std::printf("    locked collection: %s (%s)\n", CSecretServiceStore::ErrorName(error),
 		store.GetLastErrorMessage().c_str());
 
-	// The cancel flag ends the wait at once
-	std::atomic<bool> cancel(false);
+	// A stop requested ends the wait at once
+	std::stop_source cancel;
 	CSecretServiceStore waiting(cApplication);
 	waiting.SetTimeouts(5000, 60000);
-	waiting.SetCancelFlag(&cancel);
 	std::thread stopper([&cancel]() {
 		std::this_thread::sleep_for(std::chrono::milliseconds(500));
-		cancel = true;
+		cancel.request_stop();
 	});
 	const auto begin = std::chrono::steady_clock::now();
-	const bool got = waiting.Get("oauth2:google:jane@gmail.com", value);
+	const bool got = waiting.Get("oauth2:google:jane@gmail.com", value, cancel.get_token());
 	stopper.join();
 	CHECK(!got);
 	CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(10));
-	std::printf("    with the cancel flag: %s\n", CSecretServiceStore::ErrorName(waiting.GetLastError()));
+	std::printf("    with a stop requested: %s\n", CSecretServiceStore::ErrorName(waiting.GetLastError()));
 }
 
-// A store whose calls take a while, honour the cancel flag, and count how
-// many run at once
+// A store whose calls take a while, honour their stop token, and count how
+// many run at once (and how many began)
 class SlowStore : public CSecretServiceStore
 {
 public:
 	SlowStore(int delay_ms, std::atomic<int>& running, std::atomic<int>& most)
 		: CSecretServiceStore(cApplication), mDelay(delay_ms), mRunning(running), mMost(most) {}
 
-	virtual bool Get(const std::string& key, std::string& value) const
+	using CSecretServiceStore::Get;
+	virtual bool Get(const std::string& key, std::string& value, std::stop_token stop) const
 	{
+		++mBegun;
 		const int now = ++mRunning;
 		if (now > mMost)
 			mMost = now;
@@ -359,7 +360,7 @@ public:
 		for (int waited = 0; waited < mDelay && !cancelled; waited += 10)
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(10));
-			cancelled = Cancelled();
+			cancelled = stop.stop_requested();
 		}
 		--mRunning;
 		if (cancelled)
@@ -369,10 +370,16 @@ public:
 		return true;
 	}
 
+	int Begun() const
+	{
+		return mBegun;
+	}
+
 private:
 	int mDelay;
 	std::atomic<int>& mRunning;
 	std::atomic<int>& mMost;
+	mutable std::atomic<int> mBegun{0};
 };
 
 void TestThreaded()
@@ -446,6 +453,64 @@ void TestThreaded()
 		b.join();
 		CHECK(ok_first && ok_second && first == "value-of-a" && second == "value-of-b");
 		CHECK(most == 1);
+	}
+
+	// A cancel while waiting for another thread's call: the wait ends at
+	// once, the call not made; the other call answered
+	{
+		most = 0;
+		const std::thread::id canceller = std::this_thread::get_id();
+		unsigned long calls = 0;
+		SlowStore* slow = new SlowStore(1500, running, most);
+		CThreadedSecretServiceStore store(std::unique_ptr<CSecretServiceStore>(slow),
+			[&]() { return (std::this_thread::get_id() == canceller) && (++calls >= 3); });
+		std::string first;
+		bool ok_first = false;
+		std::thread a([&]() { ok_first = store.Get("a", first); });
+		while (running == 0)
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		std::string second;
+		const auto start = std::chrono::steady_clock::now();
+		CHECK(!store.Get("b", second));
+		CHECK(store.GetLastError() == CSecretServiceStore::eCancelled);
+		CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(800));
+		a.join();
+		CHECK(ok_first && first == "value-of-a");
+		CHECK(slow->Begun() == 1 && most == 1);
+	}
+
+	// A call made by the pump while its thread waits for another thread's
+	// call: refused at once, no deadlock; both outer calls answered
+	{
+		most = 0;
+		const std::thread::id main_id = std::this_thread::get_id();
+		CThreadedSecretServiceStore* self = nullptr;
+		bool nested_result = true;
+		CSecretServiceStore::EError nested_error = CSecretServiceStore::eNone;
+		bool tried = false;
+		CThreadedSecretServiceStore store(std::unique_ptr<CSecretServiceStore>(new SlowStore(600, running, most)),
+			[&]()
+			{
+				if (!tried && self && (std::this_thread::get_id() == main_id))
+				{
+					tried = true;
+					std::string inner;
+					nested_result = self->Get("nested", inner);
+					nested_error = self->GetLastError();
+				}
+				return false;
+			});
+		self = &store;
+		std::string first;
+		bool ok_first = false;
+		std::thread a([&]() { ok_first = store.Get("a", first); });
+		while (running == 0)
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		std::string outer;
+		CHECK(store.Get("outer", outer) && outer == "value-of-outer");
+		a.join();
+		CHECK(ok_first && first == "value-of-a");
+		CHECK(tried && !nested_result && nested_error == CSecretServiceStore::eFailed);
 	}
 }
 

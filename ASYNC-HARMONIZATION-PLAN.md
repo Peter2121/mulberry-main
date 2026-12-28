@@ -271,7 +271,7 @@ As of 2026-11-29.
 | SMTP send queue | `Mail/Control/CSMTPSendThread.cpp` | `ACE_Thread::spawn` |
 | Search | `Mail/Search/CSearchEngine.h`, `CSearchThread.h` | `cdthread` subclasses |
 | Logging | `Mail/CLog.cpp` | uses `cdthread` |
-| Keyring wait (2.4b) | `Mail/Control/CThreadedSecretServiceStore.cpp` | `std::thread` per call, the caller pumping |
+| Keyring wait (2.4b) | `Mail/Control/CThreadedSecretServiceStore.cpp` | `std::thread` per call, the caller pumping (H4, 2026-12-28: `WaitPumping` of `Blocking`, stop tokens) |
 | Pausing helper | `Linux/Sources/Support/CThreadPauser.h` | ACE mutex and condition |
 
 `cdthread` (`Sources_Common/Utilities/cdthread.h`) is a base class with
@@ -407,7 +407,8 @@ a GUI call made by core code.
 ### 6.6 The keyring wait (2.4b) rewritten
 
 `CThreadedSecretServiceStore::Run()` becomes
-`async::WaitPumping(async::Blocking(call), pump)` (4.5), and later, when
+`async::WaitPumping(async::Blocking(call), pump)` (4.5; done in H4,
+2026-12-28), and later, when
 `CPasswordManager`'s callers are asynchronous, a plain sender started on an
 `IoContext`.
 
@@ -435,7 +436,7 @@ committed before these rules, and is converted in H4.
 | **H1** | Bundle stdexec (a pinned commit, licence file) in `Libraries/vendor/stdexec`; `MxExecution.h`; check the table of 3.3 against the commit; a test program with `run_loop`, `when_all`, `sync_wait`, the scope, stop tokens (`split` dropped: not in C++26). **Done on FreeBSD 2026-12-01:** v0.11.0 plus five upstream fixes, copied (temporary, until 0.12); `Sources_Common/Async/MxExecution.h`; `mx-execution-test` (22 checks: threads, errors and stopped, scope with spawn, spawn_future, close and request_stop, stop tokens, parallel_scheduler, task) in `gmake check`; stdexec's own tests built from the copy: 672 of 673 and 473 of 473 (README); the Debian 13 build is still to be tried | the test passes with `g++14` on FreeBSD, and in a Debian 13 build |
 | **H2** | `mulberry::async`: `MainLoop` (on `CTaskQueue` at first) and the JX adapter, `IoContext`, `Blocking`, `WaitPumping`, `AppScope`; tests without a GUI **Done 2026-12-01:** in `Sources_Common/Async`: `MainLoop` (a C++26 scheduler; `Poll()`, wake-up, `Finish()`), `IoContext` (a `std::jthread` with a `run_loop`, named thread), `Blocking` (a sender around a function taking a `std::stop_token`), `WaitPumping` (the transitional wait with a pump; nests), `AppScope()`; the light header `MainThread.h` (no std::execution) with `PostToMain`/`RunOnMain` (the `CTaskAlwaysQueued`/`CTaskAsync` behaviours), `AttachMainThread`, `PollMain`, the exception handler and `Shutdown()`. JX adapter: `CMulberryApp` attaches the main thread and sends exceptions to the log; `CPeriodicCheck` and `CMailAccountManager` poll; `Shutdown()` at the real quit, in `CMulberryApp::Close()` after `CloseDown()` (not in the administrator's no-quit cycle). Pilot: `CMailboxRefreshTask` removed, its one use in `CMailControl` is a `RunOnMain` lambda. `async-test` (43 checks) in `gmake check`, also clean under the address and undefined-behaviour sanitizers (GCC has no thread sanitizer on FreeBSD) | tests pass; one task class (6.1) migrated as a pilot |
 | **H3** | Write the rules (section 2) into the coding notes; `std::stop_token` instead of `std::atomic<bool>*` in the OAuth2 library (`Http.h`, `Listener.h`, device-code polling), which stage 3 calls; then OAuth2 stage 3 (3.3, 3.4) and 6.1 written this way **First two parts done 2026-12-01:** the rules are in `CODING-NOTES.md` (section "Asynchronous code": the model, where work runs, the rules the compiler and runtime enforce); the OAuth2 library takes `std::stop_token` (`HttpSettings::stop`, `ListenerSettings::stop`; the wait between device-code polls is woken at once by a stop request; oauth2-tool turns its Ctrl-C flag into a stop request through a watcher thread), all its tests pass. Stage 3 follows | the OAuth2 library tests pass with stop tokens; first new feature uses the model |
-| **H4** | Cancellation in `CSecretServiceStore`: `std::stop_token` instead of `std::atomic<bool>*`; 2.4b's `CThreadedSecretServiceStore` replaced by `Blocking` + `WaitPumping` | secret-service tests pass |
+| **H4** | Cancellation in `CSecretServiceStore`: `std::stop_token` instead of `std::atomic<bool>*`; 2.4b's `CThreadedSecretServiceStore` replaced by `Blocking` + `WaitPumping` **Done 2026-12-28:** the store's calls that may wait at the provider's prompt take a `std::stop_token` (`Get`, `Set`, `Remove` overloads, virtual for the tests' fake; `ListKeys`, `UnlockKeyring`), passed down to `WaitForPrompt` (`Unlock`, `UnlockCollection`, `FindItems`, `ReadSecret`); `SetCancelFlag`, the flag and `Cancelled()` removed. `CThreadedSecretServiceStore` keeps its interface: `Run` is `WaitPumping(Blocking(...), pump)`; the call's lock (`std::timed_mutex`) is taken on the helper thread, looking at the stop every 50 ms (a cancel while another thread's call runs ends the wait at once, the call not made: before, ignored); the result kept by the function itself (Blocking's "a stop wins" cannot lose a call that succeeded); the nested call refused by a `thread_local` marker of the store waited for (the wait for the lock too); the outcome (error, message, algorithm) under its own lock, never held across a wait, its accessors returning copies (`CPasswordManagerSecretService::GetSessionAlgorithm` too: it returned a reference); the pump count atomic. Tests: the threaded ones kept, the token in the fake and in the locked collection's cancel, and two more (a cancel while waiting for another thread's call; a nested call during that wait); 8 runs of `threaded` passed; the test program built with `MX_CPPFLAGS`. `gmake check` 21 suites passed | secret-service tests pass |
 | **H5** | The 29 `CTaskAsync` and 16 `CTaskAlwaysQueued` classes moved to lambdas on the main scheduler, in batches by file area | `CTaskClasses.h` holds only the `CTaskSync` classes |
 | **H6** | The 4 `CTaskSync` classes moved to `sync_wait` on protocol threads (6.2), dialogs behind GUI-layer callbacks | no `CTaskSync` left |
 | **H7** | Threads: mail check, calendar check, SMTP send, search, log moved to `IoContext`/`std::jthread` with stop tokens; `cdthread`, `CThreadPauser` removed | no `ACE_Thread::spawn` left in Mulberry code |
@@ -445,6 +446,9 @@ committed before these rules, and is converted in H4.
 
 After H10, porting to Qt or FLTK touches only the adapter of 4.1, and ACE is
 no longer used by Mulberry's own code (it stays as long as JX needs it).
+
+Decided 2026-12-28: H4-H10 are done on this branch, before
+`async-harmonization` is merged (section 9 closed at the merge).
 
 Section 9 is the first feature built on these tasks: it needs H0–H3, and its
 task B2 does the part of H6 that the start of accounts uses.
@@ -1226,6 +1230,11 @@ The mail installs waited 0.6 s for the calendars.
    removed, events whose ETag differs replaced whatever their SEQUENCE, only
    the new and changed ones read (fewer requests too).  A WebDAV calendar
    (one file) is not concerned: its read replaces the whole calendar.
+Decided 2026-12-28: a logon asked by hand (the managers' Logon) and the start
+of an account just created stay on the main thread: the direct result of
+the user's command, a short freeze shows it answers (seen: TEST Contacts,
+about 600 ms of logon and list).
+
 6. An address book with a cache (its account may work disconnected) opened
    in the background (planned 2026-12-27): its opening reads its cache, then
    synchronises with the server on the main thread (`OpenAdbk`,
@@ -1582,6 +1591,26 @@ first.
   about 30 ms on the main thread (parsed again, its cache written, the views
   reset).  Possible later: compare the content (a hash of the text) and keep
   the calendar when it is the same.
+
+#### Later work (noted 2026-12-28)
+
+Small items found during 9.8, left for later (none blocks the merge):
+
+- **Step 6**: an address book with a cache opened in the background (see
+  the steps above).
+- **The slow sync of a calendar with a cache**
+  (`SyncComponentsFromServerSlow`): it compares the calendar's raw event
+  names with the listing's canonical ones (a server spelling a name
+  differently, "@" or "%40", has those events removed and read again at
+  each check), and its step 3.4 may remove timezones (named by no server
+  resource: one still used by other events missing until the next start).
+  Fix as step 5 did: `CanonicalEventName` on both sides, the timezones left
+  out of the comparison.
+- **A web calendar whose server gives no "not modified"** (`basic.ics`: its
+  GET answers 200 at each check): read whole, parsed again, its cache written
+  and the views reset at every check (about 30 ms on the main thread).  Fix:
+  compare the text read with the last one (a hash kept with the calendar),
+  the calendar kept as it is when the same.
 
 ## 10. Message lists loaded in the background
 
@@ -3439,6 +3468,13 @@ timeouts); a tab missed so is tried again later.
   functions in the chains, and the helpers of section 4, keep them readable.
 - **Lifetime:** lambdas capturing raw pointers to windows (`CMailboxView*`) stay
   valid only with the existence checks until views own scopes (6.1).
+
+- **The caching model (noted 2026-12-28, to plan):** how mail, contacts and
+  calendars are kept locally (the disconnected caches, a calendar's or an
+  address book's cache primary or not, what is read at an opening, what a
+  check synchronises) needs a complete review.  A large piece of work, to be
+  planned on its own; the later items of 9.8 (step 6, the slow sync's names
+  and timezones, the web calendar read at each check) belong to it.
 
 ## 12. Why not Async++ or toolkit facilities
 

@@ -1086,8 +1086,9 @@ SECRET_SERVICE_SOURCES = ../Sources_Common/Mail/Control/CSecretServiceStore.cpp 
 	../Sources_Common/Mail/Control/CThreadedSecretServiceStore.cpp ../Sources_Common/Mail/Control/CSecretStore.cpp
 SECRET_SERVICE_HEADERS = ../Sources_Common/Mail/Control/CSecretServiceStore.h \
 	../Sources_Common/Mail/Control/CSecretServiceCrypto.h \
-	../Sources_Common/Mail/Control/CThreadedSecretServiceStore.h ../Sources_Common/Mail/Control/CSecretStore.h
-SECRET_SERVICE_FLAGS = @CXXFLAGS@ -Wall -I../Sources_Common/Mail/Control @DBUS_CFLAGS@ @SODIUM_CFLAGS@ @SSLINC@
+	../Sources_Common/Mail/Control/CThreadedSecretServiceStore.h ../Sources_Common/Mail/Control/CSecretStore.h \
+	../Sources_Common/Async/Blocking.h ../Sources_Common/Async/WaitPumping.h ../Sources_Common/Async/MxExecution.h
+SECRET_SERVICE_FLAGS = @CXXFLAGS@ -Wall -I../Sources_Common/Mail/Control $(MX_CPPFLAGS) @DBUS_CFLAGS@ @SODIUM_CFLAGS@ @SSLINC@
 SECRET_SERVICE_LIBS = @DBUS_LIBS@ @SODIUM_LIBS@ @SSLLIB@ -lpthread @OAUTH2_TOOL_LIBS@
 
 $(SECRET_SERVICE_TEST): ../Sources_Common/Mail/Control/Tests/CSecretServiceTest.cpp $(SECRET_SERVICE_SOURCES) \

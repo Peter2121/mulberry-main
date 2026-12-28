@@ -37,9 +37,9 @@
 
 #include "CSecretStore.h"
 
-#include <atomic>
 #include <map>
 #include <memory>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -100,22 +100,24 @@ public:
 		return mAlgorithm;
 	}
 
-	// Set to true by another thread to stop a wait (reported as eCancelled)
-	void SetCancelFlag(const std::atomic<bool>* cancel)
-	{
-		mCancel = cancel;
-	}
-
 	// A session bus, a provider answering on it, and a default collection.
 	// Does not unlock anything.
 	bool IsAvailable();
 
+	// The calls that may wait for the user at the provider's prompt (an
+	// unlock, a confirmation) take a stop token (ASYNC-HARMONIZATION-PLAN.md
+	// rule R3, task H4): a stop requested ends the wait, the prompt
+	// dismissed, the call failed as eCancelled.  CSecretStore's calls: no
+	// stop.  Virtual for tests (a store that takes its time)
 	virtual bool Get(const std::string& key, std::string& value) const;
 	virtual bool Set(const std::string& key, const std::string& value);
 	virtual bool Remove(const std::string& key);
+	virtual bool Get(const std::string& key, std::string& value, std::stop_token stop) const;
+	virtual bool Set(const std::string& key, const std::string& value, std::stop_token stop);
+	virtual bool Remove(const std::string& key, std::stop_token stop);
 
 	// This application's keys (from the items' attributes); false on error
-	bool ListKeys(std::vector<std::string>& keys);
+	bool ListKeys(std::vector<std::string>& keys, std::stop_token stop = std::stop_token());
 
 	// Whether an item exists, without unlocking anything (no prompt): locked
 	// items count, when the provider shows them (gnome-keyring does; a
@@ -127,7 +129,7 @@ public:
 	bool IsLocked(bool& locked);
 	// Unlocks the default collection with the provider's own prompt: false
 	// when dismissed (eCancelled), not answered in time (eTimeout), or on error
-	bool UnlockKeyring();
+	bool UnlockKeyring(std::stop_token stop = std::stop_token());
 
 	// Why the last call failed (eNone after a success, and after a Get that
 	// found nothing), and a readable message without secrets
@@ -150,18 +152,13 @@ public:
 	static std::string AttributesKey(const Attributes& attributes);
 
 protected:
-	// For subclasses (tests): whether the cancel flag is set; a failure
-	bool Cancelled() const
-	{
-		return mCancel && *mCancel;
-	}
+	// For subclasses (tests): a failure
 	bool Fail(EError error, const std::string& message) const;
 
 private:
 	std::string					mApplication;
 	int							mCallTimeout;
 	int							mPromptTimeout;
-	const std::atomic<bool>*	mCancel;
 	ESessionMode				mSessionMode;
 	mutable DBusConnection*		mConnection;
 	mutable std::string			mSession;		// the open session's object path
@@ -178,13 +175,13 @@ private:
 		std::vector<unsigned char>& output, std::string& error_name) const;
 
 	// Items matching the attributes, unlocked first (with the provider's
-	// prompt when needed)
-	bool FindItems(const Attributes& attributes, std::vector<std::string>& items) const;
-	bool Unlock(const std::vector<std::string>& objects) const;
-	bool UnlockCollection(const std::string& collection) const;
+	// prompt when needed; stop: ends its wait)
+	bool FindItems(const Attributes& attributes, std::vector<std::string>& items, std::stop_token stop) const;
+	bool Unlock(const std::vector<std::string>& objects, std::stop_token stop) const;
+	bool UnlockCollection(const std::string& collection, std::stop_token stop) const;
 	bool ReadLocked(const std::string& collection, bool& locked) const;
-	bool WaitForPrompt(const std::string& prompt) const;
-	bool ReadSecret(const std::string& item, std::string& value) const;
+	bool WaitForPrompt(const std::string& prompt, std::stop_token stop) const;
+	bool ReadSecret(const std::string& item, std::string& value, std::stop_token stop) const;
 	bool ReadAttributes(const std::string& item, Attributes& attributes) const;
 
 	CSecretServiceStore(const CSecretServiceStore&);
