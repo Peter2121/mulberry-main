@@ -1537,6 +1537,52 @@ first.
 - Built clean; `gmake check` 21 suites passed (no unit test: the clients
   need a server).  `tmp/LIVE-TESTS.md` section AE, steps 15-19.
 
+#### Implementation, step 5 (2026-12-28)
+
+- **`CCalendarProtocol::RefreshComponents`**, used by `CheckCalendar` for a
+  calendar without a cache when its ctag changed (instead of
+  `ReadFullCalendar`): the listing with ETags (`_GetComponentInfo`); each
+  event, to-do, journal and free/busy of the calendar compared with it by
+  canonical name (`CanonicalEventName`: decoded, then encoded the standard
+  way, as a listing names it; a calendar keeps the server's spelling, "@" or
+  "%40"): gone from the server, removed (`RemoveComponentByKey`: the local
+  object only, never the server's); its ETag different, removed and read
+  again; new ones read (batches of 50); a resource's overrides of a recurring
+  event removed each, the resource read once; the timezones never compared
+  nor removed (shared definitions, named by no resource); then the ctag.  A
+  failure midway leaves the ctag as it was: the next check repairs the
+  calendar.  The opening still reads the whole calendar.
+- **The background preparation of a check** (`eRead`, `PrepareRead`): the
+  snapshot carries the events' canonical names and ETags; the thread reads
+  only the new and changed ones (before: all of them).
+- **`CCalendarViewResetTask` a `CTaskAsync`** (was `CTaskAlwaysQueued`): on
+  the main thread the views are reset at once, in the same run as the change
+  that preceded it.  The views and the event preview hold raw pointers to
+  the events (`CICalendarComponentExpanded::mOwner`); the event buttons draw
+  from copied text, but a click, or the preview's Edit, follows the pointer;
+  a click handled between a removal and a queued reset reached a deleted
+  event (a window open already for web calendars, `ApplyFullRead`'s
+  `Clear`, and the slow sync's removals).  The rebuilt tables clear the
+  preview (`InitEvents` -> `ClearSelectedEvents`).  Its callers are all on
+  the main thread now (the calendar check thread is gone).
+- Not changed (old, noted for step 6 or a small step of their own): the slow
+  sync (calendars with a cache) compares the calendar's raw names with the
+  listing's canonical ones, and its step 3.4 may remove timezones.
+- Built clean; `gmake check` 21 suites passed.  `tmp/LIVE-TESTS.md` section
+  AE, steps 20-31.
+- Tested 2026-12-28 (steps 20-28, Google; SOGo not repeated: the same
+  code).  Log: an unchanged check, `1 answers kept` (the ctag); an event
+  added or changed, `3 answers kept`, `changed, 4 answers used` (the ctag
+  twice: `_CalendarChanged`, `_UpdateSyncToken`); deleted, `2 answers kept`,
+  `3 answers used`; always `0 requests sent, 0 events left`; no re-read of
+  Google's event names.
+- Seen (old, not changed): the web calendar `basic.ics` is read whole and
+  `changed` at every check (its GET answers 200, never 304: no ETag from the
+  server, or an `If-None-Match` ignored): a GET and an OPTIONS on a thread,
+  about 30 ms on the main thread (parsed again, its cache written, the views
+  reset).  Possible later: compare the content (a hash of the text) and keep
+  the calendar when it is the same.
+
 ## 10. Message lists loaded in the background
 
 *Added 2026-12-13, on branch `async-harmonization`. Not started.*

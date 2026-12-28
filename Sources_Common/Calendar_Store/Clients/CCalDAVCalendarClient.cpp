@@ -924,10 +924,14 @@ bool CCalDAVCalendarClient::PrepareChanges(const cdstring& rurl, const SCalendar
 	return true;
 }
 
-// Without a cache (CheckCalendar, or its opening): its ctag
+// Without a cache (its opening, or CheckCalendar): its ctag
 // (_CalendarChanged, and _UpdateSyncToken after the read), then, when it
-// changed or at its opening, all its events (_ReadFullCalendar).  The ctag
-// first: a change on the server during the read is seen at the next check
+// changed or at its opening, its listing (_ReadFullCalendar's, or
+// RefreshComponents' _GetComponentInfo) and the events the opening or the
+// check will read: all of them at its opening, the new ones and those whose
+// ETag changed at a check (by canonical name, as RefreshComponents compares
+// them).  The ctag first: a change on the server during the read is seen at
+// the next check
 bool CCalDAVCalendarClient::PrepareRead(const cdstring& rurl, const SCalendarSyncData& data, CCalendarPrepared& prepared, cdstrvect& to_read)
 {
 	prepared.mCTag = GetProperty(rurl, GetLockToken(rurl), http::calendarserver::cProperty_getctag);
@@ -938,7 +942,15 @@ bool CCalDAVCalendarClient::PrepareRead(const cdstring& rurl, const SCalendarSyn
 		return false;
 	prepared.mHasEvents = true;
 	for(cdstrmap::const_iterator iter = prepared.mEvents.begin(); iter != prepared.mEvents.end(); iter++)
+	{
+		if (!data.mOpening)
+		{
+			cdstrmap::const_iterator known = data.mEvents.find((*iter).first);
+			if ((known != data.mEvents.end()) && ((*known).second == (*iter).second))
+				continue;
+		}
 		to_read.push_back((*iter).first);
+	}
 	return true;
 }
 

@@ -34,6 +34,11 @@
 
 namespace calstore {
 
+// An event's name (the last part of its URL) in one spelling: decoded, then
+// encoded the standard way, as a listing names it (CURL::ToString); a
+// calendar keeps the server's own spelling, which may differ ("@" or "%40")
+cdstring CanonicalEventName(const cdstring& name);
+
 // What a calendar's sync in the background needs, taken on the main thread
 struct SCalendarSyncData
 {
@@ -53,7 +58,7 @@ struct SCalendarSyncData
 	bool		mHasSync = false;		// ... and found
 	cdstring	mSyncToken;				// the calendar's sync token
 	cdstring	mETag;					// its ctag (eComponents, eRead), its ETag (eWhole, eFull)
-	cdstrmap	mEvents;				// each event's name -> its ETag (eComponents)
+	cdstrmap	mEvents;				// each event's name -> its ETag (eComponents; eRead at a check, its canonical name)
 };
 
 // The answers a calendar's sync will ask for, kept

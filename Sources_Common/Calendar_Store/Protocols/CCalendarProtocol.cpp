@@ -936,10 +936,11 @@ bool CCalendarProtocol::CheckCalendar(const CCalendarStoreNode& node, iCal::CICa
 		}
 		else
 		{
-			// Just read full calendar from server
-			result = mClient->_CalendarChanged(node, cal);
-			if (result)
-				ReadFullCalendar(node, cal);
+			// Without a cache: when its ctag changed, made like the server's
+			// (async plan 9.8, step 5: a full read added the events into the
+			// calendar already read, replacing one only for a higher SEQUENCE,
+			// never removing one)
+			result = mClient->_CalendarChanged(node, cal) && RefreshComponents(node, cal);
 		}
 	}
 
@@ -1014,6 +1015,75 @@ bool CCalendarProtocol::OpenCalendar(const CCalendarStoreNode& node, iCal::CICal
 	return handed;
 }
 
+bool CCalendarProtocol::RefreshComponents(const CCalendarStoreNode& node, iCal::CICalendar& cal)
+{
+	// The server's events, by canonical name, with their ETags
+	cdstrmap comps;
+	mClient->_GetComponentInfo(node, cal, comps);
+
+	// Each of the calendar's events (its timezones aside: shared definitions,
+	// named by no server resource) compared with them: gone from the server,
+	// removed; its ETag different, removed and read again
+	cdstrvect component_keys;
+	const iCal::CICalendarComponentDB* dbs[] = { &cal.GetVEvents(), &cal.GetVToDos(), &cal.GetVJournals(), &cal.GetVFreeBusy() };
+	for(const iCal::CICalendarComponentDB* db : dbs)
+	{
+		for(iCal::CICalendarComponentDB::const_iterator iter = db->begin(); iter != db->end(); iter++)
+			component_keys.push_back((*iter).second->GetMapKey());
+	}
+	bool changed = false;
+	cdstrset on_server;
+	cdstrset to_read;
+	for(cdstrvect::const_iterator iter = component_keys.begin(); iter != component_keys.end(); iter++)
+	{
+		iCal::CICalendarComponent* comp = cal.GetComponentByKey(*iter);
+		if (comp == NULL)
+			continue;
+		const cdstring name = CanonicalEventName(comp->GetRURL());
+		cdstrmap::const_iterator found = comps.find(name);
+		if (found != comps.end())
+		{
+			on_server.insert(name);
+			if (comp->GetETag() == (*found).second)
+				continue;
+			to_read.insert(name);
+		}
+
+		// (A resource's overrides of a recurring event share its name: each
+		// one removed, the resource read once)
+		cal.RemoveComponentByKey(*iter);
+		changed = true;
+	}
+
+	// The events new on the server
+	for(cdstrmap::const_iterator iter = comps.begin(); iter != comps.end(); iter++)
+	{
+		if (on_server.count((*iter).first) == 0)
+			to_read.insert((*iter).first);
+	}
+
+	// Read, in batches of 50 (a failure leaves its ctag as it was: the next
+	// check repairs the calendar)
+	cdstrvect rurls(to_read.begin(), to_read.end());
+	while (!rurls.empty())
+	{
+		cdstrvect rurls_batched;
+		while (!rurls.empty() && (rurls_batched.size() < 50))
+		{
+			rurls_batched.push_back(rurls.back());
+			rurls.pop_back();
+		}
+		mClient->_ReadComponents(node, cal, rurls_batched);
+		changed = true;
+	}
+
+	// Its current ctag
+	mClient->_UpdateSyncToken(node, cal);
+	if (changed)
+		Broadcast_Message(eBroadcast_RefreshNode, (void*)&node);
+	return changed;
+}
+
 bool CCalendarProtocol::SyncFromServer(const CCalendarStoreNode& node, iCal::CICalendar& cal)
 {
 	// Different based on full or component sync
@@ -1070,8 +1140,19 @@ SCalendarSyncData CCalendarProtocol::SyncData(const CCalendarStoreNode& node, iC
 	data.mSyncToken = cal.GetSyncToken();
 	data.mETag = cal.GetETag();
 
-	// Each event's name and ETag (what the sync compares the server's with)
-	if (data.mKind == SCalendarSyncData::eComponents)
+	// Each event's name and ETag (what the sync compares the server's with):
+	// without a cache, at a check, by canonical name, the timezones aside
+	// (RefreshComponents)
+	if ((data.mKind == SCalendarSyncData::eRead) && !opening)
+	{
+		const iCal::CICalendarComponentDB* dbs[] = { &cal.GetVEvents(), &cal.GetVToDos(), &cal.GetVJournals(), &cal.GetVFreeBusy() };
+		for(const iCal::CICalendarComponentDB* db : dbs)
+		{
+			for(iCal::CICalendarComponentDB::const_iterator iter = db->begin(); iter != db->end(); iter++)
+				data.mEvents[CanonicalEventName((*iter).second->GetRURL())] = (*iter).second->GetETag();
+		}
+	}
+	else if (data.mKind == SCalendarSyncData::eComponents)
 	{
 		iCal::CICalendarComponentDBList dbs;
 		cal.GetAllDBs(dbs);

@@ -184,6 +184,10 @@ public:
 	// in the background when it can be (CCalendarSyncer); true: handed to it
 	bool OpenCalendar(const CCalendarStoreNode& node, iCal::CICalendar& cal, bool in_background);
 	bool SyncFromServer(const CCalendarStoreNode& node, iCal::CICalendar& cal);
+	// Without a cache, its ctag changed (CheckCalendar): made like the
+	// server's, by its listing (events gone removed, changed ones read again,
+	// new ones read); true: changed
+	bool RefreshComponents(const CCalendarStoreNode& node, iCal::CICalendar& cal);
 
 	// A calendar's sync in the background (async plan 9.8, step 2,
 	// CCalendarSyncer).  Main thread, but for the connection's use.

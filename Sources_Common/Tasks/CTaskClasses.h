@@ -505,8 +505,12 @@ protected:
 	virtual void Work();
 };
 
-// Refresh calendar views at idle time
-class CCalendarViewResetTask : public CTaskAlwaysQueued
+// Refresh calendar views: at once on the main thread (async plan 9.8, step
+// 5), in the same run as the change of the calendars it follows (events
+// removed by a sync, a web calendar read again): a click handled in between
+// would reach an event deleted (the views and the preview hold raw pointers
+// to the events); queued when asked from another thread
+class CCalendarViewResetTask : public CTaskAsync
 {
 public:
 	CCalendarViewResetTask() {}

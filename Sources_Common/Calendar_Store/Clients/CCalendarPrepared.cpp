@@ -20,6 +20,14 @@
 
 using namespace calstore;
 
+cdstring calstore::CanonicalEventName(const cdstring& name)
+{
+	cdstring result(name);
+	result.DecodeURL();
+	result.EncodeURL('/');
+	return result;
+}
+
 void CCalendarPrepared::AddEvent(const cdstring& href, const cdstring& etag, const cdstring& data)
 {
 	std::shared_ptr<SEvent> event = std::make_shared<SEvent>();
