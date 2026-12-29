@@ -15,7 +15,8 @@
 */
 
 // Work for the main thread asked by core and GUI code: the windows and views
-// told of changes, closed, previewed (ASYNC-HARMONIZATION-PLAN.md, task H5:
+// told of changes, closed, previewed, a search's progress shown
+// (ASYNC-HARMONIZATION-PLAN.md, task H5:
 // the former CTaskAsync and CTaskAlwaysQueued classes of CTaskClasses.h).
 // Each function captures what its work needs (references to mailboxes and
 // messages taken now, on the calling thread) and posts it:
@@ -44,6 +45,7 @@ class CMbox;
 class CMboxProtocol;
 class CMessage;
 class CMessageWindow;
+class CSearchEngine;
 class CServerView;
 class CServerWindow;
 
@@ -98,6 +100,21 @@ void MessageViewMessageChanged(CMessageView* view);
 void MessageWindowMessageChanged(CMessageWindow* window);
 // A letter window told a message it refers to is removed (at once)
 void LetterWindowMessageRemoved(CLetterWindow* window, const CMessage* msg);
+
+// ---- Search (asked by the search engine's threads)
+
+// The search window's list cleared for a new search (at once)
+void SearchWindowStartSearch();
+// The mailbox at a row of the search window shown as being searched (at once)
+void SearchWindowNextSearch(unsigned long row);
+// The search window set to its first hit at the search's end (at once)
+void SearchWindowEndSearch();
+// A searched mailbox's result shown in the search window: its hit state, the
+// counters (at once)
+void SearchWindowUpdate(bool failed, unsigned long index, bool hit,
+						unsigned long done, unsigned long found, unsigned long messages);
+// A search target's mailbox opened with its results (at once)
+void SearchOpenTarget(CSearchEngine* engine, long target);
 
 }	// namespace maintask
 

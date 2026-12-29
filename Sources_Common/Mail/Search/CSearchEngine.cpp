@@ -24,6 +24,7 @@
 #include "CMailboxInfoView.h"
 #include "CMailboxInfoWindow.h"
 #include "CMailControl.h"
+#include "CMainTasks.h"
 #include "CMbox.h"
 #include "CMboxList.h"
 #include "CMboxRef.h"
@@ -35,7 +36,6 @@
 #include "CPreferences.h"
 #include "CSearchItem.h"
 #include "CSearchWindow.h"
-#include "CTaskClasses.h"
 #include "C3PaneWindow.h"
 
 // Static members
@@ -171,10 +171,7 @@ void CSearchEngine::Execute()
 	mThreadDone.clear();
 
 	// Clear icons in list and set to top
-	{
-		CSearchWindowStartSearchTask* task = new CSearchWindowStartSearchTask;
-		task->Go();
-	}
+	maintask::SearchWindowStartSearch();
 
 	// Create threads and start them running
 	for(long i = 0; i < num_threads; i++)
@@ -205,17 +202,11 @@ void CSearchEngine::Execute()
 	NextTarget();
 
 	// Set to first found
-	{
-		CSearchWindowEndSearchTask* task = new CSearchWindowEndSearchTask;
-		task->Go();
-	}
+	maintask::SearchWindowEndSearch();
 
 	// Do open first if required and one exists
 	if (!mAbort && CPreferences::sPrefs->mOpenFirstSearchResult.GetValue() && (GetCurrentTarget() >= 0))
-	{
-		CSearchOpenTargetTask* task = new CSearchOpenTargetTask(this, GetCurrentTarget());
-		task->Go();
-	}
+		maintask::SearchOpenTarget(this, GetCurrentTarget());
 
 	// Indicate abort complete
 	if (mAbort)
@@ -261,10 +252,7 @@ bool CSearchEngine::SearchNextMbox(CSearchThread* thread)
 		return false;
 
 	// Update visual state to indicate mailbox being searched
-	{
-		CSearchWindowNextSearchTask* task = new CSearchWindowNextSearchTask(search_index);
-		task->Go();
-	}
+	maintask::SearchWindowNextSearch(search_index);
 
 	// Do the search
 	thread->SetMbox(mbox);
@@ -301,10 +289,7 @@ bool CSearchEngine::SearchNextMbox(CSearchThread* thread)
 	}
 
 	// Update visual state of mailbox after search
-	{
-		CSearchWindowUpdateTask* task = new CSearchWindowUpdateTask(failed, search_index, hit, done, found, messages);
-		task->Go();
-	}
+	maintask::SearchWindowUpdate(failed, search_index, hit, done, found, messages);
 
 	// Done with search
 	return true;

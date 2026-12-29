@@ -28,6 +28,8 @@
 #include "CMessageRef.h"
 #include "CMessageView.h"
 #include "CMessageWindow.h"
+#include "CSearchEngine.h"
+#include "CSearchWindow.h"
 #include "CServerView.h"
 #include "CServerWindow.h"
 #include "MainThread.h"
@@ -323,5 +325,66 @@ void maintask::LetterWindowMessageRemoved(CLetterWindow* window, const CMessage*
 			if (resolved)
 				window->MessageRemoved(resolved);
 		}
+	});
+}
+
+#pragma mark ____________________________Search
+
+void maintask::SearchWindowStartSearch()
+{
+	async::RunOnMain([]()
+	{
+		if (CSearchWindow::sSearchWindow)
+			CSearchWindow::sSearchWindow->StartSearch();
+	});
+}
+
+void maintask::SearchWindowNextSearch(unsigned long row)
+{
+	async::RunOnMain([row]()
+	{
+		if (CSearchWindow::sSearchWindow)
+			CSearchWindow::sSearchWindow->NextSearch(row);
+	});
+}
+
+void maintask::SearchWindowEndSearch()
+{
+	async::RunOnMain([]()
+	{
+		if (CSearchWindow::sSearchWindow)
+			CSearchWindow::sSearchWindow->EndSearch();
+	});
+}
+
+void maintask::SearchWindowUpdate(bool failed, unsigned long index, bool hit,
+									unsigned long done, unsigned long found, unsigned long messages)
+{
+	async::RunOnMain([failed, index, hit, done, found, messages]()
+	{
+		if (CSearchWindow::sSearchWindow)
+		{
+			if (failed)
+				// Clear any icon
+				CSearchWindow::sSearchWindow->SetHitState(index, false, true);
+			else
+			{
+				CSearchWindow::sSearchWindow->SetHitState(index, hit);
+				CSearchWindow::sSearchWindow->SetProgress(done);
+				if (hit)
+				{
+					CSearchWindow::sSearchWindow->SetFound(found);
+					CSearchWindow::sSearchWindow->SetMessages(messages);
+				}
+			}
+		}
+	});
+}
+
+void maintask::SearchOpenTarget(CSearchEngine* engine, long target)
+{
+	async::RunOnMain([engine, target]()
+	{
+		engine->OpenTarget(target);
 	});
 }

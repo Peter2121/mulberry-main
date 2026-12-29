@@ -37,8 +37,6 @@
 #include "CServerView.h"
 #include "CServerWindow.h"
 #include "CLetterWindow.h"
-#include "CSearchEngine.h"
-#include "CSearchWindow.h"
 #include "CStatusWindow.h"
 
 #pragma mark ____________________________CUserPswdTask
@@ -59,59 +57,6 @@ void CAcceptCertTask::Work()
 unsigned long CAcceptCertTask::StoppedResult() const
 {
 	return CAcceptCertDialog::eNoAccept;
-}
-
-#pragma mark ____________________________CSearchWindowStartSearchTask
-
-void CSearchWindowStartSearchTask::Work()
-{
-	if (CSearchWindow::sSearchWindow)
-		CSearchWindow::sSearchWindow->StartSearch();
-}
-
-#pragma mark ____________________________CSearchWindowNextSearchTask
-
-void CSearchWindowNextSearchTask::Work()
-{
-	if (CSearchWindow::sSearchWindow)
-		CSearchWindow::sSearchWindow->NextSearch(mRow);
-}
-
-#pragma mark ____________________________CSearchWindowEndSearchTask
-
-void CSearchWindowEndSearchTask::Work()
-{
-	if (CSearchWindow::sSearchWindow)
-		CSearchWindow::sSearchWindow->EndSearch();
-}
-
-#pragma mark ____________________________CSearchWindowUpdateTask
-
-void CSearchWindowUpdateTask::Work()
-{
-	if (CSearchWindow::sSearchWindow)
-	{
-		if (mFailed)
-			// Clear any icon
-			CSearchWindow::sSearchWindow->SetHitState(mIndex, false, true);
-		else
-		{
-			CSearchWindow::sSearchWindow->SetHitState(mIndex, mHit);
-			CSearchWindow::sSearchWindow->SetProgress(mDone);
-			if (mHit)
-			{
-				CSearchWindow::sSearchWindow->SetFound(mFound);
-				CSearchWindow::sSearchWindow->SetMessages(mMessages);
-			}
-		}
-	}
-}
-
-#pragma mark ____________________________CSearchOpenTargetTask
-
-void CSearchOpenTargetTask::Work()
-{
-	mSearchEngine->OpenTarget(mTarget, mRecycle);
 }
 
 #pragma mark ____________________________CAddressBookPreviewTask
