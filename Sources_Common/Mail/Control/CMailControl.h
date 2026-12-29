@@ -92,7 +92,7 @@ public:
 	static void		MboxServerReconnect(CMboxProtocol* server);
 	static void		MboxServerDisconnect(CMboxProtocol* server);
 
-	// A forced disconnection (CServerForceoffTask) is done only when the
+	// A forced disconnection (maintask::ServerForceoff) is done only when the
 	// protocol is idle: no command in progress on any thread, and the mail
 	// check thread not running (it uses the mailboxes between commands).
 	// Forceoff() closes the mailboxes and connections: doing it under a

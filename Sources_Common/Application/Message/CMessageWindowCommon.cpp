@@ -46,7 +46,7 @@
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 #include "CStringResources.h"
 #endif
-#include "CTaskClasses.h"
+#include "CMainTasks.h"
 #include "CUUFilter.h"
 
 #if __framework == __powerplant
@@ -403,8 +403,7 @@ void CMessageWindow::ReadNextMessage(bool delete_it, bool copy_it, bool option_k
 					// Close if rollover not requested
 
 					// Close window via queued task
-					CCloseMessageWindowTask* task = new CCloseMessageWindowTask(this);
-					task->Go();
+					maintask::CloseMessageWindow(this);
 				}
 			}
 		}
@@ -436,8 +435,7 @@ void CMessageWindow::ReadNextMessage(bool delete_it, bool copy_it, bool option_k
 		else
 		{
 			// Close window via queued task
-			CCloseMessageWindowTask* task = new CCloseMessageWindowTask(this);
-			task->Go();
+			maintask::CloseMessageWindow(this);
 		}
 	}
 }
@@ -481,8 +479,7 @@ bool CMessageWindow::RedisplayMessage(CMessage* theMsg)
 		FRAMEWORK_WINDOW_TO_TOP(other)
 
 		// Close window via queued task
-		CCloseMessageWindowTask* task = new CCloseMessageWindowTask(this);
-		task->Go();
+		maintask::CloseMessageWindow(this);
 	}
 	else
 	{
@@ -632,8 +629,7 @@ void CMessageWindow::DoRollover(CMbox* current_mbox)
 	if (!done_rollover)
 	{
 		// Close window via queued task
-		CCloseMessageWindowTask* task = new CCloseMessageWindowTask(this);
-		task->Go();
+		maintask::CloseMessageWindow(this);
 	}
 	else
 	{

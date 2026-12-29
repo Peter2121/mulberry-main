@@ -38,7 +38,7 @@
 #include "CSearchItem.h"
 #include "CStatusWindow.h"
 #include "CStringUtils.h"
-#include "CTaskClasses.h"
+#include "CMainTasks.h"
 #include "CXStringResources.h"
 
 #include "CURL.h"
@@ -1566,8 +1566,7 @@ void CMbox::Close(bool grab_proto, bool no_check, bool force, bool allow_punt, C
 	{
 		// Remove the mailbox using an always queued task to ensure pending access to this object does not
 		// cause a stale reference crash as removal will delete this.
-		CRemoveSingletonMailboxTask* task = new CRemoveSingletonMailboxTask(this);
-		task->Go();
+		maintask::RemoveSingletonMailbox(this);
 	}
 
 } // CMbox::Close

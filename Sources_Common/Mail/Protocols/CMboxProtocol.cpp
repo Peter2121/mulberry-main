@@ -53,7 +53,7 @@
 #include "CStringUtils.h"
 #include "CServerView.h"
 #include "C3PaneWindow.h"
-#include "CTaskClasses.h"
+#include "CMainTasks.h"
 #include "CTCPSocket.h"
 #include "CUnicodeStdLib.h"
 #include "CURL.h"
@@ -2561,8 +2561,7 @@ void CMboxProtocol::ProcessCheckMbox(CMbox* mbox)
 		// Need to ensure that server window is only updated at a safe time so use
 		// a sync work queue item. This will force the cabinet change to wait until
 		// idle time when nothing else is using the shared resource.
-		CAddMailboxToNewMessagesTask* task = new CAddMailboxToNewMessagesTask(mbox, is_new);
-		task->Go();
+		maintask::AddMailboxToNewMessages(mbox, is_new);
 	}
 }
 

@@ -19,6 +19,8 @@
 
 #include "CCalendarStoreView.h"
 
+#include "CMainTasks.h"
+
 #include "CCalendarStoreTable.h"
 #include "CCalendarStoreWindow.h"
 #include "CCalendarView.h"
@@ -140,8 +142,7 @@ void CCalendarStoreView::DoClose()
 	// Now close its parent 1-pane window at idle time
 	if (!Is3Pane())
 	{
-		CCloseServerWindowTask* task = new CCloseServerWindowTask(GetServerWindow());
-		task->Go();
+		maintask::CloseServerWindow(GetServerWindow());
 	}
 #endif
 }

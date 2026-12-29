@@ -46,7 +46,7 @@
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 #include "CStringResources.h"
 #endif
-#include "CTaskClasses.h"
+#include "CMainTasks.h"
 #include "CUUFilter.h"
 
 #if __framework == __powerplant
@@ -209,8 +209,7 @@ void CMessageView::DoClose()
 		ClearMessage();
 		
 		// Now close parent window at idle time
-		CCloseMessageWindowTask* task = new CCloseMessageWindowTask(static_cast<CMessageWindow*>(mOwnerWindow));
-		task->Go();
+		maintask::CloseMessageWindow(static_cast<CMessageWindow*>(mOwnerWindow));
 	}
 	else
 	{

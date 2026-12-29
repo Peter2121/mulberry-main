@@ -31,7 +31,7 @@
 #include "CSMTPTable.h"
 #include "CSMTPToolbar.h"
 #include "CSMTPWindow.h"
-#include "CTaskClasses.h"
+#include "CMainTasks.h"
 
 #if __dest_os == __linux_os
 #include <JXImageWidget.h>
@@ -46,8 +46,7 @@ void CSMTPView::DoClose()
 	// Now close its parent 1-pane window at idle time
 	if (!Is3Pane())
 	{
-		CCloseMailboxWindowTask* task = new CCloseMailboxWindowTask(GetMailboxWindow());
-		task->Go();
+		maintask::CloseMailboxWindow(GetMailboxWindow());
 	}
 }
 

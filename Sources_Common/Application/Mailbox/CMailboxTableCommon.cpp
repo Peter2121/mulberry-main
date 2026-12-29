@@ -39,7 +39,7 @@
 #ifdef __use_speech
 #include "CSpeechSynthesis.h"
 #endif
-#include "CTaskClasses.h"
+#include "CMainTasks.h"
 #include "CUserAction.h"
 
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
@@ -313,8 +313,7 @@ void CMailboxTable::PreviewMessage(bool clear)
 		if (msg)
 		{
 			// Give it to preview (if its NULL the preview will be cleared)
-			CMessagePreviewTask* task = new CMessagePreviewTask(mTableView->GetPreview(), msg);
-			task->Go();
+			maintask::MessagePreview(mTableView->GetPreview(), msg);
 		}
 		else
 			// do immediate update of preview
@@ -350,14 +349,12 @@ void CMailboxTable::PreviewMessageUID(unsigned long uid, const CMessageView::SMe
 		if (state)
 		{
 			// Give it to preview with state restore
-			CMessagePreviewRestoreTask* task = new CMessagePreviewRestoreTask(mTableView->GetPreview(), *state, msg);
-			task->Go();
+			maintask::MessagePreviewRestore(mTableView->GetPreview(), *state, msg);
 		}
 		else
 		{
 			// Give it to preview
-			CMessagePreviewTask* task = new CMessagePreviewTask(mTableView->GetPreview(), msg);
-			task->Go();
+			maintask::MessagePreview(mTableView->GetPreview(), msg);
 		}
 	}
 	else

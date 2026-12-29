@@ -48,6 +48,7 @@
 #include "CServerWindow.h"
 #include "CStringUtils.h"
 #include "CSynchroniseDialog.h"
+#include "CMainTasks.h"
 #include "CTaskClasses.h"
 #include "CTCPException.h"
 #include "CUserAction.h"
@@ -329,8 +330,7 @@ void CServerTable::DoPreview(CMbox* mbox, bool use_dynamic, bool is_search)
 	else
 	{
 		// Give it to preview
-		CMailboxPreviewTask* task = new CMailboxPreviewTask(mTableView->GetPreview(), mbox, use_dynamic, is_search);
-		task->Go();
+		maintask::MailboxPreview(mTableView->GetPreview(), mbox, use_dynamic, is_search);
 	}
 }
 
@@ -1615,8 +1615,7 @@ void CServerTable::DeleteMailbox(CMbox* mbox)
 
 		// Delete the mailbox using a task as the close operation may queue
 		// mailbox window/preview tasks that must complete before the delete
-		CDeleteMailboxTask* task = new CDeleteMailboxTask(mbox);
-		task->Go();
+		maintask::DeleteMailbox(mbox);
 	}
 	catch (...)
 	{

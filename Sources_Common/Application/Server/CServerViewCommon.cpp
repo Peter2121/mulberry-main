@@ -28,7 +28,7 @@
 #include "CServerTable.h"
 #include "CServerToolbar.h"
 #include "CServerWindow.h"
-#include "CTaskClasses.h"
+#include "CMainTasks.h"
 #include "C3PaneWindow.h"
 
 #include <algorithm>
@@ -177,8 +177,7 @@ void CServerView::DoClose()
 	// Now close its parent 1-pane window at idle time
 	if (!Is3Pane())
 	{
-		CCloseServerWindowTask* task = new CCloseServerWindowTask(GetServerWindow());
-		task->Go();
+		maintask::CloseServerWindow(GetServerWindow());
 	}
 }
 

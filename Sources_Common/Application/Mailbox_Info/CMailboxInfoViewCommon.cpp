@@ -43,7 +43,7 @@
 #include "CResources.h"
 #endif
 #include "CStringUtils.h"
-#include "CTaskClasses.h"
+#include "CMainTasks.h"
 #if __dest_os == __mac_os || __dest_os == __mac_os_x
 #include "CWaitCursor.h"
 #endif
@@ -449,8 +449,7 @@ void CMailboxInfoView::DoClose()
 	// Now close its parent 1-pane window at idle time
 	if (!Is3Pane())
 	{
-		CCloseMailboxWindowTask* task = new CCloseMailboxWindowTask(GetMailboxWindow());
-		task->Go();
+		maintask::CloseMailboxWindow(GetMailboxWindow());
 	}
 }
 
@@ -479,8 +478,7 @@ void CMailboxInfoView::DoClose(CMbox* mbox)
 	// Now close its parent 1-pane window at idle time if no left
 	if (!GetMbox() && !Is3Pane())
 	{
-		CCloseMailboxWindowTask* task = new CCloseMailboxWindowTask(GetMailboxWindow());
-		task->Go();
+		maintask::CloseMailboxWindow(GetMailboxWindow());
 	}
 }
 
@@ -516,8 +514,7 @@ void CMailboxInfoView::DoClose(const CMboxProtocol* proto)
 	// Now close its parent 1-pane window at idle time if no left
 	if (!GetMbox() && !Is3Pane())
 	{
-		CCloseMailboxWindowTask* task = new CCloseMailboxWindowTask(GetMailboxWindow());
-		task->Go();
+		maintask::CloseMailboxWindow(GetMailboxWindow());
 	}
 }
 

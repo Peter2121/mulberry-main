@@ -54,7 +54,7 @@
 #include "CSpacebarEdit.h"
 #include "CSplitterView.h"
 #include "CStringUtils.h"
-#include "CTaskClasses.h"
+#include "CMainTasks.h"
 #include "CToolbarButton.h"
 #include "CToolbarView.h"
 #include "CTwister.h"
@@ -794,8 +794,7 @@ void CMessageWindow::MessageChanged(void)
 		(!CPreferences::sPrefs->mOpenDeleted.GetValue() || CPreferences::sPrefs->mCloseDeleted.GetValue()))
 	{
 		// Close window via queued task
-		CCloseMessageWindowTask* task = new CCloseMessageWindowTask(this);
-		task->Go();
+		maintask::CloseMessageWindow(this);
 		return;
 	}
 	

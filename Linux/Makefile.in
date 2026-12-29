@@ -670,6 +670,7 @@ OBJS = \
 	../Sources_Common/Async/MainLoop$O \
 	../Sources_Common/Async/IoContext$O \
 	../Sources_Common/Async/AppScope$O \
+	../Sources_Common/Tasks/CMainTasks$O \
 	../Sources_Common/Tasks/CTaskClasses$O \
 	../Sources_Common/Tasks/CNewMailTask$O \
 	../Sources_Common/Mail/Network/CTCPSocket$O \

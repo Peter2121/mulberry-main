@@ -66,6 +66,7 @@
 #include "CSpeechSynthesis.h"
 #endif
 #include "CStatusWindow.h"
+#include "CMainTasks.h"
 #include "CTaskClasses.h"
 #include "CTCPSocket.h"
 #include "CXStringResources.h"
@@ -175,8 +176,7 @@ void CMailControl::MboxServerDisconnect(CMboxProtocol* server)
 	// Clones will get deleted by mailbox window close.
 	if (!cloned || !closed)
 	{
-		CServerForceoffTask* task = new CServerForceoffTask(server);
-		task->Go();
+		maintask::ServerForceoff(server);
 	}
 }
 
@@ -216,8 +216,7 @@ bool CMailControl::CleanUpServerDisconnect(CMboxProtocol* server, bool reconnect
 				(*riter)->ClearMessage();
 				
 				// Close the window at idle time
-				CCloseMessageWindowTask* task = new CCloseMessageWindowTask(*riter);
-				task->Go();
+				maintask::CloseMessageWindow(*riter);
 			}
 		}
 	}
@@ -235,8 +234,7 @@ bool CMailControl::CleanUpServerDisconnect(CMboxProtocol* server, bool reconnect
 				(*riter)->ClearMessage();
 				
 				// Close the view at idle time
-				CCloseMessageViewTask* task = new CCloseMessageViewTask(*riter);
-				task->Go();
+				maintask::CloseMessageView(*riter);
 			}
 		}
 	}
@@ -258,8 +256,7 @@ bool CMailControl::CleanUpServerDisconnect(CMboxProtocol* server, bool reconnect
 					(*riter)->ForceClose(server);
 
 					// Found window so close it forcibly
-					CCloseMailboxViewTask* task =  new CCloseMailboxViewTask(*riter, server, true);
-					task->Go();
+					maintask::CloseMailboxView(*riter, server, true);
 				}
 			}
 		}
@@ -302,8 +299,7 @@ void CMailControl::CleanUpMboxClose(CMbox* mbox)
 				(*riter)->ClearMessage();
 				
 				// Close the window at idle time
-				CCloseMessageWindowTask* task = new CCloseMessageWindowTask(*riter);
-				task->Go();
+				maintask::CloseMessageWindow(*riter);
 			}
 		}
 	}
@@ -321,8 +317,7 @@ void CMailControl::CleanUpMboxClose(CMbox* mbox)
 				(*riter)->ClearMessage();
 				
 				// Close the view at idle time
-				CCloseMessageViewTask* task = new CCloseMessageViewTask(*riter);
-				task->Go();
+				maintask::CloseMessageView(*riter);
 			}
 		}
 	}
@@ -341,8 +336,7 @@ void CMailControl::CleanUpMboxClose(CMbox* mbox)
 				(*riter)->ForceClose(mbox);
 
 				// Found view so close it forcibly
-				CCloseMailboxViewTask* task =  new CCloseMailboxViewTask(*riter, mbox, true);
-				task->Go();
+				maintask::CloseMailboxView(*riter, mbox, true);
 			}
 		}
 	}
@@ -428,8 +422,7 @@ void CMailControl::MboxUpdate(CMbox* mbox)
 			// Reset server table entry if status open
 			if (((*iter)->IsManager() || ((*iter)->GetServer() == mbox->GetProtocol())) && (*iter)->IsOpen())
 			{
-				CServerViewChangedMboxTask* task = new CServerViewChangedMboxTask(*iter, mbox);
-				task->Go();
+				maintask::ServerViewChangedMbox(*iter, mbox);
 			}
 		}
 	}
@@ -458,8 +451,7 @@ void CMailControl::MboxReset(CMbox* mbox)
 		{
 			if ((*iter)->IsOpen() && ((*iter)->GetMbox() == mbox))
 			{
-				CMailboxResetTableTask* task = new CMailboxResetTableTask(*iter);
-				task->Go();
+				maintask::MailboxResetTable(*iter);
 			}
 		}
 	}
@@ -474,8 +466,7 @@ void CMailControl::MboxReset(CMbox* mbox)
 			CMessage* aMsg = (*riter)->GetMessage();
 			if (aMsg && (aMsg->GetMbox() == mbox) && (*riter)->IsOpen())
 			{
-				CMessageWindowMessageChangedTask* task = new CMessageWindowMessageChangedTask(*riter);
-				task->Go();
+				maintask::MessageWindowMessageChanged(*riter);
 			}
 		}
 	}
@@ -489,8 +480,7 @@ void CMailControl::MboxReset(CMbox* mbox)
 			CMessage* aMsg = (*iter)->GetMessage();
 			if (aMsg && (aMsg->GetMbox() == mbox) && (*iter)->IsOpen())
 			{
-				CMessageViewMessageChangedTask* task = new CMessageViewMessageChangedTask(*iter);
-				task->Go();
+				maintask::MessageViewMessageChanged(*iter);
 			}
 		}
 	}
@@ -539,8 +529,7 @@ void CMailControl::MessageChanged(CMessage* msg, bool replaced)
 		{
 			if ((*iter)->IsOpen() && ((*iter)->GetMbox() == msg->GetMbox()))
 			{
-				CMailboxViewMessageChangedTask* task = new CMailboxViewMessageChangedTask(*iter, msg);
-				task->Go();
+				maintask::MailboxViewMessageChanged(*iter, msg);
 			}
 		}
 	}
@@ -557,8 +546,7 @@ void CMailControl::MessageChanged(CMessage* msg, bool replaced)
 			{
 				if (((*riter)->GetMessage() == msg) && (*riter)->IsOpen())
 				{
-					CMessageWindowMessageChangedTask* task = new CMessageWindowMessageChangedTask(*riter);
-					task->Go();
+					maintask::MessageWindowMessageChanged(*riter);
 				}
 			}
 		}
@@ -571,8 +559,7 @@ void CMailControl::MessageChanged(CMessage* msg, bool replaced)
 			{
 				if (((*iter)->GetMessage() == msg) && (*iter)->IsOpen())
 				{
-					CMessageViewMessageChangedTask* task = new CMessageViewMessageChangedTask(*iter);
-					task->Go();
+					maintask::MessageViewMessageChanged(*iter);
 				}
 			}
 		}
@@ -602,8 +589,7 @@ void CMailControl::MessageRemoved(CMessage* msg)
 				(*riter)->ClearMessage();
 				
 				// Close the window at idle time
-				CCloseMessageWindowTask* task = new CCloseMessageWindowTask(*riter);
-				task->Go();
+				maintask::CloseMessageWindow(*riter);
 			}
 		}
 	}
@@ -619,8 +605,7 @@ void CMailControl::MessageRemoved(CMessage* msg)
 				(*iter)->ClearMessage();
 				
 				// Reset the view at idle time
-				CMessagePreviewTask* task = new CMessagePreviewTask(*iter, NULL);
-				task->Go();
+				maintask::MessagePreview(*iter, NULL);
 			}
 		}
 	}
@@ -630,8 +615,7 @@ void CMailControl::MessageRemoved(CMessage* msg)
 		cdmutexprotect<CLetterWindow::CLetterWindowList>::lock _lock(CLetterWindow::sLetterWindows);
 		for(CLetterWindow::CLetterWindowList::iterator iter = CLetterWindow::sLetterWindows->begin(); iter != CLetterWindow::sLetterWindows->end(); iter++)
 		{
-			CLetterWindowMessageRemovedTask* task = new CLetterWindowMessageRemovedTask(*iter, msg);
-			task->Go();
+			maintask::LetterWindowMessageRemoved(*iter, msg);
 		}
 	}
 }
@@ -1328,8 +1312,7 @@ void CMailControl::NewMailUpdate(CMbox* mbox, long num_new, const CMailNotificat
 			if (aMsg && (aMsg->GetMbox()->GetAccountName() == mbox_acct) && (*riter)->IsOpen())
 			{
 				// Found window to refresh captions etc
-				CMessageWindowMessageChangedTask* task = new CMessageWindowMessageChangedTask(*riter);
-				task->Go();
+				maintask::MessageWindowMessageChanged(*riter);
 			}
 		}
 	}
@@ -1343,8 +1326,7 @@ void CMailControl::NewMailUpdate(CMbox* mbox, long num_new, const CMailNotificat
 			CMessage* aMsg = (*iter)->GetMessage();
 			if (aMsg && (aMsg->GetMbox() == mbox) && (*iter)->IsOpen())
 			{
-				CMessageViewMessageChangedTask* task = new CMessageViewMessageChangedTask(*iter);
-				task->Go();
+				maintask::MessageViewMessageChanged(*iter);
 			}
 		}
 	}
